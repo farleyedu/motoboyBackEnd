@@ -82,6 +82,10 @@ namespace APIBack.Acompanhamento.Relacionamento
         RelacionamentoEstado Estado { get; }
         Task DefinirResponsavelAsync(int novo, int? anterior, DateTimeOffset visivelAnteriorAte, CancellationToken ct);
         Task SubstituirProximoPassoAsync(string tipo, DateOnly data, string? nota, int usuarioId, CancellationToken ct);
+        /// <summary>Encerra o passo aberto com resultado (feito, sem_sucesso ou cancelado). Nunca reescreve: so fecha.</summary>
+        Task EncerrarProximoPassoAsync(Guid passoId, string estado, string resultado, string? nota, int usuarioId, CancellationToken ct);
+        /// <summary>Abre o passo seguinte ligado ao que o originou.</summary>
+        Task AbrirProximoPassoAsync(string tipo, DateOnly data, string? nota, int usuarioId, Guid? origemId, CancellationToken ct);
         Task AplicarMarcacaoAsync(string tipo, string motivo, int usuarioId, CancellationToken ct);
         Task RemoverMarcacaoAsync(int usuarioId, string motivo, CancellationToken ct);
         Task RegistrarCobrancaAsync(int cobrador, int responsavel, string? mensagem, CancellationToken ct);
@@ -103,6 +107,7 @@ namespace APIBack.Acompanhamento.Relacionamento
         Task<RelacionamentoDto> AssumirAsync(Guid id, AssumirRequest? request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> CobrarResponsavelAsync(Guid id, CobrarResponsavelRequest? request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> DefinirProximoPassoAsync(Guid id, DefinirProximoPassoRequest request, int usuarioId, CancellationToken ct = default);
+        Task<RelacionamentoDto> ConcluirProximoPassoAsync(Guid id, Guid passoId, ConcluirProximoPassoRequest request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> MarcarAsync(Guid id, MarcarRequest request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> DesmarcarAsync(Guid id, string? motivo, int usuarioId, CancellationToken ct = default);
         Task<RetencaoDto> RegistrarCancelamentoAsync(Guid id, CancelamentoRequest request, int usuarioId, CancellationToken ct = default);
@@ -312,6 +317,42 @@ namespace APIBack.Acompanhamento.Relacionamento
             var dto = await LerAsync(acompanhamento, ct);
             dto.Repetida = repetida;
             return dto;
+        }
+
+        public async Task<RelacionamentoDto> ConcluirProximoPassoAsync(Guid id, Guid passoId, ConcluirProximoPassoRequest request, int usuarioId, CancellationToken ct = default)
+        {
+            var resultado = request.Resultado?.Trim().ToLowerInvariant();
+            if (resultado == null || !ResultadosPasso.Todos.Contains(resultado))
+                throw new RelacionamentoException(422, "PASSO_RESULTADO_INVALIDO", "Informe o resultado do passo.", new { resultados = ResultadosPasso.Todos });
+            var nota = string.IsNullOrWhiteSpace(request.Nota) ? null : request.Nota.Trim();
+            if (ResultadosPasso.ExigeNota(resultado)) R.ExigirMotivo(nota, "PASSO_NOTA_OBRIGATORIA");
+            string? seguinteTipo = null;
+            if (request.Seguinte != null)
+            {
+                R.ValidarProximoPasso(request.Seguinte.Tipo, request.Seguinte.Data, Hoje);
+                seguinteTipo = request.Seguinte.Tipo!.Trim().ToLowerInvariant();
+            }
+            var autor = await ExigirEquipeAsync(usuarioId, ct);
+
+            var acompanhamento = await ResolverAsync(id, ct);
+            await using (var tx = await _store.AbrirAsync(acompanhamento, ct))
+            {
+                var e = tx.Estado;
+                ChecarVersao(e, request.VersaoEsperada);
+                if (e.ProximoPasso == null || e.ProximoPasso.Id != passoId)
+                    throw new RelacionamentoException(409, "PASSO_NAO_ABERTO", "Esse passo ja foi encerrado ou substituido. Recarregue.", new { versaoAtual = e.Versao });
+                await tx.EncerrarProximoPassoAsync(passoId, ResultadosPasso.Estado(resultado), resultado, nota, autor.Id, ct);
+                if (request.Seguinte != null)
+                    await tx.AbrirProximoPassoAsync(seguinteTipo!, request.Seguinte.Data!.Value,
+                        string.IsNullOrWhiteSpace(request.Seguinte.Nota) ? null : request.Seguinte.Nota.Trim(), autor.Id, passoId, ct);
+                await tx.EventoAsync("passo_concluido", new
+                {
+                    passoId, tipo = e.ProximoPasso.Tipo, previsto = e.ProximoPasso.Data, resultado, nota, atrasado = e.ProximoPasso.Data < Hoje,
+                    seguinte = request.Seguinte == null ? null : new { tipo = seguinteTipo, data = request.Seguinte.Data }
+                }, autor.Id, ct);
+                await tx.ConfirmarAsync(ct);
+            }
+            return await LerAsync(acompanhamento, ct);
         }
 
         // ---- marcacao

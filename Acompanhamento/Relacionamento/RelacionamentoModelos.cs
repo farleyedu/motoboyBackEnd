@@ -13,6 +13,17 @@ namespace APIBack.Acompanhamento.Relacionamento
         public static readonly string[] Todos = { Mensagem, Ligacao, Reuniao, Proposta, Visita, Retorno };
     }
 
+    /// <summary>Resultado de um proximo passo executado. So "cancelado" e "problema_encontrado" exigem nota.</summary>
+    public static class ResultadosPasso
+    {
+        public const string ContatoRealizado = "contato_realizado", Interessado = "interessado", NegociacaoPendente = "negociacao_pendente",
+            AguardandoCliente = "aguardando_cliente", SemResposta = "sem_resposta", ProblemaEncontrado = "problema_encontrado", Cancelado = "cancelado";
+        public static readonly string[] Todos = { ContatoRealizado, Interessado, NegociacaoPendente, AguardandoCliente, SemResposta, ProblemaEncontrado, Cancelado };
+        public static bool ExigeNota(string r) => r is ProblemaEncontrado or Cancelado;
+        /// <summary>Estado gravado no passo: executado (feito), tentado sem exito (sem_sucesso) ou desistido (cancelado).</summary>
+        public static string Estado(string r) => r switch { SemResposta => "sem_sucesso", Cancelado => "cancelado", _ => "feito" };
+    }
+
     public static class TiposMarcacao
     {
         public const string Atencao = "atencao", RiscoDeSaida = "risco_de_saida", NaoIncomodar = "nao_incomodar";
@@ -196,6 +207,15 @@ namespace APIBack.Acompanhamento.Relacionamento
     public sealed class CobrarResponsavelRequest
     {
         public string? Mensagem { get; set; }
+    }
+
+    public sealed class ConcluirProximoPassoRequest
+    {
+        public string? Resultado { get; set; }
+        public string? Nota { get; set; }
+        /// <summary>Opcional: o passo seguinte, originado deste resultado.</summary>
+        public DefinirProximoPassoRequest? Seguinte { get; set; }
+        public long? VersaoEsperada { get; set; }
     }
 
     public sealed class DefinirProximoPassoRequest

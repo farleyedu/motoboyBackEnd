@@ -32,6 +32,8 @@ public class CrmRelacionamentoTests
         public DateTimeOffset? Ate;
         public MarcacaoDto? Marcacao;
         public ProximoPassoDto? Passo;
+        public Guid? Origem;
+        public readonly List<(Guid Id, string Estado, string Resultado)> Encerrados = new();
         public DateTimeOffset? Enviada, Recebida;
         public bool CobrancaAberta;
         public readonly SemaphoreSlim Trava = new(1, 1);
@@ -128,6 +130,18 @@ public class CrmRelacionamentoTests
             public Task SubstituirProximoPassoAsync(string tipo, DateOnly data, string? nota, int usuarioId, CancellationToken ct)
             {
                 _i.Passo = new ProximoPassoDto(Guid.NewGuid(), tipo, data, nota, usuarioId, _s.Relogio.Agora, false); _alterou = true;
+                return Task.CompletedTask;
+            }
+
+            public Task EncerrarProximoPassoAsync(Guid passoId, string estado, string resultado, string? nota, int usuarioId, CancellationToken ct)
+            {
+                _i.Passo = null; _i.Encerrados.Add((passoId, estado, resultado)); _alterou = true;
+                return Task.CompletedTask;
+            }
+
+            public Task AbrirProximoPassoAsync(string tipo, DateOnly data, string? nota, int usuarioId, Guid? origemId, CancellationToken ct)
+            {
+                _i.Passo = new ProximoPassoDto(Guid.NewGuid(), tipo, data, nota, usuarioId, _s.Relogio.Agora, false); _i.Origem = origemId; _alterou = true;
                 return Task.CompletedTask;
             }
 
@@ -761,5 +775,43 @@ public class CrmRelacionamentoTests
         var loja = store.Novo(responsavel: 1);
         Assert.Equal(403, (await Falha(() => s.RegistrarCancelamentoAsync(loja.Id, Cancelamento(), 99))).Status);
         Assert.Equal(404, (await Falha(() => s.RegistrarCancelamentoAsync(Guid.NewGuid(), Cancelamento(), 1))).Status);
+    }
+
+    [Fact]
+    public async Task Concluir_passo_registra_resultado_e_origina_o_seguinte_sem_perder_a_cadeia()
+    {
+        var (s, st, _) = Montar();
+        var loja = st.Novo(1);
+        await s.DefinirProximoPassoAsync(loja.Id, new DefinirProximoPassoRequest { Tipo = "ligacao", Data = Hoje }, 1);
+        var passo = loja.Passo!;
+
+        Assert.Equal("PASSO_RESULTADO_INVALIDO", (await Falha(() => s.ConcluirProximoPassoAsync(loja.Id, passo.Id, new ConcluirProximoPassoRequest { Resultado = "talvez" }, 1))).Code);
+        Assert.Equal("PASSO_NOTA_OBRIGATORIA", (await Falha(() => s.ConcluirProximoPassoAsync(loja.Id, passo.Id, new ConcluirProximoPassoRequest { Resultado = "problema_encontrado" }, 1))).Code);
+        Assert.Equal("PROXIMO_PASSO_NO_PASSADO", (await Falha(() => s.ConcluirProximoPassoAsync(loja.Id, passo.Id,
+            new ConcluirProximoPassoRequest { Resultado = "interessado", Seguinte = new DefinirProximoPassoRequest { Tipo = "visita", Data = Hoje.AddDays(-1) } }, 1))).Code);
+        Assert.Equal(passo.Id, loja.Passo!.Id);
+
+        await s.ConcluirProximoPassoAsync(loja.Id, passo.Id,
+            new ConcluirProximoPassoRequest { Resultado = "interessado", Seguinte = new DefinirProximoPassoRequest { Tipo = "proposta", Data = Hoje.AddDays(2) } }, 1);
+
+        Assert.Equal(("feito", "interessado"), (loja.Encerrados.Single().Estado, loja.Encerrados.Single().Resultado));
+        Assert.Equal("proposta", loja.Passo!.Tipo);
+        Assert.Equal(passo.Id, loja.Origem);
+        Assert.Contains(loja.Eventos, e => e.Tipo == "passo_concluido");
+    }
+
+    [Fact]
+    public async Task Concluir_passo_substituido_da_409_e_sem_resposta_nao_conta_como_feito()
+    {
+        var (s, st, _) = Montar();
+        var loja = st.Novo(1);
+        await s.DefinirProximoPassoAsync(loja.Id, new DefinirProximoPassoRequest { Tipo = "mensagem", Data = Hoje }, 1);
+        var antigo = loja.Passo!;
+        await s.DefinirProximoPassoAsync(loja.Id, new DefinirProximoPassoRequest { Tipo = "ligacao", Data = Hoje.AddDays(1) }, 1);
+        Assert.Equal("PASSO_NAO_ABERTO", (await Falha(() => s.ConcluirProximoPassoAsync(loja.Id, antigo.Id, new ConcluirProximoPassoRequest { Resultado = "contato_realizado" }, 1))).Code);
+
+        await s.ConcluirProximoPassoAsync(loja.Id, loja.Passo!.Id, new ConcluirProximoPassoRequest { Resultado = "sem_resposta" }, 1);
+        Assert.Equal("sem_sucesso", loja.Encerrados.Single().Estado);
+        Assert.Null(loja.Passo);
     }
 }

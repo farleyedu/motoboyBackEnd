@@ -17,7 +17,12 @@ namespace APIBack.Acompanhamento.Fases
         AcompanhamentoEstado Estado { get; }
         Task<PassagemRegistroDto?> PassagemPorChaveAsync(string chave, CancellationToken ct);
         Task<bool> CobrancaEmAbertoAsync(CancellationToken ct);
+        /// <summary>Ha proposta ENVIADA (ou registrada no CRM antigo). Rascunho nao conta.</summary>
         Task<bool> TemPropostaAsync(CancellationToken ct);
+        /// <summary>(ha rascunho com valor, ha WhatsApp enviado depois dele).</summary>
+        Task<(bool Rascunho, bool EnvioWhatsapp)> FatosRascunhoAsync(CancellationToken ct);
+        /// <summary>Cria ou atualiza o rascunho aberto; nao muda a fase. Uma enviada anterior permanece valendo ate a revisao ser enviada.</summary>
+        Task<RascunhoPropostaDto> SalvarRascunhoAsync(RascunhoPropostaRequest r, int? usuarioId, CancellationToken ct);
         /// <summary>Efeitos da passagem (loja, situacao, proposta), novo estado, trilha e chave de idempotencia, tudo junto.</summary>
         Task<PassagemRegistroDto> AplicarAsync(PassagemAplicacao aplicacao, CancellationToken ct);
         Task CommitAsync(CancellationToken ct);
@@ -39,6 +44,7 @@ namespace APIBack.Acompanhamento.Fases
         PassagensCatalogoDto Catalogo();
         Task<AvaliacaoPassagemDto> AvaliarAsync(Guid id, string para, DadosPassagem? dados, CancellationToken ct = default);
         Task<PassagemResultadoDto> ExecutarAsync(Guid id, string para, DadosPassagem dados, int? usuarioId, string autorTipo, CancellationToken ct = default);
+        Task<RascunhoPropostaDto> SalvarRascunhoPropostaAsync(Guid id, RascunhoPropostaRequest request, int? usuarioId, CancellationToken ct = default);
     }
 
     /// <summary>
@@ -69,7 +75,10 @@ namespace APIBack.Acompanhamento.Fases
             var estado = await _store.ResolverAsync(id, ct) ?? throw NaoEncontrado();
             var pendencias = await PendenciasAsync(estado, ct);
             await using var tx = await _store.AbrirAsync(estado.Id, ct);
-            var fatos = PassagemMotor.Fatos(tx.Estado, pendencias, await tx.CobrancaEmAbertoAsync(ct), await tx.TemPropostaAsync(ct));
+            var cobranca = await tx.CobrancaEmAbertoAsync(ct);
+            var temProposta = await tx.TemPropostaAsync(ct);
+            var (rascunho, whatsapp) = await tx.FatosRascunhoAsync(ct);
+            var fatos = PassagemMotor.Fatos(tx.Estado, pendencias, cobranca, temProposta, rascunho, whatsapp);
             // So grava a conciliacao com a situacao da loja (quando houve); a avaliacao nao muda nada.
             await tx.CommitAsync(ct);
             return PassagemMotor.Avaliar(tx.Estado.Id, tx.Estado.Versao, fatos, para, dados ?? new DadosPassagem(), _clock.GetUtcNow());
@@ -105,7 +114,10 @@ namespace APIBack.Acompanhamento.Fases
                     new { esperada = de, atual = tx.Estado.Fase, versao = tx.Estado.Versao });
 
             var agora = _clock.GetUtcNow();
-            var fatos = PassagemMotor.Fatos(tx.Estado, pendencias, await tx.CobrancaEmAbertoAsync(ct), await tx.TemPropostaAsync(ct));
+            var cobranca = await tx.CobrancaEmAbertoAsync(ct);
+            var temProposta = await tx.TemPropostaAsync(ct);
+            var (rascunho, whatsapp) = await tx.FatosRascunhoAsync(ct);
+            var fatos = PassagemMotor.Fatos(tx.Estado, pendencias, cobranca, temProposta, rascunho, whatsapp);
             var avaliacao = PassagemMotor.Avaliar(tx.Estado.Id, tx.Estado.Versao, fatos, para, dados, agora);
             var recusa = PassagemMotor.Recusar(avaliacao);
             if (recusa != null) throw recusa;
@@ -114,6 +126,23 @@ namespace APIBack.Acompanhamento.Fases
             var registro = await tx.AplicarAsync(aplicacao, ct);
             await tx.CommitAsync(ct);
             return await ResultadoAsync(tx.Estado, registro, false, ct);
+        }
+
+        /// <summary>Preparar a proposta e um ato proprio: guarda valores e condicoes, sem enviar e sem mudar a fase.</summary>
+        public async Task<RascunhoPropostaDto> SalvarRascunhoPropostaAsync(Guid id, RascunhoPropostaRequest request, int? usuarioId, CancellationToken ct = default)
+        {
+            if (request.ValorMensal is not > 0)
+                throw new AcompanhamentoException(422, CodigosAcompanhamento.RequisitosPendentes, "Informe o valor mensal da proposta.");
+            if (request.ValorImplantacao is < 0)
+                throw new AcompanhamentoException(422, CodigosAcompanhamento.RequisitosPendentes, "O valor de implantação não pode ser negativo.");
+            var estado = await _store.ResolverAsync(id, ct) ?? throw NaoEncontrado();
+            await using var tx = await _store.AbrirAsync(estado.Id, ct);
+            if (tx.Estado.Fase is not (FasesAcompanhamento.Conversa or FasesAcompanhamento.Proposta) || !tx.Estado.OportunidadeId.HasValue)
+                throw new AcompanhamentoException(422, CodigosAcompanhamento.RequisitosPendentes,
+                    "A proposta só é preparada em Conversa ou Proposta, para uma oportunidade.");
+            var dto = await tx.SalvarRascunhoAsync(request, usuarioId, ct);
+            await tx.CommitAsync(ct);
+            return dto;
         }
 
         private async Task<PassagemResultadoDto> ResultadoAsync(AcompanhamentoEstado estado, PassagemRegistroDto registro, bool repetida, CancellationToken ct)

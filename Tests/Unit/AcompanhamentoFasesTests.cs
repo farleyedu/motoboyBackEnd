@@ -39,7 +39,7 @@ public class AcompanhamentoFasesTests
         var pares = PassagensCatalogo.Todas.Select(p => $"{p.De}>{p.Para}").ToHashSet();
         var esperadas = new[]
         {
-            "conversa>proposta", "proposta>conversa", "conversa>implantacao", "proposta>implantacao", "conversa>teste", "proposta>teste",
+            "conversa>proposta", "proposta>proposta", "proposta>conversa", "conversa>implantacao", "proposta>implantacao", "conversa>teste", "proposta>teste",
             "implantacao>teste", "teste>teste", "teste>operando", "operando>saindo", "saindo>operando", "saindo>encerrado",
             "operando>encerrado", "operando>pausa", "pausa>operando", "operando>implantacao", "implantacao>operando",
             "conversa>perdido", "proposta>perdido", "implantacao>perdido", "teste>perdido", "perdido>conversa", "encerrado>conversa"
@@ -303,11 +303,66 @@ public class AcompanhamentoFasesTests
     }
 
     [Fact]
+    public async Task Rascunho_nao_move_a_fase_e_so_o_envio_registrado_leva_a_Proposta()
+    {
+        var (svc, store) = Servico();
+        var op = store.NovaOportunidade();
+        var qual = new DadosPassagem { QuemDecide = "Ana", PedidosPorDia = 40, DorPrincipal = "motoboy", Canal = "email", Observacao = "PDF enviado para ana@loja.com" };
+
+        // Sem rascunho nao ha o que enviar.
+        qual.ChaveIdempotencia = "k0";
+        var sem = await Assert.ThrowsAsync<AcompanhamentoException>(() => svc.ExecutarAsync(op, F.Proposta, qual, 7, AutoresPassagem.Usuario));
+        Assert.Contains(((RecusaDetalhesDto)sem.Details!).RequisitosPendentes, r => r.Chave == "rascunho");
+
+        await Assert.ThrowsAsync<AcompanhamentoException>(() => svc.SalvarRascunhoPropostaAsync(op, new RascunhoPropostaRequest { ValorMensal = 0 }, 7));
+        var rascunho = await svc.SalvarRascunhoPropostaAsync(op, new RascunhoPropostaRequest { ValorMensal = 199 }, 7);
+        Assert.True(rascunho.Nova);
+        Assert.False((await svc.SalvarRascunhoPropostaAsync(op, new RascunhoPropostaRequest { ValorMensal = 249 }, 7)).Nova); // revisa o mesmo rascunho
+        Assert.Equal(F.Conversa, store.Estado(op).Fase);
+        Assert.Empty(store.Passagens(op));
+
+        // Rascunho nao e proposta enviada: nao permite aceitar.
+        var aceite = PassagemMotor.Avaliar(Guid.NewGuid(), 1, LojaPronta(F.Proposta) with { TemProposta = false }, F.Implantacao, DadosCompletos(), Agora);
+        Assert.Contains(aceite.Requisitos, r => r.Chave == "proposta" && !r.Pronto);
+
+        // Envio exige evidencia valida.
+        qual.ChaveIdempotencia = "k1"; qual.Observacao = null;
+        var semEvidencia = await Assert.ThrowsAsync<AcompanhamentoException>(() => svc.ExecutarAsync(op, F.Proposta, qual, 7, AutoresPassagem.Usuario));
+        Assert.Contains(((RecusaDetalhesDto)semEvidencia.Details!).RequisitosPendentes, r => r.Chave == "envio");
+        qual.Observacao = "PDF enviado"; qual.EnviadaEm = Agora.AddHours(2);
+        await Assert.ThrowsAsync<AcompanhamentoException>(() => svc.ExecutarAsync(op, F.Proposta, qual, 7, AutoresPassagem.Usuario));
+        qual.EnviadaEm = null; qual.ChaveIdempotencia = "k2";
+        var r2 = await svc.ExecutarAsync(op, F.Proposta, qual, 7, AutoresPassagem.Usuario);
+        Assert.Equal(F.Proposta, r2.FaseAtual);
+    }
+
+    [Fact]
+    public async Task Revisao_da_proposta_reenvia_sem_regredir_de_fase()
+    {
+        var (svc, store) = Servico();
+        var op = store.NovaOportunidade();
+        var dados = new DadosPassagem { QuemDecide = "Ana", PedidosPorDia = 40, DorPrincipal = "motoboy", Canal = "presencial", Observacao = "Apresentada ao dono", ChaveIdempotencia = "a" };
+        await svc.SalvarRascunhoPropostaAsync(op, new RascunhoPropostaRequest { ValorMensal = 199 }, 7);
+        await svc.ExecutarAsync(op, F.Proposta, dados, 7, AutoresPassagem.Usuario);
+
+        // Sem nova revisao preparada, reenviar nao tem o que reenviar.
+        dados.ChaveIdempotencia = "b";
+        await Assert.ThrowsAsync<AcompanhamentoException>(() => svc.ExecutarAsync(op, F.Proposta, dados, 7, AutoresPassagem.Usuario));
+
+        await svc.SalvarRascunhoPropostaAsync(op, new RascunhoPropostaRequest { ValorMensal = 179 }, 7);
+        var r = await svc.ExecutarAsync(op, F.Proposta, dados, 7, AutoresPassagem.Usuario);
+        Assert.Equal(F.Proposta, r.FaseAtual);
+        Assert.Equal(2, store.Passagens(op).Count);
+    }
+
+    [Fact]
     public async Task Repetir_a_mesma_chave_devolve_a_mesma_passagem_sem_fazer_de_novo()
     {
         var (svc, store) = Servico();
         var op = store.NovaOportunidade();
         var dados = new DadosPassagem { ChaveIdempotencia = "duplo-clique", De = F.Conversa, QuemDecide = "Ana", PedidosPorDia = 40, DorPrincipal = "motoboy" };
+        await svc.SalvarRascunhoPropostaAsync(op, new RascunhoPropostaRequest { ValorMensal = 199 }, 7);
+        dados.Canal = "whatsapp";
 
         var primeira = await svc.ExecutarAsync(op, F.Proposta, dados, 7, AutoresPassagem.Usuario);
         var segunda = await svc.ExecutarAsync(op, F.Proposta, dados, 7, AutoresPassagem.Usuario);
@@ -635,14 +690,16 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
         DorPrincipal = "motoboy atrasa",
         PendenciasBloqueantes = 0,
         TesteConcluido = fase is F.Operando or F.Saindo or F.Pausa or F.Encerrado || (fase == F.Implantacao && para == F.Operando),
-        TemProposta = fase == F.Proposta
+        TemProposta = fase == F.Proposta,
+        TemRascunho = true,
+        EnvioWhatsappRegistrado = true
     };
 
     private static DadosPassagem DadosCompletos() => new()
     {
         QuemDecide = "Ana", PedidosPorDia = 40, DorPrincipal = "motoboy atrasa", Motivo = "recomeco", Aceite = "assinado", Plano = "turbo",
         Documento = Cnpj, FormaPagamento = "pix", Dias = 7, Quando = "aviso_30_dias", OQueFez = "desconto no próximo ciclo", LojaAvisada = true,
-        DataVolta = new DateOnly(2026, 12, 1), TentarDeNovo = "30"
+        DataVolta = new DateOnly(2026, 12, 1), TentarDeNovo = "30", Canal = "whatsapp"
     };
 
     private static (AcompanhamentoService, MemoriaStore) Servico(int pendencias = 0)
@@ -677,7 +734,7 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
             public List<PassagemRegistroDto> Passagens = new();
             public List<HistoricoDto> Historico = new();
             public SemaphoreSlim Trava = new(1, 1);
-            public bool TemProposta;
+            public bool TemProposta, Rascunho;
             public DateTimeOffset? OperacaoIniciadaEm;
             public DateTimeOffset? TesteTerminaEm;
         }
@@ -740,7 +797,7 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
             private readonly List<PassagemRegistroDto> _passagens = new();
             private readonly List<HistoricoDto> _historico = new();
             private readonly List<string> _efeitos = new();
-            private bool _temProposta;
+            private bool _temProposta, _rascunho;
             private DateTimeOffset? _operacao, _fimTeste;
 
             public Transacao(MemoriaStore store, Registro r)
@@ -749,6 +806,7 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
                 _r = r;
                 Estado = Copia(r.Estado);
                 _temProposta = r.TemProposta;
+                _rascunho = r.Rascunho;
                 _operacao = r.OperacaoIniciadaEm;
                 _fimTeste = r.TesteTerminaEm;
             }
@@ -769,6 +827,12 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
 
             public Task<bool> CobrancaEmAbertoAsync(CancellationToken ct) => Task.FromResult(false);
             public Task<bool> TemPropostaAsync(CancellationToken ct) => Task.FromResult(_temProposta);
+            public Task<(bool Rascunho, bool EnvioWhatsapp)> FatosRascunhoAsync(CancellationToken ct) => Task.FromResult((_rascunho, _rascunho));
+            public Task<RascunhoPropostaDto> SalvarRascunhoAsync(RascunhoPropostaRequest r, int? usuarioId, CancellationToken ct)
+            {
+                var nova = !_rascunho; _rascunho = true;
+                return Task.FromResult(new RascunhoPropostaDto(Guid.NewGuid(), 1, "rascunho", r.ValorMensal, r.ValorImplantacao, nova));
+            }
 
             public Task<PassagemRegistroDto> AplicarAsync(PassagemAplicacao a, CancellationToken ct)
             {
@@ -777,8 +841,8 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
                 _passagens.Add(registro);
                 switch (a.Efeito)
                 {
-                    case EfeitoPassagem.MontarProposta: _temProposta = true; break;
-                    case EfeitoPassagem.VoltarAConversar: _temProposta = false; break;
+                    case EfeitoPassagem.EnviarProposta: _temProposta = true; _rascunho = false; break;
+                    case EfeitoPassagem.VoltarAConversar: _temProposta = false; _rascunho = false; break;
                     case EfeitoPassagem.FecharNaConversa or EfeitoPassagem.PropostaAceita or EfeitoPassagem.TesteSemCompromisso:
                         if (!Estado.EstabelecimentoId.HasValue)
                         {
@@ -838,6 +902,7 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
                 _r.Passagens.AddRange(_passagens);
                 _r.Historico.AddRange(_historico);
                 _r.TemProposta = _temProposta;
+                _r.Rascunho = _rascunho;
                 _r.OperacaoIniciadaEm = _operacao;
                 _r.TesteTerminaEm = _fimTeste;
                 foreach (var e in _efeitos) _store.Efeitos.Add(e);

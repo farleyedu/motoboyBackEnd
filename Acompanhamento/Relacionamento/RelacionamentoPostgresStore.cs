@@ -293,6 +293,23 @@ INSERT INTO acompanhamento_proximo_passo (acompanhamento_id, tipo, data, nota, c
                 _alterou = true;
             }
 
+            public async Task EncerrarProximoPassoAsync(Guid passoId, string estado, string resultado, string? nota, int usuarioId, CancellationToken ct)
+            {
+                var n = await _cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE acompanhamento_proximo_passo SET estado = @Estado, resultado = @R, nota_resultado = @Nota, encerrado_em = NOW(), encerrado_por = @U
+ WHERE id = @P AND acompanhamento_id = @Id AND estado = 'aberto';", new { Estado = estado, R = resultado, Nota = nota, U = usuarioId, P = passoId, Id }, _tx, cancellationToken: ct));
+                if (n != 1) throw new RelacionamentoException(409, "PASSO_NAO_ABERTO", "Esse passo ja foi encerrado ou substituido. Recarregue.");
+                _alterou = true;
+            }
+
+            public async Task AbrirProximoPassoAsync(string tipo, DateOnly data, string? nota, int usuarioId, Guid? origemId, CancellationToken ct)
+            {
+                await _cx.ExecuteAsync(new CommandDefinition(@"
+INSERT INTO acompanhamento_proximo_passo (acompanhamento_id, tipo, data, nota, criado_por, origem_id) VALUES (@Id, @Tipo, @Data, @Nota, @U, @O);",
+                    new { Id, Tipo = tipo, Data = data.ToDateTime(TimeOnly.MinValue), Nota = nota, U = usuarioId, O = origemId }, _tx, cancellationToken: ct));
+                _alterou = true;
+            }
+
             public async Task AplicarMarcacaoAsync(string tipo, string motivo, int usuarioId, CancellationToken ct)
             {
                 await _cx.ExecuteAsync(new CommandDefinition(@"

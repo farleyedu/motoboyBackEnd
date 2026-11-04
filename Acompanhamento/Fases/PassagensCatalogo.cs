@@ -9,7 +9,7 @@ namespace APIBack.Acompanhamento.Fases
     /// <summary>O que a passagem faz no servidor (ver <see cref="AcompanhamentoService"/> e o store).</summary>
     public enum EfeitoPassagem
     {
-        MontarProposta,
+        EnviarProposta,
         VoltarAConversar,
         FecharNaConversa,
         PropostaAceita,
@@ -134,9 +134,13 @@ namespace APIBack.Acompanhamento.Fases
         {
             var list = new List<PassagemDef>
             {
-                new(F.Conversa, F.Proposta, "Montar a proposta", QuemDecide.Voce,
-                    new[] { QuemDecideRequisito, PedidosPorDia, DorPrincipal },
-                    "Proposta em rascunho; validade de 7 dias a partir do envio.", "Sim", EfeitoPassagem.MontarProposta),
+                new(F.Conversa, F.Proposta, "Registrar envio da proposta", QuemDecide.Voce,
+                    new[] { QuemDecideRequisito, PedidosPorDia, DorPrincipal, RascunhoPronto, EnvioRegistrado },
+                    "Registra que a proposta foi enviada ou apresentada ao cliente (canal, data e evidência); validade de 7 dias a partir do envio.",
+                    "Sim", EfeitoPassagem.EnviarProposta),
+                new(F.Proposta, F.Proposta, "Reenviar proposta revisada", QuemDecide.Voce,
+                    new[] { RascunhoPronto, EnvioRegistrado },
+                    "A proposta anterior fica guardada como versão; a revisão enviada passa a valer. A fase não muda.", "—", EfeitoPassagem.EnviarProposta),
                 new(F.Proposta, F.Conversa, "Voltar a conversar", QuemDecide.Voce,
                     new[] { Escolha("motivo", "Motivo (renegociar, esfriou, mudou quem decide)", d => d.Motivo, Motivos) },
                     "A proposta fica guardada como versão.", "Sim", EfeitoPassagem.VoltarAConversar),
@@ -223,7 +227,26 @@ namespace APIBack.Acompanhamento.Fases
         private static readonly RequisitoDef DorPrincipal = new("dorPrincipal", "Dor principal",
             c => string.IsNullOrWhiteSpace(c.Dados.DorPrincipal ?? c.Loja.DorPrincipal) ? "Informe a dor principal da loja." : null);
 
-        private static readonly RequisitoDef Aceite = new("aceite", "Aceite (verbal, WhatsApp, assinado)",
+        public static readonly string[] CanaisEnvio = { "whatsapp", "email", "reuniao", "presencial" };
+
+        private static readonly RequisitoDef RascunhoPronto = new("rascunho", "Proposta preparada (valores)",
+            c => c.Loja.TemRascunho ? null : "Prepare a proposta (valor mensal e condições) antes de registrar o envio.");
+
+        /// <summary>
+        /// O envio precisa de evidencia: WhatsApp so conta com mensagem efetivamente enviada pelo Atendimento depois do rascunho;
+        /// os outros canais pedem a descricao do que foi enviado ou apresentado. A data nunca fica no futuro.
+        /// </summary>
+        private static readonly RequisitoDef EnvioRegistrado = new("envio", "Envio registrado (canal e evidência)", c =>
+        {
+            var canal = (c.Dados.Canal ?? string.Empty).Trim().ToLowerInvariant();
+            if (Array.IndexOf(CanaisEnvio, canal) < 0) return $"Informe o canal do envio: {string.Join(", ", CanaisEnvio)}.";
+            if (c.Dados.EnviadaEm is { } em && em > c.Agora) return "A data do envio não pode estar no futuro.";
+            if (canal == "whatsapp")
+                return c.Loja.EnvioWhatsappRegistrado ? null : "Envie a proposta pelo Atendimento: nenhuma mensagem enviada foi registrada depois do rascunho.";
+            return string.IsNullOrWhiteSpace(c.Dados.Observacao) ? "Descreva o que foi enviado ou apresentado e a quem." : null;
+        });
+
+        private static readonly RequisitoDef Aceite =new("aceite", "Aceite (verbal, WhatsApp, assinado)",
             c => Array.IndexOf(Aceites, (c.Dados.Aceite ?? string.Empty).Trim().ToLowerInvariant()) >= 0
                 ? null : "Registre o aceite: verbal, whatsapp ou assinado.");
 

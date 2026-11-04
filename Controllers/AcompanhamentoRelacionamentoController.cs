@@ -59,6 +59,13 @@ namespace APIBack.Controllers
             return Ok(ApiResponse<RelacionamentoDto>.Ok(await _service.DefinirProximoPassoAsync(id, request, CurrentUserId!.Value, ct)));
         });
 
+        [HttpPost("api/acompanhamento/lojas/{id:guid}/proximo-passo/{passoId:guid}/concluir")]
+        public Task<IActionResult> ConcluirProximoPasso(Guid id, Guid passoId, [FromBody] ConcluirProximoPassoRequest? request) => Executar(async ct =>
+        {
+            if (request == null) throw new RelacionamentoException(422, "PASSO_RESULTADO_INVALIDO", "Informe o resultado do passo.");
+            return Ok(ApiResponse<RelacionamentoDto>.Ok(await _service.ConcluirProximoPassoAsync(id, passoId, request, CurrentUserId!.Value, ct)));
+        });
+
         [HttpPost("api/acompanhamento/lojas/{id:guid}/marcacao")]
         public Task<IActionResult> Marcar(Guid id, [FromBody] MarcarRequest? request) => Executar(async ct =>
         {

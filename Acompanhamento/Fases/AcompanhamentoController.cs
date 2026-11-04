@@ -69,6 +69,15 @@ namespace APIBack.Acompanhamento.Fases
                 return Ok(ApiResponse<PassagemResultadoDto>.Ok(resultado));
             }, id);
 
+        /// <summary>Prepara (ou revisa) a proposta sem enviar e sem mudar a fase. Enviar e a passagem "Registrar envio da proposta".</summary>
+        [HttpPut("api/acompanhamento/lojas/{id:guid}/proposta/rascunho")]
+        public Task<IActionResult> SalvarRascunho(Guid id, [FromBody] RascunhoPropostaRequest? request) =>
+            ExecutarComErrosAsync(async () =>
+            {
+                if (request == null) throw new AcompanhamentoException(422, CodigosAcompanhamento.RequisitosPendentes, "Informe o valor mensal da proposta.");
+                return Ok(ApiResponse<RascunhoPropostaDto>.Ok(await _service.SalvarRascunhoPropostaAsync(id, request, CurrentUserId, HttpContext.RequestAborted)));
+            }, id);
+
         private async Task<IActionResult> ExecutarComErrosAsync(Func<Task<IActionResult>> acao, Guid id)
         {
             var access = EnsureCrmAccess();

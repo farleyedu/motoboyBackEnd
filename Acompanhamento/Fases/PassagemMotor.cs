@@ -110,7 +110,8 @@ namespace APIBack.Acompanhamento.Fases
         };
 
         /// <summary>Fatos da loja a partir do estado gravado e do que so o banco sabe.</summary>
-        public static LojaFatos Fatos(AcompanhamentoEstado estado, int? pendenciasBloqueantes, bool cobrancaEmAberto, bool temProposta) => new()
+        public static LojaFatos Fatos(AcompanhamentoEstado estado, int? pendenciasBloqueantes, bool cobrancaEmAberto, bool temProposta,
+            bool temRascunho = false, bool envioWhatsappRegistrado = false) => new()
         {
             Fase = estado.Fase,
             TemOportunidade = estado.OportunidadeId.HasValue,
@@ -124,7 +125,9 @@ namespace APIBack.Acompanhamento.Fases
             TesteConcluido = estado.TesteConcluidoEm.HasValue,
             ProrrogacoesNoTeste = estado.ProrrogacoesNoTeste,
             CobrancaEmAberto = cobrancaEmAberto,
-            TemProposta = temProposta
+            TemProposta = temProposta,
+            TemRascunho = temRascunho,
+            EnvioWhatsappRegistrado = envioWhatsappRegistrado
         };
 
         private static string? Limpo(string? valor) => string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();

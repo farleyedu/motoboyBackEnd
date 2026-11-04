@@ -414,11 +414,45 @@ SELECT EXISTS (SELECT 1 FROM comercial_cobranca WHERE id_estabelecimento = @Loja
                     new { Loja = Estado.EstabelecimentoId }, _tx, cancellationToken: ct));
             }
 
+            public async Task<(bool Rascunho, bool EnvioWhatsapp)> FatosRascunhoAsync(CancellationToken ct)
+            {
+                if (!Estado.OportunidadeId.HasValue) return (false, false);
+                var r = await _cx.QuerySingleOrDefaultAsync<(bool Rascunho, bool Whatsapp)>(new CommandDefinition(@"
+SELECT EXISTS (SELECT 1 FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'rascunho' AND valor_mensal > 0) AS Rascunho,
+       EXISTS (SELECT 1 FROM acompanhamento_contato_marco m
+                WHERE m.acompanhamento_id = @A AND m.direcao = 'enviada'
+                  AND m.em >= COALESCE((SELECT criada_em FROM acompanhamento_proposta_versao
+                                         WHERE oportunidade_id = @O AND status = 'rascunho' ORDER BY versao DESC LIMIT 1), 'infinity'::timestamptz)) AS Whatsapp;",
+                    new { O = Estado.OportunidadeId, A = Estado.Id }, _tx, cancellationToken: ct));
+                return (r.Rascunho, r.Whatsapp);
+            }
+
+            public async Task<RascunhoPropostaDto> SalvarRascunhoAsync(RascunhoPropostaRequest r, int? usuarioId, CancellationToken ct)
+            {
+                var dados = JsonSerializer.Serialize(new { r.QuemDecide, r.Observacao }, JsonOpcoes);
+                var atual = await _cx.QuerySingleOrDefaultAsync<(Guid Id, int Versao)?>(new CommandDefinition(@"
+SELECT id, versao FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'rascunho' ORDER BY versao DESC LIMIT 1;",
+                    new { O = Estado.OportunidadeId }, _tx, cancellationToken: ct));
+                if (atual is { } a)
+                {
+                    await ExecAsync(@"
+UPDATE acompanhamento_proposta_versao SET valor_mensal = @V, valor_implantacao = @I, dados = CAST(@D AS jsonb), criada_por = COALESCE(@U, criada_por)
+ WHERE id = @Id;", new { V = r.ValorMensal, I = r.ValorImplantacao, D = dados, U = usuarioId, a.Id }, ct);
+                    return new RascunhoPropostaDto(a.Id, a.Versao, "rascunho", r.ValorMensal, r.ValorImplantacao, false);
+                }
+                var nova = await _cx.QuerySingleAsync<(Guid Id, int Versao)>(new CommandDefinition(@"
+INSERT INTO acompanhamento_proposta_versao (oportunidade_id, versao, status, valor_mensal, valor_implantacao, dados, criada_por)
+SELECT @O, COALESCE(MAX(versao), 0) + 1, 'rascunho', @V, @I, CAST(@D AS jsonb), @U
+  FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O
+RETURNING id, versao;", new { O = Estado.OportunidadeId, V = r.ValorMensal, I = r.ValorImplantacao, D = dados, U = usuarioId }, _tx, cancellationToken: ct));
+                return new RascunhoPropostaDto(nova.Id, nova.Versao, "rascunho", r.ValorMensal, r.ValorImplantacao, true);
+            }
+
             public async Task<bool> TemPropostaAsync(CancellationToken ct)
             {
                 if (!Estado.OportunidadeId.HasValue) return false;
                 if (await _cx.ExecuteScalarAsync<bool>(new CommandDefinition(@"
-SELECT EXISTS (SELECT 1 FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status IN ('rascunho', 'enviada'));",
+SELECT EXISTS (SELECT 1 FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'enviada');",
                         new { O = Estado.OportunidadeId }, _tx, cancellationToken: ct)))
                     return true;
                 return _crm && await _cx.ExecuteScalarAsync<bool>(new CommandDefinition(
@@ -472,21 +506,28 @@ UPDATE acompanhamento
                 var d = a.Dados;
                 switch (a.Efeito)
                 {
-                    case EfeitoPassagem.MontarProposta:
-                        await ExecAsync(@"
-INSERT INTO acompanhamento_proposta_versao (oportunidade_id, versao, status, valor_mensal, valor_implantacao, dados, criada_por, passagem_id)
-SELECT @O, COALESCE(MAX(versao), 0) + 1, 'rascunho', @Valor, @Implantacao, CAST(@Dados AS jsonb), @Usuario, @Passagem
-  FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O;",
+                    case EfeitoPassagem.EnviarProposta:
+                    {
+                        // O rascunho vira a proposta enviada; a enviada anterior (se houver) fica guardada como versao. A fase so muda na primeira vez.
+                        var em = d.EnviadaEm ?? a.Agora;
+                        var o = ExigirOportunidade();
+                        await ExecAsync("UPDATE acompanhamento_proposta_versao SET status = 'guardada' WHERE oportunidade_id = @O AND status = 'enviada';", new { O = o }, ct);
+                        var n = await _cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE acompanhamento_proposta_versao
+   SET status = 'enviada', enviada_em = @Em, validade_ate = @Validade, passagem_id = @Passagem,
+       dados = dados || CAST(@Extra AS jsonb)
+ WHERE id = (SELECT id FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'rascunho' ORDER BY versao DESC LIMIT 1);",
                             new
                             {
-                                O = ExigirOportunidade(), Valor = d.ValorMensal, Implantacao = d.ValorImplantacao, Usuario = a.UsuarioId, Passagem = passagemId,
-                                Dados = JsonSerializer.Serialize(new { d.QuemDecide, d.PedidosPorDia, d.DorPrincipal, d.Observacao }, JsonOpcoes)
-                            }, ct);
+                                O = o, Em = em, Passagem = passagemId, Validade = DateOnly.FromDateTime(em.UtcDateTime).AddDays(PassagemMotor.DiasValidadeProposta).ToDateTime(TimeOnly.MinValue),
+                                Extra = JsonSerializer.Serialize(new { canal = d.Canal?.Trim().ToLowerInvariant(), evidencia = d.Observacao, d.QuemDecide, d.PedidosPorDia, d.DorPrincipal }, JsonOpcoes)
+                            }, _tx, cancellationToken: ct));
+                        if (n != 1) throw new AcompanhamentoException(409, CodigosAcompanhamento.RequisitosPendentes, "O rascunho da proposta mudou. Atualize e tente de novo.");
                         await CrmAsync("UPDATE crm_oportunidade SET coluna = 'proposta', updated_at = NOW() WHERE id = @O AND status::text = 'ativo';", ct);
                         break;
-
+                    }
                     case EfeitoPassagem.VoltarAConversar:
-                        // A proposta fica guardada como versao; a proxima "Montar a proposta" abre outra.
+                        // A proposta fica guardada como versao; o proximo rascunho abre outra versao.
                         await ExecAsync(@"
 UPDATE acompanhamento_proposta_versao SET status = 'guardada' WHERE oportunidade_id = @O AND status IN ('rascunho', 'enviada');",
                             new { O = ExigirOportunidade() }, ct);
@@ -589,7 +630,7 @@ UPDATE crm_oportunidade SET status = 'ativo', coluna = 'conversa', closed_at = N
                 {
                     proposta = await _cx.QuerySingleOrDefaultAsync<PropostaRow>(new CommandDefinition(@"
 SELECT id, valor_mensal AS ValorMensal, valor_implantacao AS ValorImplantacao, dados::text AS Dados
-  FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status IN ('rascunho', 'enviada')
+  FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'enviada'
  ORDER BY versao DESC LIMIT 1;", new { O = Estado.OportunidadeId }, _tx, cancellationToken: ct));
                     if (a.Efeito == EfeitoPassagem.PropostaAceita)
                     {

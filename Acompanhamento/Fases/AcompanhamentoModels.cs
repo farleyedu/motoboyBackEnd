@@ -41,6 +41,10 @@ namespace APIBack.Acompanhamento.Fases
         public decimal? ValorMensal { get; set; }
         public decimal? ValorImplantacao { get; set; }
         public string? Observacao { get; set; }
+        /// <summary>Envio da proposta: whatsapp | email | reuniao | presencial.</summary>
+        public string? Canal { get; set; }
+        /// <summary>Envio da proposta: quando foi enviada/apresentada (padrao: agora). Nunca no futuro.</summary>
+        public DateTimeOffset? EnviadaEm { get; set; }
 
         /// <summary>Fechamento: empresa ja cadastrada que o operador confirmou (GET /api/crm/oportunidades/{id}/candidatos-associacao).</summary>
         public Guid? EmpresaId { get; set; }
@@ -67,8 +71,24 @@ namespace APIBack.Acompanhamento.Fases
         public bool TesteConcluido { get; init; }
         public int ProrrogacoesNoTeste { get; init; }
         public bool CobrancaEmAberto { get; init; }
+        /// <summary>Ha proposta ENVIADA ao cliente (rascunho nao conta).</summary>
         public bool TemProposta { get; init; }
+        /// <summary>Ha rascunho com valor pronto para enviar.</summary>
+        public bool TemRascunho { get; init; }
+        /// <summary>Ha mensagem de WhatsApp efetivamente enviada depois do rascunho (acompanhamento_contato_marco).</summary>
+        public bool EnvioWhatsappRegistrado { get; init; }
     }
+
+    /// <summary>Prepara (ou revisa) a proposta sem enviar e sem mudar a fase.</summary>
+    public sealed class RascunhoPropostaRequest
+    {
+        public decimal? ValorMensal { get; set; }
+        public decimal? ValorImplantacao { get; set; }
+        public string? Observacao { get; set; }
+        public string? QuemDecide { get; set; }
+    }
+
+    public sealed record RascunhoPropostaDto(Guid Id, int Versao, string Status, decimal? ValorMensal, decimal? ValorImplantacao, bool Nova);
 
     public sealed class ContextoPassagem
     {
