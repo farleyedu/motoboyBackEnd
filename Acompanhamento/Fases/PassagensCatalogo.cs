@@ -24,7 +24,7 @@ namespace APIBack.Acompanhamento.Fases
         DeclararPausa,
         VoltarDaPausa,
         Reimplantar,
-        VoltarAOperar,
+        AtivarDireto,
         Perder,
         Retomar,
         QuerVoltar
@@ -42,7 +42,7 @@ namespace APIBack.Acompanhamento.Fases
 
     /// <summary>
     /// As tabelas do item 2 (docs/crm-inteligente/01-backend-base-crm.md): passagens que existem e as que nao existem.
-    /// O servidor valida tudo; a tela so mostra. O unico portao obrigatorio e o teste: ninguem chega a Operando sem ele.
+    /// O servidor valida tudo; a tela so mostra. O teste e opcional: cada loja segue o caminho "teste" ou "direto".
     /// </summary>
     public static class PassagensCatalogo
     {
@@ -63,13 +63,13 @@ namespace APIBack.Acompanhamento.Fases
             Todas.FirstOrDefault(p => p.De == de && p.Para == para);
 
         /// <summary>
-        /// Recusa da passagem de -> para para esta loja, ou nulo se ela existe. Implantacao -> Operando so existe para quem ja passou
-        /// pelo teste (volta da reimplantacao); Implantacao -> Teste, ao contrario, nao existe para quem ja passou.
+        /// Recusa da passagem de -> para para esta loja, ou nulo se ela existe. Implantacao -> Operando so existe no caminho direto (ou para
+        /// quem ja passou pelo teste); Implantacao -> Teste, ao contrario, nao existe para quem ja passou.
         /// </summary>
         public static RecusaPassagem? Recusa(string de, string para, LojaFatos loja)
         {
-            if (de == F.Implantacao && para == F.Operando && !loja.TesteConcluido)
-                return new("Toda loja passa pelo teste antes de operar.", "Implantação → Teste → Operando",
+            if (de == F.Implantacao && para == F.Operando && !loja.TesteConcluido && loja.Caminho != "direto")
+                return new("A loja está no caminho com teste.", "Implantação → Teste → Operando, ou tirar o teste",
                     new[] { F.Implantacao, F.Teste, F.Operando });
             if (de == F.Implantacao && para == F.Teste && loja.TesteConcluido)
                 return new("A loja já passou pelo teste: a reimplantação não reinicia o teste.", "Implantação → Operando, ao fechar o checklist",
@@ -77,7 +77,7 @@ namespace APIBack.Acompanhamento.Fases
             if (Obter(de, para) != null) return null;
 
             if (F.EmConquista(de) && para == F.Operando)
-                return new("A loja precisa existir e passar pelo teste.", "→ Implantação → Teste → Operando",
+                return new("A loja precisa existir e passar pela implantação.", "→ Implantação → Teste ou direto → Operando",
                     new[] { de, F.Implantacao, F.Teste, F.Operando });
             if (de == F.Teste && para == F.Implantacao)
                 return new("A loja continua configurável no teste.", "Prorrogar o teste", new[] { F.Teste, F.Teste });
@@ -158,7 +158,7 @@ namespace APIBack.Acompanhamento.Fases
                 new(F.Proposta, F.Teste, "Teste sem compromisso", QuemDecide.Voce, new[] { Documento },
                     "Cria a loja, que passa por Implantação; o teste começa sozinho quando ela ficar pronta.",
                     "Se desistir, vira Perdido e a loja é desativada.", EfeitoPassagem.TesteSemCompromisso),
-                new(F.Implantacao, F.Teste, "Começar o teste", QuemDecide.SozinhoOuVoce, new[] { LojaCriada, ChecklistSemTrava },
+                new(F.Implantacao, F.Teste, "Começar o teste", QuemDecide.SozinhoOuVoce, new[] { LojaCriada, CaminhoComTeste, ChecklistSemTrava },
                     "15 dias com tudo liberado; a cobrança não começa.", "Não volta; prorrogue o teste.", EfeitoPassagem.ComecarTeste),
                 new(F.Teste, F.Teste, "Prorrogar o teste", QuemDecide.Voce,
                     new[] { Texto("motivo", "Motivo", d => d.Motivo), DiasDeProrrogacao },
@@ -187,8 +187,9 @@ namespace APIBack.Acompanhamento.Fases
                 new(F.Operando, F.Implantacao, "Reimplantar", QuemDecide.Voce,
                     new[] { Escolha("motivo", "Motivo (troca de dono, novo CNPJ, recomeço)", d => d.Motivo, MotivosReimplantar) },
                     "Checklist novo; a cobrança continua; sem novo teste.", "Volta ao fechar o checklist.", EfeitoPassagem.Reimplantar),
-                new(F.Implantacao, F.Operando, "Voltar a operar (reimplantação)", QuemDecide.SozinhoOuVoce, new[] { ChecklistSemTrava },
-                    "Volta a operar sem novo teste; a cobrança seguiu durante a reimplantação.", "—", EfeitoPassagem.VoltarAOperar),
+                new(F.Implantacao, F.Operando, "Ativar direto", QuemDecide.Voce, new[] { LojaCriada, ChecklistSemTrava },
+                    "Começa a operar sem teste; a cobrança começa no próximo vencimento. Quem refez a implantação só volta a operar.", "—",
+                    EfeitoPassagem.AtivarDireto),
             };
 
             foreach (var de in new[] { F.Conversa, F.Proposta, F.Implantacao, F.Teste })
@@ -266,6 +267,9 @@ namespace APIBack.Acompanhamento.Fases
 
         private static readonly RequisitoDef LojaCriada = new("loja", "Loja criada",
             c => c.Loja.TemLoja ? null : "A loja ainda não foi criada.");
+
+        private static readonly RequisitoDef CaminhoComTeste = new("caminho", "Caminho com teste",
+            c => c.Loja.Caminho == "direto" ? "A loja vai direto para operar: inclua o teste antes." : null);
 
         private static readonly RequisitoDef ChecklistSemTrava = new("checklist", "Checklist sem pendência que trava",
             c => c.Loja.PendenciasBloqueantes switch

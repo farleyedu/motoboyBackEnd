@@ -103,6 +103,9 @@ namespace APIBack.Acompanhamento.Relacionamento
         public MarcacaoDto? Marcacao { get; set; }
         public VisaoAnteriorDto? VisaoAnterior { get; set; }
         public List<EventoRelacionamentoDto> Eventos { get; set; } = new();
+        /// <summary>Historico limpo da ficha: um fato por linha, com titulo, detalhe, grupo (marco, contato, implantacao), quem e quando.</summary>
+        public IReadOnlyList<APIBack.Acompanhamento.Implantacao.FatoHistoricoDto> Historico { get; set; } =
+            Array.Empty<APIBack.Acompanhamento.Implantacao.FatoHistoricoDto>();
         public bool Repetida { get; set; }
     }
 

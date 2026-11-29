@@ -24,7 +24,8 @@ namespace APIBack.Acompanhamento.Fases
 
             var reimplantada = PassagensCatalogo.Recusa(F.Implantacao, F.Teste, semTeste with { Fase = F.Implantacao, TesteConcluido = true })!;
             recusas.Add(new RecusaDto(F.Implantacao, F.Teste, reimplantada.Motivo, reimplantada.Caminho, reimplantada.Sequencia));
-            return new PassagensCatalogoDto(F.Todas, F.NoQuadro, PassagensCatalogo.Todas.Select(Definicao).ToList(), recusas);
+            return new PassagensCatalogoDto(F.Todas, F.NoQuadro, PassagensCatalogo.Todas.Select(Definicao).ToList(), recusas,
+                APIBack.Acompanhamento.Implantacao.AcoesPorFase.Todas);
         }
 
         public static PassagemDefinicaoDto Definicao(PassagemDef p) =>
@@ -116,6 +117,7 @@ namespace APIBack.Acompanhamento.Fases
             Fase = estado.Fase,
             TemOportunidade = estado.OportunidadeId.HasValue,
             TemLoja = estado.EstabelecimentoId.HasValue,
+            Caminho = estado.TesteConcluidoEm.HasValue ? "direto" : estado.TesteQuandoPronta ? "teste" : estado.Caminho,
             Situacao = estado.SituacaoLoja,
             Documento = estado.Documento,
             QuemDecide = estado.QuemDecide,

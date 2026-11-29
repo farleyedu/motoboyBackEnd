@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Service;
 using APIBack.Service.Interface;
 
@@ -25,6 +26,8 @@ namespace APIBack.Acompanhamento.Fases
         Task<RascunhoPropostaDto> SalvarRascunhoAsync(RascunhoPropostaRequest r, int? usuarioId, CancellationToken ct);
         /// <summary>Efeitos da passagem (loja, situacao, proposta), novo estado, trilha e chave de idempotencia, tudo junto.</summary>
         Task<PassagemRegistroDto> AplicarAsync(PassagemAplicacao aplicacao, CancellationToken ct);
+        /// <summary>Cria a loja da oportunidade (se ainda nao existe) e grava os dados informados. Idempotente.</summary>
+        Task<Guid> CriarOuAtualizarLojaAsync(CriarLojaRequest r, int usuarioId, CancellationToken ct);
         Task CommitAsync(CancellationToken ct);
     }
 
@@ -59,8 +62,12 @@ namespace APIBack.Acompanhamento.Fases
         private readonly ICrmService _crm;
         private readonly TimeProvider _clock;
 
-        public AcompanhamentoService(IAcompanhamentoStore store, IProntidaoService prontidao, ICrmService crm, TimeProvider? clock = null)
+        private readonly IImplantacaoPendencias? _implantacao;
+
+        public AcompanhamentoService(IAcompanhamentoStore store, IProntidaoService prontidao, ICrmService crm, TimeProvider? clock = null,
+            IImplantacaoPendencias? implantacao = null)
         {
+            _implantacao = implantacao;
             _store = store;
             _prontidao = prontidao;
             _crm = crm;
@@ -152,10 +159,14 @@ namespace APIBack.Acompanhamento.Fases
                 estado.Versao, repetida, registro, historico);
         }
 
-        /// <summary>O checklist e lido fora da transacao (como em "Comecar a operar"); sem loja nao ha checklist.</summary>
+        /// <summary>
+        /// O checklist e lido fora da transacao (como em "Comecar a operar"); sem loja nao ha checklist. Na implantacao vale o checklist da
+        /// implantacao; nas outras fases, a prontidao.
+        /// </summary>
         private async Task<int?> PendenciasAsync(AcompanhamentoEstado estado, CancellationToken ct)
         {
             if (!estado.EstabelecimentoId.HasValue) return null;
+            if (_implantacao != null && estado.Fase == FasesAcompanhamento.Implantacao) return await _implantacao.PendentesAsync(estado, ct);
             var prontidao = await _prontidao.ObterAsync(estado.EstabelecimentoId.Value, visaoGestao: true, ct);
             return prontidao?.PendenciasBloqueantes;
         }
@@ -168,7 +179,7 @@ namespace APIBack.Acompanhamento.Fases
         {
             var def = PassagensCatalogo.Obter(estado.Fase, para);
             if (def?.Efeito is not (EfeitoPassagem.FecharNaConversa or EfeitoPassagem.PropostaAceita or EfeitoPassagem.TesteSemCompromisso)
-                || estado.EstabelecimentoId.HasValue || !estado.OportunidadeId.HasValue) return;
+                || estado.EstabelecimentoId.HasValue || !estado.OportunidadeId.HasValue || dados.CriarLojaDepois == true) return;
 
             var candidatos = await _crm.ListarCandidatosAssociacaoAsync(estado.OportunidadeId.Value, DocumentoRegras.Digitos(dados.Documento), null);
             var erro = CrmAssociacaoRegras.ValidarEscolha(

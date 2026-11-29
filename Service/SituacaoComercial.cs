@@ -338,7 +338,9 @@ SELECT e.situacao_comercial = 'teste'
         {
             Nenhuma,
             /// <summary>reimplantar (volta para implantacao, sem novo teste) e prorrogar_teste (Dias).</summary>
-            Acompanhamento
+            Acompanhamento,
+            /// <summary>ativar uma loja em implantacao que vai direto para operar (sem teste), decidido pelo acompanhamento.</summary>
+            AtivacaoDireta
         }
 
         /// <summary>
@@ -387,7 +389,8 @@ UPDATE estabelecimentos
                     if (antes == SituacoesComerciais.Bloqueado)
                         throw new SituacaoComercialException(409, "ESTABELECIMENTO_BLOQUEADO", "Desbloqueie a loja antes de ativar ou alterar o plano.");
                     // Vale tambem para a API legada: nenhuma loja vira ativa sem passar pelo teste de 15 dias.
-                    if (!SituacaoComercialRules.PodeAtivar(antes, atual.OperacaoIniciadaEm))
+                    if (!SituacaoComercialRules.PodeAtivar(antes, atual.OperacaoIniciadaEm) &&
+                        !(internas == AcoesInternas.AtivacaoDireta && antes == SituacoesComerciais.Implantacao))
                         throw new SituacaoComercialException(422, SituacaoComercialRules.CodigoTesteObrigatorio,
                             "Toda loja passa pelo teste antes de operar.",
                             new

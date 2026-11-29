@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Model.CRM;
 using APIBack.Repository;
 using APIBack.Service;
@@ -121,7 +122,10 @@ COALESCE(e.nome_fantasia, '') AS Nome, a.fase, a.fase_desde AS FaseDesde, a.faix
 a.documento, a.quem_decide AS QuemDecide, a.pedidos_por_dia AS PedidosPorDia, a.dor_principal AS DorPrincipal, a.valor_mensal AS ValorMensal,
 a.teste_concluido_em AS TesteConcluidoEm, a.prorrogacoes_no_teste AS ProrrogacoesNoTeste, a.teste_quando_pronta AS TesteQuandoPronta,
 a.pausa_ate AS PausaAte, a.retomar_em AS RetomarEm, a.saida_quando AS SaidaQuando, a.saida_em AS SaidaEm, a.forma_pagamento AS FormaPagamento,
-a.cobranca_inicia_em AS CobrancaIniciaEm, a.criado_em AS CriadoEm, a.atualizado_em AS AtualizadoEm";
+a.cobranca_inicia_em AS CobrancaIniciaEm, a.criado_em AS CriadoEm, a.atualizado_em AS AtualizadoEm,
+COALESCE(to_jsonb(a)->>'caminho', (SELECT CASE WHEN v.dados->>'comTeste' = 'false' THEN 'direto' ELSE 'teste' END
+  FROM acompanhamento_proposta_versao v WHERE v.oportunidade_id = a.oportunidade_id AND v.status IN ('aceita', 'enviada')
+ ORDER BY v.versao DESC LIMIT 1), 'teste') AS Caminho";
 
         public async Task<AcompanhamentoEstado?> ResolverAsync(Guid id, CancellationToken ct)
         {
@@ -281,6 +285,7 @@ SELECT id, 'fase', NULL, fase, 'sistema', 'Início do acompanhamento' FROM novo;
             public DateTime? CobrancaIniciaEm { get; set; }
             public DateTime CriadoEm { get; set; }
             public DateTime AtualizadoEm { get; set; }
+            public string Caminho { get; set; } = "teste";
 
             public AcompanhamentoEstado ToEstado() => new()
             {
@@ -290,7 +295,7 @@ SELECT id, 'fase', NULL, fase, 'sistema', 'Início do acompanhamento' FROM novo;
                 Documento = Documento, QuemDecide = QuemDecide, PedidosPorDia = PedidosPorDia, DorPrincipal = DorPrincipal, ValorMensal = ValorMensal,
                 TesteConcluidoEm = Utc(TesteConcluidoEm), ProrrogacoesNoTeste = ProrrogacoesNoTeste, TesteQuandoPronta = TesteQuandoPronta,
                 PausaAte = Dia(PausaAte), RetomarEm = Dia(RetomarEm), SaidaQuando = SaidaQuando, SaidaEm = Dia(SaidaEm),
-                FormaPagamento = FormaPagamento, CobrancaIniciaEm = Dia(CobrancaIniciaEm), CriadoEm = Utc(CriadoEm), AtualizadoEm = Utc(AtualizadoEm)
+                FormaPagamento = FormaPagamento, CobrancaIniciaEm = Dia(CobrancaIniciaEm), Caminho = Caminho, CriadoEm = Utc(CriadoEm), AtualizadoEm = Utc(AtualizadoEm)
             };
         }
 
@@ -429,7 +434,7 @@ SELECT EXISTS (SELECT 1 FROM acompanhamento_proposta_versao WHERE oportunidade_i
 
             public async Task<RascunhoPropostaDto> SalvarRascunhoAsync(RascunhoPropostaRequest r, int? usuarioId, CancellationToken ct)
             {
-                var dados = JsonSerializer.Serialize(new { r.QuemDecide, r.Observacao }, JsonOpcoes);
+                var dados = JsonSerializer.Serialize(new { r.QuemDecide, r.Observacao, r.ComTeste }, JsonOpcoes);
                 var atual = await _cx.QuerySingleOrDefaultAsync<(Guid Id, int Versao)?>(new CommandDefinition(@"
 SELECT id, versao FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'rascunho' ORDER BY versao DESC LIMIT 1;",
                     new { O = Estado.OportunidadeId }, _tx, cancellationToken: ct));
@@ -559,14 +564,17 @@ UPDATE acompanhamento SET teste_concluido_em = COALESCE(teste_concluido_em, NOW(
  WHERE id = @Id;", new { Id = Estado.Id, Forma = Limpo(d.FormaPagamento)?.ToLowerInvariant(), Cobranca = a.CobrancaIniciaEm }, ct);
                         break;
 
-                    case EfeitoPassagem.VoltarAOperar:
-                        var plano = await _cx.ExecuteScalarAsync<string?>(new CommandDefinition(
-                            "SELECT plano_comercial FROM estabelecimentos WHERE id = @Id;", new { Id = ExigirLoja() }, _tx, cancellationToken: ct));
-                        await SituacaoAsync("ativar", a, ct, plano: string.IsNullOrWhiteSpace(plano) ? "personalizado" : plano);
+                    case EfeitoPassagem.AtivarDireto:
+                        await AtivarDiretoAsync(a, ct);
                         break;
 
                     case EfeitoPassagem.Reimplantar:
                         await SituacaoAsync("reimplantar", a, ct);
+                        // Checklist novo: o que foi feito antes continua no historico.
+                        if (await AcompanhamentoSql.TabelaExisteAsync(_cx, _tx, "acompanhamento_implantacao_item", ct))
+                            await ExecAsync(@"
+DELETE FROM acompanhamento_implantacao_item WHERE acompanhamento_id = @Id;
+UPDATE acompanhamento SET implantacao_pausa_ate = NULL, implantacao_pausa_motivo = NULL WHERE id = @Id;", new { Id = Estado.Id }, ct);
                         break;
 
                     case EfeitoPassagem.PediuParaCancelar:
@@ -652,6 +660,13 @@ SELECT @O, COALESCE(MAX(versao), 0) + 1, 'aceita', COALESCE((SELECT NULLIF(btrim
                     return;
                 }
 
+                if (d.CriarLojaDepois == true) return;
+                await NovaLojaAsync(a, a.Efeito == EfeitoPassagem.PropostaAceita ? proposta : null, ct);
+            }
+
+            private async Task NovaLojaAsync(PassagemAplicacao a, PropostaRow? proposta, CancellationToken ct)
+            {
+                var d = a.Dados;
                 if (!_crm) throw new InvalidOperationException("Sem o CRM nao ha como criar a loja.");
                 var op = await _cx.QuerySingleAsync<OportunidadeRow>(new CommandDefinition(@"
 SELECT id, nome_empresa AS NomeEmpresa, nome_contato AS NomeContato, telefone, email, tipo::text AS Tipo, status::text AS Status,
@@ -660,7 +675,7 @@ SELECT id, nome_empresa AS NomeEmpresa, nome_contato AS NomeContato, telefone, e
                 var responsavel = op.ResponsavelUsuarioId ?? a.UsuarioId
                     ?? throw new AcompanhamentoException(422, CodigosAcompanhamento.RequisitosPendentes, "Defina o responsável da oportunidade.");
                 var hoje = DateOnly.FromDateTime(a.Agora.UtcDateTime);
-                var valorMensal = (a.Efeito == EfeitoPassagem.PropostaAceita ? proposta?.ValorMensal : null) ?? d.ValorMensal ?? 0m;
+                var valorMensal = proposta?.ValorMensal ?? d.ValorMensal ?? Estado.ValorMensal ?? 0m;
 
                 var command = new CrmCloseOpportunityCommand
                 {
@@ -682,7 +697,7 @@ SELECT id, nome_empresa AS NomeEmpresa, nome_contato AS NomeContato, telefone, e
                     Observacoes = Limpo(d.Observacao),
                     EstabelecimentoTipoSlug = Limpo(d.EstabelecimentoTipoSlug),
                     MensalidadeSaas = valorMensal,
-                    ImplantacaoValor = (a.Efeito == EfeitoPassagem.PropostaAceita ? proposta?.ValorImplantacao : null) ?? d.ValorImplantacao ?? 0m,
+                    ImplantacaoValor = proposta?.ValorImplantacao ?? d.ValorImplantacao ?? 0m,
                     PropostaJson = op.PropostaJson,
                     SemLancamentos = true,
                     RegistrarPropostaAceita = false,
@@ -701,12 +716,88 @@ SELECT id, nome_empresa AS NomeEmpresa, nome_contato AS NomeContato, telefone, e
                 await RecarregarAsync(ct);
             }
 
+            public async Task<Guid> CriarOuAtualizarLojaAsync(CriarLojaRequest r, int usuarioId, CancellationToken ct)
+            {
+                if (!Estado.EstabelecimentoId.HasValue)
+                {
+                    var proposta = await _cx.QuerySingleOrDefaultAsync<PropostaRow>(new CommandDefinition(@"
+SELECT id, valor_mensal AS ValorMensal, valor_implantacao AS ValorImplantacao, dados::text AS Dados
+  FROM acompanhamento_proposta_versao WHERE oportunidade_id = @O AND status = 'aceita'
+ ORDER BY versao DESC LIMIT 1;", new { O = ExigirOportunidade() }, _tx, cancellationToken: ct));
+                    await NovaLojaAsync(new PassagemAplicacao
+                    {
+                        Dados = new DadosPassagem
+                        {
+                            Documento = r.Cnpj, EmpresaId = r.EmpresaId, EstabelecimentoId = r.EstabelecimentoId, DiaVencimento = r.DiaVencimento,
+                            EstabelecimentoTipoSlug = r.EstabelecimentoTipoSlug
+                        },
+                        UsuarioId = usuarioId, Agora = DateTimeOffset.UtcNow
+                    }, proposta, ct);
+                }
+
+                var loja = ExigirLoja();
+                APIBack.Automation.Helpers.TelefoneHelper.TryNormalizarE164(r.Telefone, out var telefone);
+                await ExecAsync(@"
+UPDATE estabelecimentos
+   SET nome_fantasia = COALESCE(@Nome, nome_fantasia), cnpj_loja = COALESCE(@Cnpj, cnpj_loja), telefone = COALESCE(@Telefone, telefone),
+       logradouro = COALESCE(@Logradouro, logradouro), numero = COALESCE(@Numero, numero), complemento = COALESCE(@Complemento, complemento),
+       bairro = COALESCE(@Bairro, bairro), cidade = COALESCE(@Cidade, cidade), uf = COALESCE(@Uf, uf), cep = COALESCE(@Cep, cep),
+       latitude = COALESCE(@Latitude, latitude), longitude = COALESCE(@Longitude, longitude)
+ WHERE id = @Id;",
+                    new
+                    {
+                        Id = loja, Nome = Limpo(r.Nome), Cnpj = DocumentoRegras.Digitos(r.Cnpj), Telefone = telefone,
+                        Logradouro = Limpo(r.Logradouro), Numero = Limpo(r.Numero), Complemento = Limpo(r.Complemento), Bairro = Limpo(r.Bairro),
+                        Cidade = Limpo(r.Cidade), Uf = Limpo(r.Uf)?.ToUpperInvariant(), Cep = Limpo(r.Cep), r.Latitude, r.Longitude
+                    }, ct);
+                if (Limpo(r.Cnpj) != null)
+                    await ExecAsync("UPDATE acompanhamento SET documento = @D WHERE id = @Id;",
+                        new { Id = Estado.Id, D = DocumentoRegras.Digitos(r.Cnpj) }, ct);
+
+                foreach (var h in r.Horario ?? new List<HorarioDiaRequest>())
+                    await ExecAsync(@"
+DELETE FROM estabelecimento_horario WHERE estabelecimento_id = @Id AND dia_semana = @Dia;
+INSERT INTO estabelecimento_horario (estabelecimento_id, dia_semana, fechado, abre_as, fecha_as) VALUES (@Id, @Dia, @Fechado, @Abre, @Fecha);",
+                        new
+                        {
+                            Id = loja, Dia = h.DiaSemana, h.Fechado,
+                            Abre = h.Fechado ? (TimeSpan?)null : TimeSpan.Parse(h.Abre!),
+                            Fecha = h.Fechado ? (TimeSpan?)null : TimeSpan.Parse(h.Fecha!)
+                        }, ct);
+
+                await RecarregarAsync(ct);
+                return loja;
+            }
+
+            /// <summary>Implantacao -> Operando: sem teste. Quem nunca testou comeca a ser cobrado no proximo vencimento.</summary>
+            private async Task AtivarDiretoAsync(PassagemAplicacao a, CancellationToken ct)
+            {
+                var jaTestou = Estado.TesteConcluidoEm.HasValue;
+                var atual = await _cx.ExecuteScalarAsync<string?>(new CommandDefinition(
+                    "SELECT plano_comercial FROM estabelecimentos WHERE id = @Id;", new { Id = ExigirLoja() }, _tx, cancellationToken: ct));
+                var plano = Limpo(a.Dados.Plano)?.ToLowerInvariant() ?? (string.IsNullOrWhiteSpace(atual) ? "personalizado" : atual);
+                await SituacaoAsync("ativar", a, ct, plano: plano, internas: SituacaoComercialService.AcoesInternas.AtivacaoDireta);
+                await ExecAsync("UPDATE acompanhamento SET teste_quando_pronta = FALSE WHERE id = @Id;", new { Id = Estado.Id }, ct);
+                if (jaTestou) return;
+
+                var dia = await AcompanhamentoSql.TabelaExisteAsync(_cx, _tx, "crm_contrato", ct)
+                    ? await _cx.ExecuteScalarAsync<int?>(new CommandDefinition(
+                        "SELECT dia_vencimento::int FROM crm_contrato WHERE estabelecimento_id = @E ORDER BY created_at DESC LIMIT 1;",
+                        new { E = Estado.EstabelecimentoId }, _tx, cancellationToken: ct))
+                    : null;
+                var hoje = DateOnly.FromDateTime(a.Agora.UtcDateTime);
+                var cobranca = ImplantacaoRegras.ProximoVencimento(hoje, dia ?? a.Dados.DiaVencimento ?? hoje.Day);
+                await ExecAsync("UPDATE acompanhamento SET cobranca_inicia_em = @Em, forma_pagamento = COALESCE(@Forma, forma_pagamento) WHERE id = @Id;",
+                    new { Id = Estado.Id, Em = cobranca.ToDateTime(TimeOnly.MinValue), Forma = Limpo(a.Dados.FormaPagamento)?.ToLowerInvariant() }, ct);
+            }
+
             private async Task SituacaoAsync(string acao, PassagemAplicacao a, CancellationToken ct, string? plano = null, string? motivo = null,
-                int? dias = null, bool zerarTeste = false)
+                int? dias = null, bool zerarTeste = false,
+                SituacaoComercialService.AcoesInternas internas = SituacaoComercialService.AcoesInternas.Acompanhamento)
             {
                 await SituacaoComercialService.AplicarNaTransacaoAsync(_cx, _tx, ExigirLoja(),
                     new AcaoSituacaoRequest(acao, motivo ?? a.Motivo, plano, null), a.UsuarioId, OrigensSituacao.Gestao,
-                    SituacaoComercialService.AcoesInternas.Acompanhamento, ct, dias, zerarTeste);
+                    internas, ct, dias, zerarTeste);
                 _situacaoMudou = true;
             }
 

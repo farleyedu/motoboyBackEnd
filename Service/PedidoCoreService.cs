@@ -62,6 +62,8 @@ namespace APIBack.Service
             {
                 await TryAutoAssignAsync(estabelecimentoId, actorUserId, created.Id);
             }
+            if (!created.JaExistia && order.Origem == PedidoOrigem.Atendente)
+                await _horarios.RegistrarAberturaPorPedidoAsync(estabelecimentoId, actorUserId);
             if (!created.JaExistia && isPending && order.Origem == PedidoOrigem.Atendente)
             {
                 // Pedido feito pelo atendente (telefone/balcao): confirma com o cliente mostrando os itens,
@@ -108,6 +110,7 @@ namespace APIBack.Service
                 ClienteId = await _clientes.ResolverOuCriarAsync(estabelecimentoId, balcao.TelefoneCliente, nome),
             };
             var created = await _queue.CreatePedidoAsync(estabelecimentoId, actorUserId, order);
+            await _horarios.RegistrarAberturaPorPedidoAsync(estabelecimentoId, actorUserId);
             if (balcao.Concluir)
                 created.Status = await _queue.MarcarEntregueManualAsync(estabelecimentoId, actorUserId, created.Id, EncerramentoRules.OrigemBalcao);
             return created;
@@ -174,8 +177,11 @@ namespace APIBack.Service
                 throw new DeliveryDomainException(422, "INVALID_REQUEST", "pedidoId invalido.");
             }
             var settings = await _queue.GetSettingsAsync(estabelecimentoId);
-            return await _queue.ConfirmPedidoAsync(estabelecimentoId, actorUserId, pedidoId,
+            var confirmed = await _queue.ConfirmPedidoAsync(estabelecimentoId, actorUserId, pedidoId,
                 settings?.DefaultDeliveryMinutes ?? ManualOrderRules.DefaultPrevisaoMinutos);
+            // Aceitar um pedido e operar de fato: conta como abertura do dia (a primeira vence).
+            await _horarios.RegistrarAberturaPorPedidoAsync(estabelecimentoId, actorUserId);
+            return confirmed;
         }
 
         /// <summary>Valida, precifica e aplica as regras do estabelecimento; devolve o pedido pronto para gravar.</summary>

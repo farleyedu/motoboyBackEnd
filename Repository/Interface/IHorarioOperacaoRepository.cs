@@ -30,5 +30,10 @@ namespace APIBack.Repository.Interface
         Task<StoreOperationDto> AbrirHojeAsync(Guid estabelecimentoId, int actorUserId, OpenStoreTodayRequest request, CancellationToken cancellationToken = default);
         /// <summary>Fecha a loja agora (excecao do dia que termina neste minuto). A grade semanal nao muda; o proximo turno volta ao normal.</summary>
         Task<StoreOperationDto> FecharAgoraAsync(Guid estabelecimentoId, int actorUserId, CancellationToken cancellationToken = default);
+        /// <summary>
+        /// Grava a primeira abertura do dia de operacao (loja_abertura) quando um colaborador mexe num pedido.
+        /// Ja havendo abertura no dia, nada muda. Nunca lanca: registrar nao pode atrapalhar o pedido.
+        /// </summary>
+        Task RegistrarAberturaPorPedidoAsync(Guid estabelecimentoId, int actorUserId, CancellationToken cancellationToken = default);
     }
 }

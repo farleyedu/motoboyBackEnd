@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Dias;
 using APIBack.Acompanhamento.Fases;
 using APIBack.Payments.Assinaturas;
 using APIBack.Service;
@@ -48,7 +49,7 @@ namespace APIBack.Acompanhamento.Saude
         Guid LojaId, string Nome, string Situacao, DateTimeOffset? TesteTerminaEm, int? DiasRestantes, bool Terminou, int? DiasOperandoSemPagamento,
         string? PlanoContratado, bool PagamentoConfirmado, string AtivacaoAoTerminar, bool AcessoCortadoPorPrazo, UsoDoTesteDto Uso,
         SugestaoDto? Sugestao, EscalonamentoDto Escalonamento, SaudeAvaliacao Saude, IReadOnlyList<SaudeSql.AvisoTesteDto> Avisos, IReadOnlyList<string> Indisponiveis,
-        IReadOnlyList<FalhaNoTesteDto>? FalhasNoTeste = null, IReadOnlyList<PedidosDoDiaDto>? PedidosPorDia = null);
+        IReadOnlyList<FalhaNoTesteDto>? FalhasNoTeste = null, IReadOnlyList<PedidosDoDiaDto>? PedidosPorDia = null, DiasOperacaoDto? Calendario = null);
 
     public interface ISaudeService
     {
@@ -57,6 +58,7 @@ namespace APIBack.Acompanhamento.Saude
         Task<RegrasDto> SalvarRegrasAsync(IReadOnlyDictionary<string, int?> valores, int? versaoEsperada, string? motivo, int usuarioId, CancellationToken ct = default);
         Task<PreviaDto> PreviaAsync(IReadOnlyDictionary<string, int?> mudancas, CancellationToken ct = default);
         Task<FimDeTesteDto> FimDeTesteAsync(Guid lojaId, CancellationToken ct = default);
+        Task<DiasOperacaoDto> DiasAsync(Guid lojaId, DateOnly? de, DateOnly? ate, CancellationToken ct = default);
     }
 
     /// <summary>Quadro, regras e fim do teste. Usa o mesmo <see cref="SaudeCalculador"/> da fila Hoje (que le a saude pela carteira).</summary>
@@ -183,7 +185,13 @@ SELECT h.id AS Id, h.acompanhamento_id AS AcompanhamentoId, COALESCE(e.nome_fant
             var diasDeTeste = inicio is { } i ? Math.Max(0, hoje.DayNumber - FusoComercial.Data(i).DayNumber) : 0;
 
             var falhas = await FalhasNoPeriodoAsync(cx, lojaId, inicio, e.TesteTerminaEm, agora, ct);
-            var porDia = await PedidosPorDiaAsync(cx, lojaId, hoje, ct);
+            // Calendario do teste pela regra unica dos dias (do inicio ate hoje, no maximo 90 dias).
+            var ateDia = e.TesteTerminaEm is { } t && FusoComercial.Data(t) < hoje ? FusoComercial.Data(t) : hoje;
+            var deDia = inicio is { } ini ? FusoComercial.Data(ini) : hoje.AddDays(-28);
+            if (deDia > ateDia) deDia = ateDia;
+            if (ateDia.DayNumber - deDia.DayNumber + 1 > DiaOperacaoRegras.MaximoDias) deDia = ateDia.AddDays(-(DiaOperacaoRegras.MaximoDias - 1));
+            var calendario = await DiasOperacaoSql.MontarAsync(cx, lojaId, deDia, ateDia, agora, ct);
+            var porDia = calendario.Dias.Where(d => d.Pedidos > 0).Select(d => new PedidosDoDiaDto(d.Data, d.Pedidos)).ToList();
             var falhasNossas = falhas.Where(f => f.Executor == "zippy").ToList();
 
             var sugestao = SugerirFimDeTeste(emTeste, terminou, pagou, e.Pedidos28d, limites.TesteUsoMinimoPedidos, falhasNossas);
@@ -196,7 +204,16 @@ SELECT h.id AS Id, h.acompanhamento_id AS AcompanhamentoId, COALESCE(e.nome_fant
                 !emTeste ? "nao_se_aplica" : pagou ? "automatica" : "aguarda_decisao_humana", AcessoCortadoPorPrazo: false,
                 new UsoDoTesteDto(e.Pedidos28d, e.DiasComPedido28d, diasDeTeste, e.Modulos), sugestao,
                 new EscalonamentoDto(limites.EscalonarSemPagamentoDias != null, limites.EscalonarSemPagamentoDias, saude.EscalarAoGestor),
-                saude, await SaudeSql.AvisosDoTesteAsync(cx, lojaId, e.TesteTerminaEm, ct), indisponiveis, falhas, porDia);
+                saude, await SaudeSql.AvisosDoTesteAsync(cx, lojaId, e.TesteTerminaEm, ct), indisponiveis, falhas, porDia, calendario);
+        }
+
+        public async Task<DiasOperacaoDto> DiasAsync(Guid lojaId, DateOnly? de, DateOnly? ate, CancellationToken ct = default)
+        {
+            var agora = _clock.GetUtcNow();
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            // Sem datas: os ultimos 28 dias ate hoje (o fuso da loja corta o "hoje" la dentro).
+            var fim = ate ?? FusoComercial.Data(agora);
+            return await DiasOperacaoSql.MontarAsync(cx, lojaId, de ?? fim.AddDays(-27), fim, agora, ct);
         }
 
         /// <summary>
@@ -228,18 +245,6 @@ SELECT id, categoria, inicio, fim, causa_provavel, executor, estado
  ORDER BY inicio;", new { Loja = lojaId, De = de.UtcDateTime, Ate = ate.UtcDateTime }, cancellationToken: ct));
             static DateTimeOffset U(DateTime d) => new(DateTime.SpecifyKind(d, DateTimeKind.Utc));
             return linhas.Select(l => new FalhaNoTesteDto(l.Id, l.Categoria, U(l.Inicio), l.Fim == null ? null : U(l.Fim.Value), l.Causa, l.Executor, l.Estado)).ToList();
-        }
-
-        /// <summary>Pedidos por dia dos ultimos 28 dias (mesma conta da carteira: sem simulador nem cancelados). So dias com pedido; o resto e zero.</summary>
-        private static async Task<IReadOnlyList<PedidosDoDiaDto>> PedidosPorDiaAsync(NpgsqlConnection cx, Guid lojaId, DateOnly hoje, CancellationToken ct)
-        {
-            var linhas = await cx.QueryAsync<(string Dia, int Pedidos)>(new CommandDefinition(@"
-SELECT LEFT(p.data_pedido::text, 10) AS dia, COUNT(*)::int
-  FROM pedido p
- WHERE p.id_estabelecimento = @Loja AND LEFT(p.data_pedido::text, 10) >= @Desde
-   AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) <> 6
- GROUP BY 1 ORDER BY 1;", new { Loja = lojaId, Desde = hoje.AddDays(-28).ToString("yyyy-MM-dd") }, cancellationToken: ct));
-            return linhas.Where(l => DateOnly.TryParse(l.Dia, out _)).Select(l => new PedidosDoDiaDto(DateOnly.Parse(l.Dia), l.Pedidos)).ToList();
         }
 
         /// <summary>Corpo de ?previa= (JSON: {"dias_sem_pedido": 10, "escalonar_sem_pagamento_dias": null}). Invalido = 422.</summary>

@@ -198,6 +198,7 @@ SELECT id, tipo, usuario_id, em, detalhe::text FROM acompanhamento_relacionament
             var agora = DateTimeOffset.UtcNow;
             return new RelacionamentoDto
             {
+                Historico = await APIBack.Acompanhamento.Implantacao.HistoricoSql.LerAsync(cx, acompanhamentoId, raw.EstabelecimentoId, ct),
                 AcompanhamentoId = raw.AcompanhamentoId, OportunidadeId = raw.OportunidadeId, EstabelecimentoId = raw.EstabelecimentoId, Nome = raw.Nome, Fase = raw.Fase,
                 Responsavel = responsavel, Versao = raw.Versao, ProximoPasso = passo, Marcacao = marcacao,
                 Espera = RelacionamentoRegras.CalcularEspera(Utc(marcos.Enviada), Utc(marcos.Recebida)),

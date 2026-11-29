@@ -25,28 +25,38 @@ namespace APIBack.Service
         };
 
         private readonly IPedidoQueueRepository _repository;
+        private readonly IHorarioOperacaoRepository? _horarios;
 
-        public PedidoQueueService(IPedidoQueueRepository repository)
+        public PedidoQueueService(IPedidoQueueRepository repository, IHorarioOperacaoRepository? horarios = null)
         {
             _repository = repository;
+            _horarios = horarios;
         }
 
         // ---- Atendente ---------------------------------------------------------
 
-        public Task<MotoboyQueueDto> AssignAsync(Guid estabelecimentoId, int actorUserId, int motoboyId, int pedidoId)
+        public async Task<MotoboyQueueDto> AssignAsync(Guid estabelecimentoId, int actorUserId, int motoboyId, int pedidoId)
         {
             EnsurePositive(motoboyId, "motoboyId");
             EnsurePositive(pedidoId, "pedidoId");
-            return _repository.AssignAsync(estabelecimentoId, actorUserId, motoboyId, pedidoId);
+            var result = await _repository.AssignAsync(estabelecimentoId, actorUserId, motoboyId, pedidoId);
+            await RegistrarAberturaAsync(estabelecimentoId, actorUserId);
+            return result;
         }
 
-        public Task<MotoboyQueueDto> AssignRouteAsync(Guid estabelecimentoId, int actorUserId, int motoboyId, IReadOnlyList<int> pedidoIds)
+        public async Task<MotoboyQueueDto> AssignRouteAsync(Guid estabelecimentoId, int actorUserId, int motoboyId, IReadOnlyList<int> pedidoIds)
         {
             EnsurePositive(motoboyId, "motoboyId");
             EnsureValidOrder(pedidoIds);
             foreach (var pedidoId in pedidoIds) EnsurePositive(pedidoId, "pedidoId");
-            return _repository.AssignRouteAsync(estabelecimentoId, actorUserId, motoboyId, pedidoIds);
+            var result = await _repository.AssignRouteAsync(estabelecimentoId, actorUserId, motoboyId, pedidoIds);
+            await RegistrarAberturaAsync(estabelecimentoId, actorUserId);
+            return result;
         }
+
+        /// <summary>Despachar e operar de fato: conta como abertura do dia (a primeira vence). Nunca lanca.</summary>
+        private Task RegistrarAberturaAsync(Guid estabelecimentoId, int actorUserId) =>
+            _horarios?.RegistrarAberturaPorPedidoAsync(estabelecimentoId, actorUserId) ?? Task.CompletedTask;
 
         public Task<MotoboyQueueDto> AcceptOfferAsync(Guid estabelecimentoId, int motoboyId)
         {

@@ -212,6 +212,9 @@ namespace APIBack.Service
                 // Gerente do estabelecimento: so ve esta loja.
                 return await CriarResponsavelCoreAsync(scope, userId, loja.EmpresaId, new[] { loja.Id }, request, "gerente_estabelecimento");
             }
+            // Quem so cuida de pedidos (atendente), tambem so nesta loja.
+            if (string.Equals(request.Tipo, "atendente", StringComparison.OrdinalIgnoreCase))
+                return await CriarResponsavelCoreAsync(scope, userId, loja.EmpresaId, new[] { loja.Id }, request, "atendente");
 
             // Gerente da empresa: precisa enxergar todas as lojas, nao so a que abriu o modal.
             var lojas = await _repository.ListarEstabelecimentosAsync(loja.EmpresaId, null);
