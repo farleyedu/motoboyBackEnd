@@ -48,6 +48,10 @@ namespace APIBack.Controllers
                 return erroAcesso!;
             }
 
+            var targetUser = await _repository.ObterUsuarioAsync(vinculo.UsuarioId);
+            if (targetUser == null || (targetUser.IsSuperAdmin && !HttpContext.IsSuperAdmin()))
+                return NotFound(new { success = false, error = "Vinculo nao encontrado." });
+
             var permissoes = ParsePermissoesStored(vinculo.PermissoesCustomizadas);
             return Ok(new
             {
