@@ -428,6 +428,8 @@ VALUES (@Id, @Loja, @Plano, @Per, @Preco, 'pendente', @U)", new { Id = id, Loja 
                     new { Tipo = TiposMudanca.Upgrade, PlanoNovo = l.Chave, PeriodicidadeNova = per, PrecoNovo = l.PrecoCobrado }, ct);
                 return upgrade;
             }
+            // Liberado "após pagar" com a loja no teste: o período começa no fim dele.
+            await AssinaturaOperacoes.AlinharPrimeiroCicloAoTesteAsync(cx, tx, loja, ct);
             var atual = (await AssinaturaSql.VivaAsync(cx, tx, loja, true, ct))!;
             // A mensalidade que já saiu com este preço conta como a primeira.
             await cx.ExecuteAsync(new CommandDefinition(@"

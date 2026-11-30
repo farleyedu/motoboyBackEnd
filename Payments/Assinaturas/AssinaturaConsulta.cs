@@ -131,6 +131,7 @@ SELECT ci.id, ci.id_assinatura, ci.numero, ci.plano_chave, ci.periodicidade, ci.
                     AnualPagoAFrente = seguintes.Any(c => c.Periodicidade == Periodicidades.Anual && c.TemPagamento),
                     Divida = divida,
                     TemCobrancaAPagar = doLoja.Count > 0,
+                    TemMensalidadeAberta = a != null && doLoja.Any(c => c.IdAssinatura == a.Id && c.Tipo == TiposCobranca.Ciclo),
                     CobrancaDoPeriodo = periodo
                 };
                 resultado[loja.Id] = new AssinaturaDaLoja

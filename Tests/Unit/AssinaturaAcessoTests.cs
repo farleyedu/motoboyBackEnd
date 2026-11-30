@@ -128,6 +128,33 @@ public sealed class AssinaturaAcessoTests
     }
 
     [Fact]
+    public void NaImplantacaoNaoAssina() =>
+        Recusa(Avaliar(new FatosAssinatura { SituacaoLoja = "implantacao" }).Acoes.Assinar, AssinaturaCodigos.EmImplantacao);
+
+    [Fact]
+    public void PagoNoTesteFicaAgendadoNaoEmDia()
+    {
+        var pago = Teste with { Status = StatusAssinatura.Ativa, CobrancaDoPeriodo = RegrasDeAcesso.StatusPeriodoPago };
+        Assert.Equal(EstadosAssinatura.PagoAgendado, Avaliar(pago).Estado);
+        Assert.Equal(EtapasContratacao.PagoAgendado, EtapasContratacao.De(pago));
+        // Teste acabou mas a rotina ainda não ativou: continua agendado.
+        Assert.Equal(EstadosAssinatura.PagoAgendado, Avaliar(pago with { TesteTerminaEm = Agora.AddMinutes(-1) }).Estado);
+        Assert.Equal(EtapasContratacao.Vigente, EtapasContratacao.De(EmDia));
+        // Criada pela Gestão na implantação, com a fatura em aberto: existir não é estar paga.
+        var semPagar = pago with { SituacaoLoja = "implantacao", TemMensalidadeAberta = true };
+        Assert.Equal(EstadosAssinatura.AguardandoPagamento, Avaliar(semPagar).Estado);
+        Assert.Equal(EtapasContratacao.AguardandoPagamento, EtapasContratacao.De(semPagar));
+    }
+
+    [Fact]
+    public void EtapaSemPagamentoDependeDeHaverFatura()
+    {
+        var escolhida = new FatosAssinatura { SituacaoLoja = "implantacao", Status = StatusAssinatura.Pendente };
+        Assert.Equal(EtapasContratacao.Escolhido, EtapasContratacao.De(escolhida));
+        Assert.Equal(EtapasContratacao.AguardandoPagamento, EtapasContratacao.De(Aguardando with { TemMensalidadeAberta = true }));
+    }
+
+    [Fact]
     public void AguardandoOPrimeiroPagamentoPagaTrocaOuDesiste()
     {
         var s = Avaliar(Aguardando);

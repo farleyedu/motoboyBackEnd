@@ -84,8 +84,9 @@ namespace APIBack.Payments.Assinaturas
             var dados = await AssinaturaConsulta.UmaAsync(cx, loja, agora, ct);
             var a = dados.Assinatura is { Viva: true } viva ? viva : null;
             var planos = await PlanosAsync(cx, ct);
-            var situ = await cx.QueryFirstOrDefaultAsync<(string? Situacao, DateTimeOffset? Fim)>(new CommandDefinition(
-                "SELECT situacao_comercial, teste_termina_em FROM estabelecimentos WHERE id = @Loja", new { Loja = loja }, cancellationToken: ct));
+            var situ = await cx.QueryFirstOrDefaultAsync<(string? Situacao, DateTimeOffset? Fim, string? PlanoDaLoja)>(new CommandDefinition(
+                "SELECT situacao_comercial, teste_termina_em, plano_comercial FROM estabelecimentos WHERE id = @Loja", new { Loja = loja }, cancellationToken: ct));
+            var contratacao = a == null ? null : await ContratacaoAsync(cx, dados, a, planos, situ.Situacao, situ.Fim, situ.PlanoDaLoja, ct);
             var extras = (await cx.QueryAsync<(long Id, string Nome, decimal Preco, int Motoboys, string[] Modulos, string? Cor)>(new CommandDefinition(
                 "SELECT id, nome, preco, motoboys, modulos_ativos::text[], cor FROM produtos_avulsos WHERE NOT arquivado AND preco > 0 ORDER BY preco, id",
                 cancellationToken: ct))).Select(x => new ExtraDto(x.Id, x.Nome, x.Preco, x.Motoboys, x.Modulos, x.Cor)).ToList();
@@ -116,7 +117,26 @@ SELECT EXISTS (SELECT 1 FROM infinitepay_conta_zippy c JOIN infinitepay_conta_zi
                 podeGerenciar, 0, dados.Situacao.Estado, dados.Situacao.Acoes, dados.Situacao.MesVigente, dados.Divida,
                 // Cartão de assinatura encerrada não existe mais para a loja.
                 new CartaoAssinaturaDto(a?.RenovacaoAutomatica ?? false, a?.CartaoBandeira, a?.CartaoFinal), dados.Bloqueio,
-                await ExtrasVencidosAsync(cx, loja, ct));
+                await ExtrasVencidosAsync(cx, loja, ct), contratacao);
+        }
+
+        private static async Task<ContratacaoDto> ContratacaoAsync(NpgsqlConnection cx, AssinaturaDaLoja dados, AssinaturaRow a,
+            IReadOnlyList<PlanoCatalogoRow> planos, string? situacao, DateTimeOffset? fimDoTeste, string? planoDaLoja, CancellationToken ct)
+        {
+            var etapa = EtapasContratacao.De(dados.Fatos);
+            // Pagamento confirmado é o período atual quitado (pago, baixa manual ou dispensa/cortesia da Gestão): existir não basta.
+            var pago = a.IdCicloAtual.HasValue && await cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT EXISTS (SELECT 1 FROM assinatura_ciclo WHERE id = @C AND status = 'pago')", new { C = a.IdCicloAtual }, cancellationToken: ct));
+            PlanoResumoDto Resumo(string chave)
+            {
+                var p = planos.FirstOrDefault(x => x.Chave == chave);
+                return new PlanoResumoDto(chave, p?.Nome ?? chave, p?.Cor, p?.Icone);
+            }
+            var aplicado = EtapasContratacao.AindaNaoOpera(situacao) || string.IsNullOrWhiteSpace(planoDaLoja) ? null : Resumo(planoDaLoja);
+            var vale = etapa == EtapasContratacao.Vigente ? null
+                : situacao == SituacoesComerciais.Teste && fimDoTeste > DateTimeOffset.UtcNow ? fimDoTeste
+                : situacao == SituacoesComerciais.Implantacao ? null : a.PeriodoInicio;
+            return new ContratacaoDto(etapa, Resumo(a.PlanoChave), pago, aplicado, vale);
         }
 
         /// <summary>Só aparece o que está mesmo desligado: módulo que o plano, outro extra ou a Gestão ligam não entra.</summary>
@@ -290,7 +310,13 @@ SELECT ce.id, ce.produto_avulso_id, ce.nome, ce.quantidade, ce.preco_unitario, c
             await EncerrarCanceladaVencidaAsync(cx, loja, DateTimeOffset.UtcNow, ct);
             await using (var tx = await cx.BeginTransactionAsync(ct))
             {
-                await cx.ExecuteAsync(new CommandDefinition("SELECT 1 FROM estabelecimentos WHERE id = @Loja FOR UPDATE", new { Loja = loja }, tx, cancellationToken: ct));
+                var situacao = await cx.ExecuteScalarAsync<string?>(new CommandDefinition(
+                    "SELECT situacao_comercial FROM estabelecimentos WHERE id = @Loja FOR UPDATE", new { Loja = loja }, tx, cancellationToken: ct));
+                if (situacao == SituacoesComerciais.Implantacao)
+                {
+                    var recusa = RegrasDeAcesso.EmImplantacao();
+                    throw PagamentoException.Regra(recusa.Codigo, recusa.Motivo);
+                }
                 var viva = await AssinaturaSql.VivaAsync(cx, tx, loja, true, ct);
                 var daChave = chave == null ? null : await cx.ExecuteScalarAsync<Guid?>(new CommandDefinition(
                     "SELECT id FROM assinatura WHERE id_estabelecimento = @Loja AND idempotency_key = @K", new { Loja = loja, K = chave }, tx, cancellationToken: ct));
@@ -314,9 +340,10 @@ VALUES (@Id, @Loja, @Plano, @Per, @Preco, 'pendente', @U, @K)", new { Id = id, L
                     tx, cancellationToken: ct));
                 await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "assinatura", id.ToString(), "contratada", usuarioId.HasValue ? "usuario" : "sistema", usuarioId,
                     new { plano = plano.Chave, periodicidade, preco }, ct);
+                // Na mesma transação: não existe assinatura esperando pagamento sem a cobrança para pagar.
+                await AssinaturaOperacoes.CriarPrimeiroCicloAsync(cx, tx, (await AssinaturaSql.PorIdAsync(cx, tx, id, true, ct))!, ct);
                 await tx.CommitAsync(ct);
             }
-            await AssinaturaOperacoes.GarantirPrimeiroCicloAsync(cx, loja, ct);
             await LimparAsync(loja, ct);
             return await AssinaturaAsync(loja, ct);
         }
@@ -402,6 +429,13 @@ VALUES (@Id, @Loja, @Plano, @Per, @Preco, 'pendente', @U, @K)", new { Id = id, L
                 else
                 {
                     previsao = await PreverAsync(cx, tx, a, plano, periodicidade, precoNovo, ct);
+                    // No teste, pagar não libera o plano na hora: a explicação diz quando ele entra.
+                    if (previsao.Tipo is TiposMudanca.Upgrade or TiposMudanca.ParaAnual && await AssinaturaSql.TesteEmAndamentoAsync(cx, tx, loja, ct))
+                        previsao = previsao with
+                        {
+                            Explicacao = previsao.Explicacao.Where(e => !e.Contains("libera assim que") && !e.Contains("entra agora") && !e.Contains("começa no pagamento"))
+                                .Append("A loja continua no teste, com tudo o que ele libera. O plano novo passa a valer quando o teste acabar.").ToList()
+                        };
                     if (previsao.Tipo == TiposMudanca.Nenhuma)
                     {
                         // Voltar ao plano atual desfaz um downgrade agendado.
