@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using APIBack.DTOs.Common;
 using APIBack.DTOs.Gestao;
 using APIBack.DTOs.Motoboy;
+using APIBack.Extensions;
 using APIBack.IdentidadeWhatsapp;
 using APIBack.Service;
 using APIBack.Service.Interface;
@@ -90,7 +91,8 @@ namespace APIBack.Controllers
                     CurrentCompanyRole,
                     CurrentEstablishmentRole,
                     CurrentIsSuperAdmin,
-                    request);
+                    request,
+                    HttpContext.GetPermissoes());
                 return StatusCode(StatusCodes.Status201Created, ApiResponse<GestaoUsuarioDto>.Ok(response));
             }
             catch (RequestValidationException ex)
@@ -140,7 +142,8 @@ namespace APIBack.Controllers
                     CurrentEstablishmentRole,
                     CurrentIsSuperAdmin,
                     userId,
-                    request);
+                    request,
+                    HttpContext.GetPermissoes());
                 return Ok(ApiResponse<GestaoUsuarioDto>.Ok(response));
             }
             catch (KeyNotFoundException ex)
@@ -302,7 +305,8 @@ namespace APIBack.Controllers
                     CurrentCompanyRole,
                     CurrentEstablishmentRole,
                     CurrentIsSuperAdmin,
-                    userId);
+                    userId,
+                    escrita);
                 return Ok(ApiResponse<VinculoWhatsappView>.Ok(await acao()));
             }
             catch (IdentidadeWhatsappException ex)

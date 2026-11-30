@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using APIBack.Attributes;
+using APIBack.Extensions;
+using System.Linq;
 using APIBack.Model;
 using APIBack.Service;
 using APIBack.Service.Interface;
@@ -23,8 +25,10 @@ namespace APIBack.Controllers
         [RequirePermission("Configuracoes", "visualizar")]
         public ActionResult<IEnumerable<Usuario>> GetUsuarios()
         {
+            // Legacy global endpoint has no tenant scope. Use the scoped management API for store users.
+            if (!HttpContext.IsSuperAdmin()) return StatusCode(403);
             var usuarios = _usuarioService.GetUsuarios();
-            return Ok(usuarios);
+            return Ok(usuarios.Select(u => new { u.Id, u.Nome, u.Email }));
         }
 
         // GET: api/usuarios/1
@@ -32,13 +36,15 @@ namespace APIBack.Controllers
         [RequirePermission("Configuracoes", "visualizar")]
         public ActionResult<Usuario> GetUsuario(int id)
         {
+            // Legacy global endpoint has no tenant scope. Use the scoped management API for store users.
+            if (!HttpContext.IsSuperAdmin()) return StatusCode(403);
             var usuario = _usuarioService.GetUsuario(id);
             if (usuario == null)
             {
                 return NotFound();
             }
 
-            return Ok(usuario);
+            return Ok(new { usuario.Id, usuario.Nome, usuario.Email });
         }
 
         // POST: api/usuarios
@@ -46,10 +52,12 @@ namespace APIBack.Controllers
         [RequirePermission("Configuracoes", "criar")]
         public ActionResult<Usuario> PostUsuario(Usuario usuario)
         {
+            // Legacy global endpoint has no tenant scope. Use the scoped management API for store users.
+            if (!HttpContext.IsSuperAdmin()) return StatusCode(403);
             try
             {
                 _usuarioService.AddUsuario(usuario);
-                return CreatedAtAction(nameof(GetUsuario), new { id = usuario.Id }, usuario);
+                return CreatedAtAction(nameof(GetUsuario), new { id = usuario.Id }, new { usuario.Id, usuario.Nome, usuario.Email });
             }
             catch (RequestValidationException ex)
             {
@@ -62,6 +70,8 @@ namespace APIBack.Controllers
         [RequirePermission("Configuracoes", "editar")]
         public IActionResult PutUsuario(int id, Usuario usuario)
         {
+            // Legacy global endpoint has no tenant scope. Use the scoped management API for store users.
+            if (!HttpContext.IsSuperAdmin()) return StatusCode(403);
             var usuarioExistente = _usuarioService.GetUsuario(id);
             if (usuarioExistente == null)
             {
@@ -84,6 +94,8 @@ namespace APIBack.Controllers
         [RequirePermission("Configuracoes", "deletar")]
         public IActionResult DeleteUsuario(int id)
         {
+            // Legacy global endpoint has no tenant scope. Use the scoped management API for store users.
+            if (!HttpContext.IsSuperAdmin()) return StatusCode(403);
             var usuario = _usuarioService.GetUsuario(id);
             if (usuario == null)
             {

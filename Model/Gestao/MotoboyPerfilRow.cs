@@ -38,6 +38,7 @@ namespace APIBack.Model.Gestao
     public class MotoboyPerfilVinculoRow
     {
         public Guid EstabelecimentoId { get; set; }
+        public Guid? EmpresaId { get; set; }
         public string? EstabelecimentoNome { get; set; }
         public bool Ativo { get; set; }
     }

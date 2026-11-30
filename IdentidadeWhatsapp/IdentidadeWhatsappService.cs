@@ -37,7 +37,7 @@ namespace APIBack.IdentidadeWhatsapp
     public interface IIdentidadeWhatsappEscopo
     {
         Task GarantirAcessoAsync(int atorUsuarioId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole,
-            bool isSuperAdmin, int alvoUsuarioId);
+            bool isSuperAdmin, int alvoUsuarioId, bool escrita);
     }
 
     public sealed class IdentidadeWhatsappService : IIdentidadeWhatsappService

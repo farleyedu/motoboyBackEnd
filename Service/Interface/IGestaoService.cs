@@ -24,8 +24,8 @@ namespace APIBack.Service.Interface
         /// <summary>Cria o gerente da empresa para uma loja que ainda nao tem acesso e devolve o link de primeiro acesso. So super admin.</summary>
         Task<GestaoCompletarCadastroDto> CompletarCadastroAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, Guid targetEstabelecimentoId);
         Task<AcessoLinkDto> CriarResponsavelAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, Guid targetEstabelecimentoId, ResponsavelRequest request);
-        Task<GestaoUsuarioDto> CriarUsuarioAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, SalvarUsuarioRequest request);
-        Task<GestaoUsuarioDto> AtualizarUsuarioAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, int targetUserId, SalvarUsuarioRequest request);
+        Task<GestaoUsuarioDto> CriarUsuarioAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, SalvarUsuarioRequest request, IReadOnlyDictionary<string, List<string>>? permissoesDoAtor = null);
+        Task<GestaoUsuarioDto> AtualizarUsuarioAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, int targetUserId, SalvarUsuarioRequest request, IReadOnlyDictionary<string, List<string>>? permissoesDoAtor = null);
         Task AtualizarStatusUsuarioAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, int targetUserId, string status);
         Task RemoverUsuarioAsync(int userId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole, bool isSuperAdmin, int targetUserId);
 

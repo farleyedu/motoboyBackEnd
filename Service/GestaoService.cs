@@ -503,12 +503,13 @@ namespace APIBack.Service
             string? companyRole,
             string? establishmentRole,
             bool isSuperAdmin,
-            SalvarUsuarioRequest request)
+            SalvarUsuarioRequest request,
+            IReadOnlyDictionary<string, List<string>>? permissoesDoAtor = null)
         {
             var scope = BuildScope(empresaId, estabelecimentoId, companyRole, establishmentRole, isSuperAdmin);
             EnsureCanManageUsers(scope);
 
-            var command = await BuildSaveUsuarioCommandAsync(scope, userId, request, null);
+            var command = await BuildSaveUsuarioCommandAsync(scope, userId, request, null, permissoesDoAtor);
             var createdUserId = await _repository.SalvarUsuarioAsync(command);
             await TryEnsureAgenteAsync(command, createdUserId);
             var created = (await ListarUsuariosInternalAsync(scope, createdUserId)).FirstOrDefault();
@@ -523,14 +524,15 @@ namespace APIBack.Service
             string? establishmentRole,
             bool isSuperAdmin,
             int targetUserId,
-            SalvarUsuarioRequest request)
+            SalvarUsuarioRequest request,
+            IReadOnlyDictionary<string, List<string>>? permissoesDoAtor = null)
         {
             var scope = BuildScope(empresaId, estabelecimentoId, companyRole, establishmentRole, isSuperAdmin);
             EnsureCanManageUsers(scope);
-            await EnsureTargetUserAccessibleAsync(scope, targetUserId, userId, blockSelfMutation: false);
+            await EnsureTargetUserAccessibleAsync(scope, targetUserId, userId, blockSelfMutation: false, alteraConta: true);
             var telefoneAnterior = (await _repository.ObterUsuarioResumoAsync(targetUserId))?.TelefoneE164;
 
-            var command = await BuildSaveUsuarioCommandAsync(scope, userId, request, targetUserId);
+            var command = await BuildSaveUsuarioCommandAsync(scope, userId, request, targetUserId, permissoesDoAtor);
             await _repository.SalvarUsuarioAsync(command);
             await TryEnsureAgenteAsync(command, targetUserId);
             if (command.TelefoneInformado && !string.Equals(telefoneAnterior, command.TelefoneE164, StringComparison.Ordinal))
@@ -554,7 +556,7 @@ namespace APIBack.Service
         {
             var scope = BuildScope(empresaId, estabelecimentoId, companyRole, establishmentRole, isSuperAdmin);
             EnsureCanManageUsers(scope);
-            await EnsureTargetUserAccessibleAsync(scope, targetUserId, userId, blockSelfMutation: true);
+            await EnsureTargetUserAccessibleAsync(scope, targetUserId, userId, blockSelfMutation: true, alteraConta: true);
 
             var ativo = NormalizeToken(status) != "inativo";
             await _repository.AtualizarStatusUsuarioAsync(targetUserId, ativo);
@@ -575,14 +577,14 @@ namespace APIBack.Service
         {
             var scope = BuildScope(empresaId, estabelecimentoId, companyRole, establishmentRole, isSuperAdmin);
             EnsureCanManageUsers(scope);
-            await EnsureTargetUserAccessibleAsync(scope, targetUserId, userId, blockSelfMutation: true);
+            await EnsureTargetUserAccessibleAsync(scope, targetUserId, userId, blockSelfMutation: true, alteraConta: true);
             await _repository.RemoverUsuarioAsync(targetUserId);
             await TryRevogarWhatsappAsync(targetUserId, userId, MotivoRevogacaoWhatsapp.AcessoRemovido);
         }
 
         /// <summary>O proprio usuario, ou quem gerencia usuarios com o alvo no escopo e acima do nivel dele.</summary>
         public async Task GarantirAcessoAsync(int atorUsuarioId, Guid? empresaId, Guid? estabelecimentoId, string? companyRole, string? establishmentRole,
-            bool isSuperAdmin, int alvoUsuarioId)
+            bool isSuperAdmin, int alvoUsuarioId, bool escrita)
         {
             if (atorUsuarioId == alvoUsuarioId)
             {
@@ -591,7 +593,7 @@ namespace APIBack.Service
 
             var scope = BuildScope(empresaId, estabelecimentoId, companyRole, establishmentRole, isSuperAdmin);
             EnsureCanManageUsers(scope);
-            await EnsureTargetUserAccessibleAsync(scope, alvoUsuarioId, atorUsuarioId, blockSelfMutation: false);
+            await EnsureTargetUserAccessibleAsync(scope, alvoUsuarioId, atorUsuarioId, blockSelfMutation: false, alteraConta: escrita);
         }
 
         /// <summary>
@@ -623,10 +625,10 @@ namespace APIBack.Service
 
             var row = await _repository.ObterPerfilMotoboyAsync(motoboyId)
                 ?? throw new KeyNotFoundException("Motoboy nao encontrado.");
-            await EnsureMotoboyAccessibleAsync(scope, row, userId);
-
             var vinculos = await _repository.ListarVinculosMotoboyAsync(row.MotoboyId);
-            return MapPerfilMotoboy(row, vinculos);
+            await EnsureMotoboyAccessibleAsync(scope, row, vinculos, userId, alteraCadastro: false);
+
+            return MapPerfilMotoboy(row, VinculosNoEscopo(scope, vinculos));
         }
 
         public async Task<MotoboyPerfilDto> AtualizarPerfilMotoboyAsync(
@@ -644,31 +646,49 @@ namespace APIBack.Service
 
             var row = await _repository.ObterPerfilMotoboyAsync(motoboyId)
                 ?? throw new KeyNotFoundException("Motoboy nao encontrado.");
-            await EnsureMotoboyAccessibleAsync(scope, row, userId);
+            var vinculos = await _repository.ListarVinculosMotoboyAsync(row.MotoboyId);
+            await EnsureMotoboyAccessibleAsync(scope, row, vinculos, userId, alteraCadastro: true);
 
             var command = BuildMotoboyPerfilCommand(request);
             await _repository.AtualizarPerfilMotoboyAsync(row.MotoboyId, command);
 
             var updatedRow = await _repository.ObterPerfilMotoboyAsync(row.MotoboyId)
                 ?? throw new InvalidOperationException("Perfil atualizado mas nao encontrado no retorno.");
-            var vinculos = await _repository.ListarVinculosMotoboyAsync(row.MotoboyId);
-            return MapPerfilMotoboy(updatedRow, vinculos);
+            vinculos = await _repository.ListarVinculosMotoboyAsync(row.MotoboyId);
+            return MapPerfilMotoboy(updatedRow, VinculosNoEscopo(scope, vinculos));
         }
 
-        private async Task EnsureMotoboyAccessibleAsync(GestaoEmpresaScope scope, MotoboyPerfilRow row, int actorUserId)
+        private async Task EnsureMotoboyAccessibleAsync(GestaoEmpresaScope scope, MotoboyPerfilRow row,
+            IReadOnlyCollection<MotoboyPerfilVinculoRow> vinculos, int actorUserId, bool alteraCadastro)
         {
             if (row.UsuarioId.HasValue)
             {
-                await EnsureTargetUserAccessibleAsync(scope, row.UsuarioId.Value, actorUserId, blockSelfMutation: false);
-                return;
+                await EnsureTargetUserAccessibleAsync(scope, row.UsuarioId.Value, actorUserId, blockSelfMutation: false, alteraConta: alteraCadastro);
+            }
+            // Motoboy de teste do simulador pode nao ter usuario: o escopo vem so do vinculo com a loja.
+            else if (!scope.IsSuperAdmin && !vinculos.Any(item => item.Ativo && NoEscopo(scope, item)))
+            {
+                throw new UnauthorizedAccessException("Motoboy fora do seu escopo.");
             }
 
-            // Motoboy de teste do simulador pode nao ter usuario vinculado ainda.
-            if (!scope.IsSuperAdmin && !IsCompanyManager(scope) && !IsEstablishmentManager(scope))
+            // O cadastro do motoboy (documentos, Pix, banco) vale para todas as lojas dele.
+            if (alteraCadastro && !scope.IsSuperAdmin && vinculos.Any(item => item.Ativo && !NoEscopo(scope, item)))
             {
-                throw new UnauthorizedAccessException("Seu perfil nao pode gerenciar este motoboy.");
+                throw new UnauthorizedAccessException(MensagemContaCompartilhada);
             }
         }
+
+        private const string MensagemContaCompartilhada =
+            "Esta pessoa tambem atua em outra loja ou empresa. So quem administra todos esses acessos, ou a Gestao Zippy, pode alterar a conta.";
+
+        private static bool NoEscopo(GestaoEmpresaScope scope, MotoboyPerfilVinculoRow vinculo) =>
+            IsCompanyManager(scope)
+                ? vinculo.EmpresaId == scope.EmpresaId
+                : vinculo.EstabelecimentoId == scope.EstabelecimentoId;
+
+        private static IReadOnlyCollection<MotoboyPerfilVinculoRow> VinculosNoEscopo(
+            GestaoEmpresaScope scope, IReadOnlyCollection<MotoboyPerfilVinculoRow> vinculos) =>
+            scope.IsSuperAdmin ? vinculos : vinculos.Where(item => NoEscopo(scope, item)).ToArray();
 
         /// <summary>Internal (nao private) para ser testada direto por Tests/Unit/MotoboyPerfilTests.cs, sem mock de repositorio.</summary>
         internal static MotoboyPerfilUpdateCommand BuildMotoboyPerfilCommand(AtualizarMotoboyPerfilRequest request)
@@ -841,6 +861,7 @@ namespace APIBack.Service
                 scope.IsSuperAdmin ? null : scope.EmpresaId,
                 scope.IsSuperAdmin || IsCompanyManager(scope) ? null : scope.EstabelecimentoId,
                 scope.IsSuperAdmin);
+            summaries = summaries.Where(item => scope.IsSuperAdmin || !item.IsSuperAdmin).ToArray();
             var summaryRows = specificUserId.HasValue
                 ? summaries.Where(item => item.Id == specificUserId.Value).ToArray()
                 : summaries.ToArray();
@@ -992,7 +1013,8 @@ namespace APIBack.Service
             GestaoEmpresaScope scope,
             int actorUserId,
             SalvarUsuarioRequest request,
-            int? targetUserId)
+            int? targetUserId,
+            IReadOnlyDictionary<string, List<string>>? permissoesDoAtor = null)
         {
             var errors = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
@@ -1151,7 +1173,14 @@ namespace APIBack.Service
             string? permissionsJson;
             if (request.Permissoes != null && request.Permissoes.Count > 0)
             {
-                permissionsJson = JsonSerializer.Serialize(CardapioPermissionBridge.Apply(request.Permissoes, modulosAtivosSelecionados.ToArray()));
+                var pedidas = request.Permissoes;
+                // Dono e gerente da empresa recebem o catalogo inteiro; o gerente de uma loja so entrega o que pode.
+                if (!scope.IsSuperAdmin && !IsCompanyManager(scope))
+                {
+                    pedidas = ConcessaoDePermissoes.Limitar(pedidas, await PermissoesConcediveisAsync(
+                        permissoesDoAtor, establishmentRole, targetUserId, establishmentIds));
+                }
+                permissionsJson = JsonSerializer.Serialize(CardapioPermissionBridge.Apply(pedidas, modulosAtivosSelecionados.ToArray()));
             }
             else if (!targetUserId.HasValue && !string.IsNullOrWhiteSpace(establishmentRole))
             {
@@ -1196,7 +1225,34 @@ namespace APIBack.Service
             };
         }
 
-        private async Task EnsureTargetUserAccessibleAsync(GestaoEmpresaScope scope, int targetUserId, int actorUserId, bool blockSelfMutation)
+        /// <summary>O que o ator tem, o padrao do cargo escolhido e o que a pessoa ja tinha nas lojas deste salvamento.</summary>
+        private async Task<IReadOnlyCollection<IReadOnlyDictionary<string, List<string>>>> PermissoesConcediveisAsync(
+            IReadOnlyDictionary<string, List<string>>? permissoesDoAtor, string? establishmentRole, int? targetUserId, Guid[] establishmentIds)
+        {
+            var fontes = new List<IReadOnlyDictionary<string, List<string>>>();
+            if (permissoesDoAtor != null) fontes.Add(permissoesDoAtor);
+
+            var cargo = RoleCatalog.Normalize(establishmentRole);
+            if (!string.IsNullOrWhiteSpace(cargo))
+            {
+                var padrao = await _repository.ListarPermissoesPadraoPorTipoAsync(new[] { cargo });
+                if (padrao.TryGetValue(cargo, out var porModulo)) fontes.Add(porModulo);
+            }
+
+            if (targetUserId.HasValue)
+            {
+                var vinculos = await _repository.ObterUsuarioEstabelecimentosAsync(targetUserId.Value);
+                foreach (var vinculo in vinculos.Where(item => establishmentIds.Contains(item.EstabelecimentoId)))
+                {
+                    ParseCustomPermissionPayload(vinculo.PermissoesCustomizadas, out var gravadas, out _);
+                    fontes.Add(gravadas);
+                }
+            }
+
+            return fontes;
+        }
+
+        private async Task EnsureTargetUserAccessibleAsync(GestaoEmpresaScope scope, int targetUserId, int actorUserId, bool blockSelfMutation, bool alteraConta)
         {
             if (blockSelfMutation && targetUserId == actorUserId)
             {
@@ -1208,9 +1264,10 @@ namespace APIBack.Service
             var companies = await _repository.ObterUsuarioEmpresasAsync(targetUserId);
             var establishments = await _repository.ObterUsuarioEstabelecimentosAsync(targetUserId);
 
-            var accessible = scope.IsSuperAdmin
-                || (scope.EmpresaId.HasValue && (companies.Any(item => item.EmpresaId == scope.EmpresaId.Value) || establishments.Any(item => item.EmpresaId == scope.EmpresaId.Value)))
-                || (scope.EstabelecimentoId.HasValue && establishments.Any(item => item.EstabelecimentoId == scope.EstabelecimentoId.Value));
+            var accessible = scope.IsSuperAdmin || (!target.IsSuperAdmin &&
+                (IsCompanyManager(scope)
+                    ? scope.EmpresaId.HasValue && (companies.Any(item => item.EmpresaId == scope.EmpresaId.Value) || establishments.Any(item => item.EmpresaId == scope.EmpresaId.Value))
+                    : scope.EstabelecimentoId.HasValue && establishments.Any(item => item.EstabelecimentoId == scope.EstabelecimentoId.Value)));
 
             if (!accessible)
             {
@@ -1228,6 +1285,15 @@ namespace APIBack.Service
             if (!scope.IsSuperAdmin && actorRank <= targetMaxRank)
             {
                 throw new UnauthorizedAccessException("Voce so pode gerenciar usuarios abaixo do seu nivel.");
+            }
+
+            // Senha, e-mail, status e exclusao valem para a conta inteira, nao so para o vinculo do ator.
+            if (alteraConta && !scope.IsSuperAdmin &&
+                (companies.Any(item => item.EmpresaId != scope.EmpresaId)
+                    || establishments.Any(item => item.EmpresaId != scope.EmpresaId)
+                    || (!IsCompanyManager(scope) && establishments.Any(item => item.EstabelecimentoId != scope.EstabelecimentoId))))
+            {
+                throw new UnauthorizedAccessException(MensagemContaCompartilhada);
             }
         }
 
@@ -1741,9 +1807,13 @@ namespace APIBack.Service
             return string.Equals(scope.EstablishmentRole, "gerente_estabelecimento", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Sem empresa (ou sem loja, para o gerente da loja) a consulta viraria global: recusa em vez de abrir tudo.</summary>
+        private static bool EscopoDefinido(GestaoEmpresaScope scope) =>
+            scope.IsSuperAdmin || (scope.EmpresaId.HasValue && (IsCompanyManager(scope) || scope.EstabelecimentoId.HasValue));
+
         private static void EnsureCanViewManagement(GestaoEmpresaScope scope)
         {
-            if (scope.IsSuperAdmin || IsCompanyManager(scope) || IsEstablishmentManager(scope))
+            if (scope.IsSuperAdmin || ((IsCompanyManager(scope) || IsEstablishmentManager(scope)) && EscopoDefinido(scope)))
             {
                 return;
             }
@@ -1807,7 +1877,7 @@ namespace APIBack.Service
 
         private static void EnsureCanManageUsers(GestaoEmpresaScope scope)
         {
-            if (scope.IsSuperAdmin || IsCompanyManager(scope) || IsEstablishmentManager(scope))
+            if (scope.IsSuperAdmin || ((IsCompanyManager(scope) || IsEstablishmentManager(scope)) && EscopoDefinido(scope)))
             {
                 return;
             }

@@ -591,7 +591,8 @@ SELECT DISTINCT
        u.created_at           AS CreatedAt,
        u.deleted_at           AS DeletedAt
   FROM usuario u
- WHERE (@IncluirSuperAdminsGlobais = TRUE AND COALESCE(u.is_super_admin, FALSE) = TRUE)
+ WHERE (@IncluirSuperAdminsGlobais OR NOT COALESCE(u.is_super_admin, FALSE))
+   AND ((@IncluirSuperAdminsGlobais = TRUE AND COALESCE(u.is_super_admin, FALSE) = TRUE)
     OR EXISTS (
         SELECT 1
           FROM usuario_empresas uemp
@@ -620,7 +621,7 @@ SELECT DISTINCT
            AND COALESCE(ue.status, 'ativo') = 'ativo'
            AND (@EmpresaId IS NULL OR e.id_empresa = @EmpresaId)
            AND (@EstabelecimentoId IS NULL OR ue.id_estabelecimento = @EstabelecimentoId)
-    )
+    ))
  ORDER BY Nome, Email;";
 
             await using var connection = new NpgsqlConnection(_connectionString);
@@ -1140,7 +1141,7 @@ SELECT m.id AS MotoboyId, m.id_usuario AS UsuarioId, m.nome AS Nome, m.avatar AS
         {
             await using var connection = new NpgsqlConnection(_connectionString);
             var rows = await connection.QueryAsync<MotoboyPerfilVinculoRow>(@"
-SELECT me.estabelecimento_id AS EstabelecimentoId, e.nome_fantasia AS EstabelecimentoNome, me.ativo AS Ativo
+SELECT me.estabelecimento_id AS EstabelecimentoId, e.id_empresa AS EmpresaId, e.nome_fantasia AS EstabelecimentoNome, me.ativo AS Ativo
   FROM motoboy_estabelecimento me
   JOIN estabelecimentos e ON e.id = me.estabelecimento_id
  WHERE me.motoboy_id = COALESCE(

@@ -103,7 +103,7 @@ namespace APIBack.Service
                 throw new InvalidOperationException("Selecione um estabelecimento para listar usuÃ¡rios.");
             }
 
-            var rows = await _repository.ListarUsuariosAsync(actor.EmpresaId.Value, actor.EstabelecimentoId.Value);
+            var rows = await _repository.ListarUsuariosAsync(actor.EmpresaId.Value, actor.EstabelecimentoId.Value, actor.IsSuperAdmin);
             var items = rows.Select(row => MapListItem(actor, row)).ToList();
 
             return new AdminUsuariosListResponse
