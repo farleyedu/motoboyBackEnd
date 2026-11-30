@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using Dapper;
+using Npgsql;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,6 +33,11 @@ namespace APIBack.Hubs
         /// <summary>A Gestao mudou a situacao comercial da loja (bloqueio etc.): o painel recarrega a situacao e, se bloqueado, mostra "conta suspensa".</summary>
         public const string EstabelecimentoSituacaoAlterada = "estabelecimento.situacao.alterada";
 
+        /// <summary>Um chamado mudou (mensagem, situação ou leitura): quem está olhando busca de novo.</summary>
+        public const string ChamadoAtualizado = "chamado.atualizado";
+
+        public const string ChamadosDaGestaoGroup = "chamados:gestao";
+        public static string ChamadosGroup(Guid estabelecimentoId) => $"chamados:{estabelecimentoId:N}";
         public static string EstablishmentGroup(Guid estabelecimentoId) => $"establishment:{estabelecimentoId:N}";
         public static string SessionGroup(Guid sessionId) => $"delivery-session:{sessionId:N}";
     }
@@ -85,6 +93,58 @@ namespace APIBack.Hubs
         }
     }
 
+    /// <summary>
+    /// Avisa os chamados que mudaram. Le o banco, entao cobre qualquer caminho (pagamento, cartao, outra instancia) e so depois
+    /// da gravacao confirmada; cada instancia avisa as proprias conexoes.
+    /// </summary>
+    public sealed class ChamadosTempoRealWorker : BackgroundService
+    {
+        private readonly DeliveryHubConnections _connections;
+        private readonly NpgsqlDataSource _db;
+        private readonly IHubContext<DeliveryHub> _hub;
+        private readonly ILogger<ChamadosTempoRealWorker> _logger;
+        private readonly Dictionary<long, DateTime> _avisados = new();
+
+        public ChamadosTempoRealWorker(DeliveryHubConnections connections, NpgsqlDataSource db, IHubContext<DeliveryHub> hub,
+            ILogger<ChamadosTempoRealWorker> logger)
+        {
+            _connections = connections;
+            _db = db;
+            _hub = hub;
+            _logger = logger;
+        }
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try { if (_connections.Stores().Length > 0) await AvisarAsync(stoppingToken); }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception ex) { _logger.LogWarning(ex, "Falha ao avisar chamados atualizados."); }
+                try { await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+
+        public async Task AvisarAsync(CancellationToken ct)
+        {
+            // A folga cobre a transacao que confirmou depois da ultima volta; o dicionario evita repetir.
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var mudaram = (await cx.QueryAsync<(long Id, Guid Loja, DateTime Em)>(new CommandDefinition(
+                "SELECT id, estabelecimento_id, atualizado_em FROM chamado WHERE atualizado_em > NOW() - INTERVAL '30 seconds' ORDER BY atualizado_em",
+                cancellationToken: ct))).ToList();
+            foreach (var c in mudaram)
+            {
+                if (_avisados.TryGetValue(c.Id, out var em) && em == c.Em) continue;
+                await _hub.Clients.Groups(DeliveryRealtimeEvents.ChamadosGroup(c.Loja), DeliveryRealtimeEvents.ChamadosDaGestaoGroup)
+                    .SendAsync(DeliveryRealtimeEvents.ChamadoAtualizado, new { chamadoId = c.Id }, ct);
+                _avisados[c.Id] = c.Em;
+            }
+            var vivos = mudaram.Select(c => c.Id).ToHashSet();
+            foreach (var id in _avisados.Keys.Where(k => !vivos.Contains(k)).ToList()) _avisados.Remove(id);
+        }
+    }
+
     public class DeliveryHub : Hub
     {
         private readonly ISituacaoComercialService _situacoes;
@@ -135,10 +195,11 @@ namespace APIBack.Hubs
             // Zippy Social (R14): andamento dos videos gerados nas maquinas.
             var canViewSocial = httpContext.IsSuperAdmin() || httpContext.TemPermissao(
                 APIBack.Social.Nucleo.SocialPermissoes.Modulo, APIBack.Social.Nucleo.SocialPermissoes.Visualizar);
-            if (!canViewDelivery && !canViewChat && !canViewSocial && gestao.Count == 0)
+            // Chamados sao de qualquer usuario do painel da loja; a Gestao acompanha os de todas.
+            await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryRealtimeEvents.ChamadosGroup(estabelecimentoId.Value));
+            if (httpContext!.IsSuperAdmin())
             {
-                Context.Abort();
-                return;
+                await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryRealtimeEvents.ChamadosDaGestaoGroup);
             }
 
             // Cada grupo exige a sua permissao: quem so ve o delivery nao recebe o texto das conversas, e vice-versa.

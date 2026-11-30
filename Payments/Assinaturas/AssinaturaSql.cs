@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Payments.MercadoPago;
+using APIBack.Service;
 using Dapper;
 using Npgsql;
 
@@ -247,7 +248,8 @@ RETURNING id", new
                 $"SELECT {ColunasCiclo} FROM assinatura_ciclo WHERE id_assinatura = @A AND numero = @N FOR UPDATE", new { A = a.Id, N = numero }, tx, cancellationToken: ct));
             if (!novo.HasValue) return ciclo;
 
-            if (preco + dividaValor > 0)
+            await LiberacoesSql.LigarAoCicloAsync(cx, tx, a.IdEstabelecimento, ciclo.Id, plano, preco, periodicidade, ciclo.Inicio, ct);
+            if (preco + dividaValor + await LiberacoesSql.ItensDoCicloAsync(cx, tx, ciclo.Id, ct) > 0)
                 await NovaCobrancaDoCicloAsync(cx, tx, a, ciclo, nomePlano, preco + dividaValor, vencimento ?? ciclo.Inicio, meio, ct, dividaValor, dividaDesde);
             else
             {
@@ -266,6 +268,9 @@ RETURNING id", new
             var id = Guid.NewGuid();
             var jaHouve = await cx.ExecuteScalarAsync<bool>(new CommandDefinition(
                 "SELECT EXISTS (SELECT 1 FROM comercial_cobranca WHERE id_ciclo = @C AND tipo = 'ciclo')", new { C = ciclo.Id }, tx, cancellationToken: ct));
+            // Os itens mensais liberados entram na mensalidade.
+            var itens = await LiberacoesSql.ItensDoCicloAsync(cx, tx, ciclo.Id, ct);
+            valor += itens;
             var descricao = DescricaoCiclo(nomePlano, ciclo.Periodicidade, FusoComercial.Data(ciclo.Inicio), FusoComercial.Data(ciclo.Fim));
             if (dividaValor > 0) descricao = Cortar($"{descricao} + em aberto");
             await cx.ExecuteAsync(new CommandDefinition(@"
@@ -276,6 +281,9 @@ VALUES (@Id, @Loja, 'ciclo', @A, @C, @D, @V, @Venc, @S, @Meio, @Chave, @Div, @De
                 S = meio == "cartao_recorrente" ? StatusCobrancaComercial.Processando : StatusCobrancaComercial.Aberta, Meio = meio,
                 Chave = jaHouve ? $"ciclo:{ciclo.Id:N}:{id:N}" : $"ciclo:{ciclo.Id:N}", Div = dividaValor, Desde = dividaDesde
             }, tx, cancellationToken: ct));
+            if (itens > 0)
+                await cx.ExecuteAsync(new CommandDefinition("UPDATE comercial_cobranca SET itens_valor = @V WHERE id = @Id", new { Id = id, V = itens }, tx,
+                    cancellationToken: ct));
             await AvisarAsync(cx, tx, a.IdEstabelecimento, id, $"{id:N}:gerada", "fatura_gerada",
                 $"Fatura de {Proporcional.Brl(valor)} do plano {nomePlano} gerada, com vencimento em {FusoComercial.Data(vencimento):dd/MM}.", ct);
             return id;
@@ -342,6 +350,8 @@ UPDATE comercial_cobranca SET status = 'paga', pago_em = NOW(), pago_via = @Via,
             };
             if (c.IdAssinatura.HasValue)
                 mudouAcesso |= await RecalcularFinanceiroAsync(cx, tx, c.IdAssinatura.Value, DateTimeOffset.UtcNow, ct);
+            await LiberacoesSql.AoPagarAsync(cx, tx, c.Id, usuarioId, ct);
+            await ConversasDeCobranca.AoPagarAsync(cx, tx, c.Id, ct);
             return new EfeitoPagamento(true, mudouAcesso, aMais);
         }
 
@@ -454,6 +464,11 @@ UPDATE comercial_cobranca SET status = 'cancelada', cancelada_em = NOW(), cancel
             var hoje = FusoComercial.Data(DateTimeOffset.UtcNow);
             var ultimoDia = compra.Dias is > 0 ? hoje.AddDays(compra.Dias.Value) : CicloDatas.Somar(hoje, 1);
             var fim = FusoComercial.InicioDoDia(ultimoDia.AddDays(1));
+            // Extra dado por uma liberação vale até a data dela, ou enquanto ela existir.
+            if (await LiberacoesSql.ExisteAsync(cx, tx, ct))
+                fim = await cx.ExecuteScalarAsync<DateTimeOffset?>(new CommandDefinition(
+                    "SELECT COALESCE(valido_ate, @SemFim) FROM comercial_liberacao WHERE id_compra = @Id AND situacao <> 'removida'",
+                    new { compra.Id, LiberacoesSql.SemFim }, tx, cancellationToken: ct)) ?? fim;
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE compra_extra SET status = 'ativa', ativada_em = NOW(), vigencia_inicio = NOW(), vigencia_fim = @Fim, versao = versao + 1, updated_at = NOW() WHERE id = @Id",
                 new { compra.Id, Fim = fim }, tx, cancellationToken: ct));
@@ -470,6 +485,16 @@ UPDATE estabelecimentos SET modulos_ativos = ARRAY(SELECT DISTINCT unnest(modulo
             await PagamentoAuditoria.RegistrarAsync(cx, tx, compra.IdEstabelecimento, "compra_extra", compra.Id.ToString(), "ativada", ator, usuarioId,
                 new { compra.Nome, compra.Quantidade, compra.ValorTotal, compra.Cortesia, motoboys, fim }, ct);
         }
+
+        /// <summary>Extra que deixou de valer leva só o módulo dele: o do plano e o de outro extra continuam. No teste nada sai.</summary>
+        public static Task TirarModulosDoExtraAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, string[] modulos, CancellationToken ct) =>
+            modulos.Length == 0 ? Task.CompletedTask : cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE estabelecimentos e SET modulos_ativos = ARRAY(
+       SELECT m FROM unnest(e.modulos_ativos) m
+        WHERE NOT (m::text = ANY(@Mods))
+           OR m = ANY(COALESCE((SELECT p.modulos_ativos FROM pacotes_comerciais p WHERE p.chave = e.plano_comercial), ARRAY[]::modulo_enum[]))
+           OR EXISTS (SELECT 1 FROM compra_extra o WHERE o.id_estabelecimento = e.id AND o.status = 'ativa' AND m::text = ANY(o.modulos_ativos)))
+ WHERE e.id = @Loja AND e.situacao_comercial <> 'teste'", new { Mods = modulos, Loja = loja }, tx, cancellationToken: ct));
 
         /// <summary>
         /// Aplica o plano na loja: modulos do plano + os de compras avulsas vigentes, base de motoboys do plano. Teste vira ativo.

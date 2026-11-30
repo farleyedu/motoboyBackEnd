@@ -34,6 +34,8 @@ namespace APIBack.Payments.Assinaturas
         public const string Ciclo = "ciclo";
         public const string Upgrade = "upgrade";
         public const string CompraExtra = "compra_extra";
+        /// <summary>Cobrança avulsa de um módulo ou função liberados pela Gestão.</summary>
+        public const string Liberacao = "liberacao";
     }
 
     public static class StatusCobrancaComercial

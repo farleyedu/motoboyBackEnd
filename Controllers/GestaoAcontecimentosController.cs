@@ -3,6 +3,7 @@ using APIBack.DTOs.Common;
 using APIBack.Extensions;
 using APIBack.Security;
 using APIBack.Service;
+using APIBack.Service;
 using Microsoft.AspNetCore.Mvc;
 
 namespace APIBack.Controllers;
@@ -38,6 +39,14 @@ public sealed class GestaoAcontecimentosController(IAcontecimentosService servic
     public Task<IActionResult> Publicar([FromBody] PublicarAcontecimentoRequest request, CancellationToken ct) =>
         Run(async (loja, usuario, acesso, hoje) =>
         {
+            var funcao = request?.Modulo switch
+            {
+                ModuloGestao.Caixa => FuncoesDaLoja.CaixaLancar,
+                ModuloGestao.Estoque => FuncoesDaLoja.EstoqueContar,
+                _ => null,
+            };
+            if (funcao != null && HttpContext.FuncaoDesligada(funcao))
+                throw new GestaoException(FuncoesDaLoja.Codigo, FuncoesDaLoja.Mensagem, 403);
             if (request?.DataFato is { } fato) GestaoPapeis.ValidarPublicacao(acesso, request, AcontecimentoRegras.DiaLocal(fato, fuso), hoje);
             else GestaoPapeis.ValidarPublicacao(acesso, request ?? new(), hoje, hoje);
             return await service.Publicar(loja, usuario, request!, ct);

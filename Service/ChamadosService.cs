@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Dapper;
 using Npgsql;
 
@@ -19,6 +20,66 @@ namespace APIBack.Service
         public string? AbertoPor { get; set; }
         public string? UltimaMensagem { get; set; }
         public int Mensagens { get; set; }
+        /// <summary>comum | cobranca | cartao</summary>
+        public string Tipo { get; set; } = "comum";
+        /// <summary>gestao | loja | pagamento | cartao</summary>
+        public string? EncerradoPor { get; set; }
+        public DateTimeOffset? EncerradoEm { get; set; }
+        [JsonIgnore] public Guid? CobrancaId { get; set; }
+        [JsonIgnore] public decimal? CobrancaValor { get; set; }
+        [JsonIgnore] public DateTimeOffset? CobrancaVencimento { get; set; }
+        [JsonIgnore] public string? CobrancaStatus { get; set; }
+        public ChamadoCobrancaDto? Cobranca => ChamadoCobrancaDto.De(CobrancaId, CobrancaValor, CobrancaVencimento, CobrancaStatus);
+    }
+
+    public sealed record ChamadoCobrancaDto(Guid Id, decimal Valor, DateTimeOffset Vencimento, string Status)
+    {
+        public static ChamadoCobrancaDto? De(Guid? id, decimal? valor, DateTimeOffset? vencimento, string? status) =>
+            id.HasValue && valor.HasValue && vencimento.HasValue ? new(id.Value, valor.Value, vencimento.Value, status ?? string.Empty) : null;
+    }
+
+    public sealed class ChamadoAbertoDto
+    {
+        public long Id { get; set; }
+        public string Tipo { get; set; } = "comum";
+        public int NaoLidas { get; set; }
+        [JsonIgnore] public Guid? CobrancaId { get; set; }
+        [JsonIgnore] public decimal? CobrancaValor { get; set; }
+        [JsonIgnore] public DateTimeOffset? CobrancaVencimento { get; set; }
+        [JsonIgnore] public string? CobrancaStatus { get; set; }
+        public ChamadoCobrancaDto? Cobranca => ChamadoCobrancaDto.De(CobrancaId, CobrancaValor, CobrancaVencimento, CobrancaStatus);
+    }
+
+    /// <summary>
+    /// Conversa de cobrança ou de cartão que se encerra sozinha: quando o dinheiro entra (por qualquer caminho) ou o cartão é
+    /// cadastrado. Com a última mensagem sendo da loja (pergunta sem resposta) ela fica aberta. Encerrar nunca cancela cobrança.
+    /// </summary>
+    public static class ConversasDeCobranca
+    {
+        private const string Encerrar = @"
+UPDATE chamado SET status = 'resolvido', resolvido_em = NOW(), encerrado_por = @Por, encerrado_em = NOW(), atualizado_em = NOW()
+ WHERE status <> 'resolvido'
+   AND COALESCE((SELECT m.da_zippy FROM chamado_mensagem m WHERE m.chamado_id = chamado.id ORDER BY m.criado_em DESC, m.id DESC LIMIT 1), TRUE)
+   AND ";
+
+        private static Task<bool> ExisteAsync(NpgsqlConnection cx, NpgsqlTransaction tx, CancellationToken ct) =>
+            cx.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('comercial_envio') IS NOT NULL", transaction: tx, cancellationToken: ct));
+
+        public static async Task AoPagarAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid cobranca, CancellationToken ct)
+        {
+            if (!await ExisteAsync(cx, tx, ct)) return;
+            // Dívida somada numa cobrança nova: pagar a nova quita as antigas.
+            await cx.ExecuteAsync(new CommandDefinition(
+                Encerrar + "id_cobranca IN (SELECT id FROM comercial_cobranca WHERE id = @C OR agrupada_em = @C)",
+                new { Por = "pagamento", C = cobranca }, tx, cancellationToken: ct));
+        }
+
+        public static async Task AoCadastrarCartaoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, CancellationToken ct)
+        {
+            if (!await ExisteAsync(cx, tx, ct)) return;
+            await cx.ExecuteAsync(new CommandDefinition(Encerrar + "tipo = 'cartao' AND estabelecimento_id = @Loja",
+                new { Por = "cartao", Loja = loja }, tx, cancellationToken: ct));
+        }
     }
 
     public sealed class ChamadoMensagemDto
@@ -49,6 +110,10 @@ namespace APIBack.Service
         Task ResponderAsync(long id, Guid? loja, int usuarioId, bool daZippy, string texto, IReadOnlyList<ArquivoEnviado>? arquivos = null, CancellationToken ct = default);
         Task MudarStatusAsync(long id, string status, CancellationToken ct = default);
         Task AvaliarAsync(long id, Guid loja, short nota, CancellationToken ct = default);
+        /// <summary>Qualquer lado encerra (loja nula = Gestão). Repetir não muda quem encerrou.</summary>
+        Task EncerrarAsync(long id, Guid? loja, CancellationToken ct = default);
+        Task MarcarLidoAsync(long id, Guid loja, CancellationToken ct = default);
+        Task<IReadOnlyList<ChamadoAbertoDto>> AbertosAsync(Guid loja, CancellationToken ct = default);
     }
 
     /// <summary>Chamados entre a loja e a Zippy. A loja so enxerga os dela (loja informada); a Gestao enxerga todos (loja nula).</summary>
@@ -71,10 +136,13 @@ namespace APIBack.Service
 SELECT c.id, c.estabelecimento_id AS EstabelecimentoId, e.nome_fantasia AS Loja, c.categoria, c.titulo, c.status, c.prazo_em AS PrazoEm,
        c.primeira_resposta_em AS PrimeiraRespostaEm, c.resolvido_em AS ResolvidoEm, c.nota, c.criado_em AS CriadoEm, u.nome AS AbertoPor,
        (SELECT COALESCE(NULLIF(m.texto, ''), '📷 Imagem') FROM chamado_mensagem m WHERE m.chamado_id = c.id ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS UltimaMensagem,
-       (SELECT COUNT(*) FROM chamado_mensagem m WHERE m.chamado_id = c.id)::int AS Mensagens
+       (SELECT COUNT(*) FROM chamado_mensagem m WHERE m.chamado_id = c.id)::int AS Mensagens,
+       c.tipo, c.encerrado_por AS EncerradoPor, c.encerrado_em AS EncerradoEm, cb.id AS CobrancaId, cb.valor AS CobrancaValor,
+       cb.vencimento AS CobrancaVencimento, cb.status AS CobrancaStatus
   FROM chamado c
   JOIN estabelecimentos e ON e.id = c.estabelecimento_id
-  LEFT JOIN usuario u ON u.id = c.aberto_por";
+  LEFT JOIN usuario u ON u.id = c.aberto_por
+  LEFT JOIN comercial_cobranca cb ON cb.id = c.id_cobranca";
 
         public async Task<ChamadoDto> AbrirAsync(Guid loja, int usuarioId, AbrirChamadoRequest request, IReadOnlyList<ArquivoEnviado>? arquivos = null, CancellationToken ct = default)
         {
@@ -116,6 +184,10 @@ VALUES (@Id, @Loja, @Usuario, @Categoria, @Titulo, NOW() + make_interval(hours =
             var mensagemId = await connection.ExecuteScalarAsync<long>(new CommandDefinition(
                 "INSERT INTO chamado_mensagem (chamado_id, autor_id, da_zippy, texto) VALUES (@Id, @Usuario, @DaZippy, @Texto) RETURNING id;",
                 new { Id = chamadoId, Usuario = usuarioId, DaZippy = daZippy, Texto = texto }, tx, cancellationToken: ct));
+            // Quem escreve pela loja leu a conversa.
+            if (!daZippy)
+                await connection.ExecuteAsync(new CommandDefinition("UPDATE chamado SET loja_lida_ate = @Mensagem WHERE id = @Id",
+                    new { Id = chamadoId, Mensagem = mensagemId }, tx, cancellationToken: ct));
             foreach (var anexo in salvos)
                 await connection.ExecuteAsync(new CommandDefinition(
                     "INSERT INTO chamado_anexo (mensagem_id, url, nome, tipo, bytes, public_id) VALUES (@Mensagem, @Url, @Nome, @Tipo, @Bytes, @PublicId);",
@@ -128,6 +200,8 @@ VALUES (@Id, @Loja, @Usuario, @Categoria, @Titulo, NOW() + make_interval(hours =
             return (await connection.QueryAsync<ChamadoDto>(new CommandDefinition(Select + @"
  WHERE (@Loja::uuid IS NULL OR c.estabelecimento_id = @Loja)
    AND (c.status <> 'resolvido' OR c.resolvido_em > NOW() - INTERVAL '30 days')
+   -- Conversa preparada e ainda sem mensagem não aparece para a loja.
+   AND (@Loja::uuid IS NULL OR EXISTS (SELECT 1 FROM chamado_mensagem m WHERE m.chamado_id = c.id))
  ORDER BY (c.status = 'resolvido'), c.prazo_em LIMIT 300;", new { Loja = loja }, cancellationToken: ct))).ToList();
         }
 
@@ -169,7 +243,9 @@ SELECT a.id, a.mensagem_id AS MensagemId, a.url, a.nome, a.tipo, a.bytes
 UPDATE chamado SET atualizado_em = NOW(),
        primeira_resposta_em = CASE WHEN @DaZippy THEN COALESCE(primeira_resposta_em, NOW()) ELSE primeira_resposta_em END,
        status = CASE WHEN @DaZippy AND status = 'aberto' THEN 'andamento' WHEN NOT @DaZippy AND status IN ('loja', 'resolvido') THEN 'aberto' ELSE status END,
-       resolvido_em = CASE WHEN NOT @DaZippy THEN NULL ELSE resolvido_em END
+       resolvido_em = CASE WHEN NOT @DaZippy THEN NULL ELSE resolvido_em END,
+       encerrado_por = CASE WHEN NOT @DaZippy THEN NULL ELSE encerrado_por END,
+       encerrado_em = CASE WHEN NOT @DaZippy THEN NULL ELSE encerrado_em END
  WHERE id = @Id AND (@Loja::uuid IS NULL OR estabelecimento_id = @Loja);", new { Id = id, Loja = loja, DaZippy = daZippy }, tx, cancellationToken: ct));
                 if (linhas == 0) throw new ChamadoException(404, "Chamado não encontrado.");
                 await GravarMensagemAsync(connection, tx, id, usuarioId, daZippy, texto, salvos, ct);
@@ -188,9 +264,53 @@ UPDATE chamado SET atualizado_em = NOW(),
             if (!Status.Contains(status)) throw new ChamadoException(422, "Situação inválida.");
             await using var connection = await dataSource.OpenConnectionAsync(ct);
             var linhas = await connection.ExecuteAsync(new CommandDefinition(@"
-UPDATE chamado SET status = @Status, atualizado_em = NOW(), resolvido_em = CASE WHEN @Status = 'resolvido' THEN NOW() ELSE NULL END WHERE id = @Id;",
+UPDATE chamado SET status = @Status, atualizado_em = NOW(), resolvido_em = CASE WHEN @Status = 'resolvido' THEN NOW() ELSE NULL END,
+       encerrado_por = CASE WHEN @Status = 'resolvido' THEN COALESCE(encerrado_por, 'gestao') END,
+       encerrado_em = CASE WHEN @Status = 'resolvido' THEN COALESCE(encerrado_em, NOW()) END
+ WHERE id = @Id;",
                 new { Id = id, Status = status }, cancellationToken: ct));
             if (linhas == 0) throw new ChamadoException(404, "Chamado não encontrado.");
+        }
+
+        public async Task EncerrarAsync(long id, Guid? loja, CancellationToken ct = default)
+        {
+            await using var connection = await dataSource.OpenConnectionAsync(ct);
+            var linhas = await connection.ExecuteAsync(new CommandDefinition(@"
+UPDATE chamado SET status = 'resolvido', resolvido_em = NOW(), encerrado_por = @Por, encerrado_em = NOW(), atualizado_em = NOW()
+ WHERE id = @Id AND (@Loja::uuid IS NULL OR estabelecimento_id = @Loja) AND status <> 'resolvido';",
+                new { Id = id, Loja = loja, Por = loja.HasValue ? "loja" : "gestao" }, cancellationToken: ct));
+            if (linhas == 0) await ExigirAsync(connection, id, loja, ct);
+        }
+
+        public async Task MarcarLidoAsync(long id, Guid loja, CancellationToken ct = default)
+        {
+            await using var connection = await dataSource.OpenConnectionAsync(ct);
+            var linhas = await connection.ExecuteAsync(new CommandDefinition(@"
+UPDATE chamado c SET loja_lida_ate = x.ultima, atualizado_em = NOW()
+  FROM (SELECT MAX(id) AS ultima FROM chamado_mensagem WHERE chamado_id = @Id) x
+ WHERE c.id = @Id AND c.estabelecimento_id = @Loja AND x.ultima > c.loja_lida_ate;", new { Id = id, Loja = loja }, cancellationToken: ct));
+            if (linhas == 0) await ExigirAsync(connection, id, loja, ct);
+        }
+
+        public async Task<IReadOnlyList<ChamadoAbertoDto>> AbertosAsync(Guid loja, CancellationToken ct = default)
+        {
+            await using var connection = await dataSource.OpenConnectionAsync(ct);
+            return (await connection.QueryAsync<ChamadoAbertoDto>(new CommandDefinition(@"
+SELECT c.id, c.tipo,
+       (SELECT COUNT(*) FROM chamado_mensagem m WHERE m.chamado_id = c.id AND m.da_zippy AND m.id > c.loja_lida_ate)::int AS NaoLidas,
+       cb.id AS CobrancaId, cb.valor AS CobrancaValor, cb.vencimento AS CobrancaVencimento, cb.status AS CobrancaStatus
+  FROM chamado c
+  LEFT JOIN comercial_cobranca cb ON cb.id = c.id_cobranca
+ WHERE c.estabelecimento_id = @Loja AND c.status <> 'resolvido' AND EXISTS (SELECT 1 FROM chamado_mensagem m WHERE m.chamado_id = c.id)
+ ORDER BY c.atualizado_em DESC, c.id DESC LIMIT 100;", new { Loja = loja }, cancellationToken: ct))).ToList();
+        }
+
+        private static async Task ExigirAsync(NpgsqlConnection connection, long id, Guid? loja, CancellationToken ct)
+        {
+            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+                    "SELECT EXISTS (SELECT 1 FROM chamado WHERE id = @Id AND (@Loja::uuid IS NULL OR estabelecimento_id = @Loja));",
+                    new { Id = id, Loja = loja }, cancellationToken: ct)))
+                throw new ChamadoException(404, "Chamado não encontrado.");
         }
 
         public async Task AvaliarAsync(long id, Guid loja, short nota, CancellationToken ct = default)

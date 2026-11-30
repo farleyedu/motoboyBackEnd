@@ -82,7 +82,10 @@ namespace APIBack.Payments.Assinaturas
     public sealed record PainelAssinaturaDto(AssinaturaDto? Assinatura, SituacaoResumoDto Situacao, IReadOnlyList<PlanoDto> Planos, IReadOnlyList<ExtraDto> Extras,
         IReadOnlyList<CompraDto> Compras, IReadOnlyList<SolicitacaoDto> Solicitacoes, IReadOnlyList<AvisoDto> Avisos, CheckoutDto Checkout,
         bool PodeGerenciar, int ToleranciaDias, string Estado, AcoesAssinaturaDto Acoes, string MesVigente, DividaDto? Divida, CartaoAssinaturaDto Cartao,
-        BloqueioDto? Bloqueio);
+        BloqueioDto? Bloqueio, IReadOnlyList<ExtraVencidoDto> ExtrasVencidos);
+
+    /// <summary>Extra que venceu e deixou módulos desligados (os que nada mais liga).</summary>
+    public sealed record ExtraVencidoDto(long ProdutoAvulsoId, string Nome, IReadOnlyList<string> Modulos, DateTimeOffset VenceuEm, decimal Preco, bool PodeRecomprar);
 
     public sealed class ContratarRequest
     {

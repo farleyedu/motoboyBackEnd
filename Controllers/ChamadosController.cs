@@ -66,6 +66,18 @@ namespace APIBack.Controllers
         [HttpPost("api/v2/chamados/{id:long}/nota")]
         public Task<IActionResult> Avaliar(long id, [FromBody] NotaChamadoRequest request) => Run(false, async (_, loja, ct) => { await service.AvaliarAsync(id, loja!.Value, request.Nota, ct); return (object)true; });
 
+        [HttpGet("api/v2/chamados/abertos")]
+        public Task<IActionResult> Abertos() => Run(false, (_, loja, ct) => service.AbertosAsync(loja!.Value, ct));
+
+        [HttpPost("api/v2/chamados/{id:long}/encerrar")]
+        public Task<IActionResult> LojaEncerra(long id) => Run(false, async (_, loja, ct) => { await service.EncerrarAsync(id, loja, ct); return (object)true; });
+
+        [HttpPost("api/v2/chamados/{id:long}/lido")]
+        public Task<IActionResult> Lido(long id) => Run(false, async (_, loja, ct) => { await service.MarcarLidoAsync(id, loja!.Value, ct); return (object)true; });
+
+        [HttpPost("api/gestao/chamados/{id:long}/encerrar")]
+        public Task<IActionResult> ZippyEncerra(long id) => Run(true, async (_, _, ct) => { await service.EncerrarAsync(id, null, ct); return (object)true; });
+
         [HttpGet("api/gestao/chamados")]
         public Task<IActionResult> Todos() => Run(true, (_, _, ct) => service.ListarAsync(null, ct));
 

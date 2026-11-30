@@ -50,6 +50,7 @@ namespace APIBack.Automation.Models
         public string Status { get; set; } = string.Empty;
         public bool? Ativo { get; set; }
         public string[]? ModulosAtivosRaw { get; set; }
+        public string[]? FuncoesDesligadas { get; set; }
     }
 
     public class UsuarioEstabelecimentoAcesso

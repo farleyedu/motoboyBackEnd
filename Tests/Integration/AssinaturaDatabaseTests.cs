@@ -293,6 +293,9 @@ VALUES (@L, 'Loja', @S, NOW() - INTERVAL '5 days', CASE WHEN @S = 'teste' THEN N
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261210_01_assinatura_regras.sql")));
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261213_01_modulos_da_gestao.sql")));
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261215_01_modulos_do_teste.sql")));
+            await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261216_01_fases_e_funcoes.sql")));
+            foreach (var arquivo in new[] { "20261028_03_chamados.sql", "20261028_04_chamado_anexos.sql", "20261217_01_liberacoes.sql", "20261217_03_cobranca_no_chat.sql" })
+                await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", arquivo)));
 
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {

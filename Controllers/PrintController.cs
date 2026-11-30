@@ -1,6 +1,7 @@
 using APIBack.Attributes;
 using APIBack.Extensions;
 using APIBack.Printing;
+using APIBack.Service;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
@@ -19,6 +20,7 @@ public sealed class PrintController(PrintStore store,IConfiguration configuratio
  private int Actor=>HttpContext.GetUserId()??throw PrintStore.Error("Entre novamente.",401);
  private void CanConfigure()
  {
+  if(HttpContext.FuncaoDesligada("Delivery","configurar_impressao"))throw PrintStore.Error(APIBack.Service.FuncoesDaLoja.Mensagem,403);
   var role=HttpContext.GetTipoAcesso();
   if(!HttpContext.IsSuperAdmin() && role is not("dono" or "gerente_empresa" or "gerente_estabelecimento") && !HttpContext.TemPermissao("Delivery","configurar_impressao"))throw PrintStore.Error("Somente gerente, proprietário ou pessoa autorizada pode configurar impressão.",403);
  }

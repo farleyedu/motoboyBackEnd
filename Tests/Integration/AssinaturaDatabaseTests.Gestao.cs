@@ -23,6 +23,8 @@ CREATE TABLE acompanhamento (id uuid PRIMARY KEY, oportunidade_id uuid, estabele
 CREATE TABLE acompanhamento_passagem (acompanhamento_id uuid, criada_em timestamptz, autor_tipo text);
 CREATE TABLE acompanhamento_historico (acompanhamento_id uuid, em timestamptz, autor_tipo text);
 CREATE TABLE acompanhamento_proximo_passo (acompanhamento_id uuid, realizado_em timestamptz);
+-- A saude so le estas colunas: troca os chamados completos do cenario por esta versao.
+DROP TABLE comercial_envio, chamado_anexo, chamado_mensagem, chamado;
 CREATE TABLE chamado (id uuid PRIMARY KEY, estabelecimento_id uuid, criado_em timestamptz, prazo_em timestamptz, status text);
 CREATE TABLE chamado_mensagem (chamado_id uuid, criado_em timestamptz, da_zippy boolean);";
 

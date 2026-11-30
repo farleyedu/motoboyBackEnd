@@ -134,6 +134,73 @@ public sealed partial class AssinaturaDatabaseTests
     }
 
     [DeliveryDatabaseFact]
+    public async Task NaImplantacaoALojaSoTemModulosDepoisDeConfirmarOsDoTeste()
+    {
+        await using var db = await Banco.Criar(situacao: "implantacao");
+        var svc = Modulos(db);
+        var situacoes = new SituacaoComercialService(db.Get<NpgsqlDataSource>(), db.Get<IMemoryCache>(), null!);
+
+        // Loja nova: nunca operou.
+        await db.Execute("UPDATE estabelecimentos SET operacao_iniciada_em = NULL");
+        Assert.False(await situacoes.TemModuloAsync(db.Loja, "PEDIDOS"));
+        var antes = await svc.ObterDaLojaAsync(db.Loja);
+        Assert.Empty(antes.Vigentes);
+        Assert.Equal("teste", antes.ProximaFase);
+
+        var dto = await svc.ConfirmarTesteAsync(db.Loja, new ConfirmarTesteRequest { Conjunto = "rota" }, 1);
+
+        Assert.NotNull(dto.TesteConfirmadoEm);
+        Assert.NotNull(dto.FaseDesde);
+        Assert.Equal("partida", dto.ConjuntoSugerido);
+        Assert.True(await situacoes.TemModuloAsync(db.Loja, "MAPA"));
+        Assert.False(await situacoes.TemModuloAsync(db.Loja, "DELIVERY"));
+        Assert.Equal(1, await db.Scalar<long>("SELECT count(*) FROM gestao_acao_log WHERE acao = 'modulos_teste_confirmados'"));
+
+        await db.Execute("UPDATE estabelecimentos SET situacao_comercial = 'ativo'");
+        var fora = await Assert.ThrowsAsync<ModuloDaLojaException>(() =>
+            svc.ConfirmarTesteAsync(db.Loja, new ConfirmarTesteRequest { Conjunto = "rota" }, 1));
+        Assert.Equal(409, fora.Status);
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task CadaListaTemAsSuasFuncoesEOPlanoMostraOQueEntraESai()
+    {
+        await using var db = await Banco.Criar(situacao: "teste");
+        await Aplicar(db, "rota");
+        await db.Execute("UPDATE estabelecimentos SET situacao_comercial = 'teste', teste_termina_em = NOW() + INTERVAL '10 days'");
+        var svc = Modulos(db);
+        await svc.ConfirmarTesteAsync(db.Loja, new ConfirmarTesteRequest { Conjunto = "personalizado", Modulos = new() { "Delivery" } }, 1);
+
+        var dto = await svc.AlterarFuncaoAsync(db.Loja, "caixa.fechar", new AlterarModuloRequest { Ligado = false }, 1);
+        await svc.AlterarFuncaoAsync(db.Loja, "Caixa.fechar", new AlterarModuloRequest { Ligado = false }, 1);
+
+        var funcao = dto.Funcoes.Single(f => f.Chave == "Caixa.fechar");
+        Assert.False(funcao.Teste);
+        Assert.True(funcao.Plano);
+        Assert.Contains("Delivery", dto.Sai);
+        Assert.DoesNotContain("Mapa", dto.Sai);
+        Assert.NotNull(dto.FaseAte);
+        var loja = await svc.ObterDaLojaAsync(db.Loja);
+        Assert.Equal(new[] { "Caixa.fechar" }, loja.FuncoesDesligadas);
+        Assert.Contains("Delivery", loja.Vigentes);
+
+        await using (var cx = await db.Abrir())
+        {
+            var sql = "SELECT " + ModulosVigentes.FuncoesDesligadasSql("estabelecimentos") + " FROM estabelecimentos";
+            Assert.Equal(new[] { "Caixa.fechar" }, await Dapper.SqlMapper.ExecuteScalarAsync<string[]>(cx, sql));
+        }
+
+        await db.Execute("UPDATE estabelecimentos SET situacao_comercial = 'ativo'");
+        Assert.Empty((await svc.ObterDaLojaAsync(db.Loja)).FuncoesDesligadas);
+        dto = await svc.AlterarFuncaoAsync(db.Loja, "Caixa.fechar", new AlterarModuloRequest { Ligado = true, Lista = "teste" }, 1);
+        Assert.True(dto.Funcoes.Single(f => f.Chave == "Caixa.fechar").Teste);
+
+        var invalida = await Assert.ThrowsAsync<ModuloDaLojaException>(() =>
+            svc.AlterarFuncaoAsync(db.Loja, "Caixa.visualizar", new AlterarModuloRequest(), 1));
+        Assert.Equal(422, invalida.Status);
+    }
+
+    [DeliveryDatabaseFact]
     public async Task ExtraQuePassaAValerReligaOModuloDesligado()
     {
         await using var db = await Banco.Criar(situacao: "ativo");

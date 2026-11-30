@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using APIBack.Extensions;
+using APIBack.Service;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Authorization;
@@ -60,6 +61,22 @@ namespace APIBack.Attributes
                 })
                 {
                     StatusCode = StatusCodes.Status401Unauthorized
+                };
+                return;
+            }
+
+            // Funcao desligada na loja vale para todos, super admin inclusive.
+            if (context.HttpContext.FuncaoDesligada(_modulo, _acao) &&
+                !(OuModulo != null && OuAcao != null && context.HttpContext.TemPermissao(OuModulo, OuAcao)))
+            {
+                context.Result = new JsonResult(new
+                {
+                    success = false,
+                    error = FuncoesDaLoja.Mensagem,
+                    code = FuncoesDaLoja.Codigo
+                })
+                {
+                    StatusCode = StatusCodes.Status403Forbidden
                 };
                 return;
             }

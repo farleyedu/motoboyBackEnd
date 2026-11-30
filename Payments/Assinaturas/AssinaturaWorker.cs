@@ -79,6 +79,7 @@ SELECT a.id_estabelecimento FROM assinatura a JOIN estabelecimentos e ON e.id = 
                 await AplicarCiclosPagosAsync(cx, agora, ct);
                 await AtrasoEAvisosAsync(cx, politica, agora, ct);
                 await ExpirarComprasAsync(cx, agora, ct);
+                await LiberacoesSql.VencerAsync(_db, _cache, agora, ct);
                 using (var scope = _scopes.CreateScope())
                     await AssinaturaOperacoes.CancelarPagamentosDeCanceladasAsync(_db, scope.ServiceProvider.GetRequiredService<IPixChargeService>(), _logger, null, ct);
                 await SincronizarPreapprovalsAsync(cx, agora, ct);
@@ -183,14 +184,9 @@ SELECT id, id_estabelecimento, descricao, valor, vencimento, meio FROM comercial
                 await using var tx = await cx.BeginTransactionAsync(ct);
                 await cx.ExecuteAsync(new CommandDefinition("UPDATE compra_extra SET status = 'expirada', versao = versao + 1, updated_at = NOW() WHERE id = @Id AND status = 'ativa'",
                     new { v.Id }, tx, cancellationToken: ct));
-                if (v.Modulos.Length > 0)
-                    await cx.ExecuteAsync(new CommandDefinition(@"
-UPDATE estabelecimentos e SET modulos_ativos = ARRAY(
-       SELECT m FROM unnest(e.modulos_ativos) m
-        WHERE NOT (m::text = ANY(@Mods))
-           OR m = ANY(COALESCE((SELECT p.modulos_ativos FROM pacotes_comerciais p WHERE p.chave = e.plano_comercial), ARRAY[]::modulo_enum[]))
-           OR EXISTS (SELECT 1 FROM compra_extra o WHERE o.id_estabelecimento = e.id AND o.status = 'ativa' AND m::text = ANY(o.modulos_ativos)))
- WHERE e.id = @Loja AND e.situacao_comercial <> 'teste'", new { Mods = v.Modulos, Loja = v.Loja }, tx, cancellationToken: ct));
+                await AssinaturaSql.TirarModulosDoExtraAsync(cx, tx, v.Loja, v.Modulos, ct);
+                await AssinaturaSql.AvisarAsync(cx, tx, v.Loja, null, $"extra:{v.Id:N}:vencido", "extra_vencido",
+                    "Um extra venceu. Veja em Assinatura para comprar de novo.", ct);
                 await PagamentoAuditoria.RegistrarAsync(cx, tx, v.Loja, "compra_extra", v.Id.ToString(), "expirada", "sistema", null, null, ct);
                 await tx.CommitAsync(ct);
                 _cache.Remove(SituacaoComercialService.CacheKey(v.Loja));
@@ -201,10 +197,14 @@ UPDATE estabelecimentos e SET modulos_ativos = ARRAY(
         private async Task SincronizarPreapprovalsAsync(NpgsqlConnection cx, DateTimeOffset agora, CancellationToken ct)
         {
             // O valor a cobrar é o da próxima mensalidade em aberto no cartão; sem ela, o da troca marcada ou o atual.
-            var lista = (await cx.QueryAsync<(Guid Id, string Preapproval, string? Status, decimal Preco, decimal? Valor, bool Cancelada, bool Renova)>(new CommandDefinition(@"
+            var itens = await LiberacoesSql.ExisteAsync(cx, null, ct)
+                ? @" + (SELECT COALESCE(SUM(l.preco_cobrado), 0) * CASE WHEN a.periodicidade = 'anual' THEN 12 ELSE 1 END FROM comercial_liberacao l
+          WHERE l.id_estabelecimento = a.id_estabelecimento AND l.tipo <> 'plano' AND l.recorrente AND l.situacao = 'ativa')"
+                : string.Empty;
+            var lista = (await cx.QueryAsync<(Guid Id, string Preapproval, string? Status, decimal Preco, decimal? Valor, bool Cancelada, bool Renova)>(new CommandDefinition($@"
 SELECT a.id, a.mp_preapproval_id, a.mp_preapproval_status,
        COALESCE((SELECT c.valor FROM comercial_cobranca c WHERE c.id_assinatura = a.id AND c.meio = 'cartao_recorrente' AND c.status = 'processando'
-                  ORDER BY c.vencimento LIMIT 1), a.mudanca_preco, a.preco),
+                  ORDER BY c.vencimento LIMIT 1), COALESCE(a.mudanca_preco, a.preco){itens}),
        a.preapproval_valor, (a.cancelamento_solicitado_em IS NOT NULL OR a.status = 'encerrada'), a.renovacao_automatica
   FROM assinatura a WHERE a.mp_preapproval_id IS NOT NULL AND COALESCE(a.mp_preapproval_status, '') IN ('authorized', 'pending', 'paused')", cancellationToken: ct))).ToList();
             if (lista.Count == 0) return;
