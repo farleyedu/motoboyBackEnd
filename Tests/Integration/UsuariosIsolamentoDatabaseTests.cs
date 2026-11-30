@@ -20,15 +20,6 @@ using Xunit;
 
 namespace APIBack.Tests.Integration;
 
-public sealed class DeliveryDatabaseTheoryAttribute : TheoryAttribute
-{
-    public DeliveryDatabaseTheoryAttribute()
-    {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TEST_DELIVERY_DATABASE")))
-            Skip = "Defina TEST_DELIVERY_DATABASE com um PostgreSQL local para executar a integracao.";
-    }
-}
-
 /// <summary>
 /// Isolamento de usuarios entre lojas e empresas, pelo pipeline MVC de verdade (filtros de permissao, controllers,
 /// servicos e SQL reais) num schema aleatorio do PostgreSQL local de teste. So as identidades sao controladas pelo teste.
