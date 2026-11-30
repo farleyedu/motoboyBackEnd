@@ -408,6 +408,8 @@ SELECT modulos_ativos::text[] AS ModulosAtivos, motoboys_base AS MotoboysBase
 UPDATE estabelecimentos
    SET situacao_comercial = 'teste', operacao_iniciada_em = NOW(), teste_termina_em = NOW() + make_interval(days => @Dias)
  WHERE id = @Id;", new { Id = estabelecimentoId, Dias = SituacaoComercialRules.DiasTeste }, tx, cancellationToken: ct));
+                    // Um plano escolhido antes (loja que voltou para a implantação) passa a começar no fim deste teste.
+                    await AssinaturaOperacoes.AlinharPrimeiroCicloAoTesteAsync(connection, tx, estabelecimentoId, ct);
                     break;
 
                 case "ativar":
@@ -510,6 +512,7 @@ UPDATE estabelecimentos
 UPDATE estabelecimentos
    SET teste_termina_em = GREATEST(COALESCE(teste_termina_em, NOW()), NOW()) + make_interval(days => @Dias)
  WHERE id = @Id;", new { Id = estabelecimentoId, Dias = dias }, tx, cancellationToken: ct));
+                    await AssinaturaOperacoes.AlinharPrimeiroCicloAoTesteAsync(connection, tx, estabelecimentoId, ct);
                     break;
 
                 default:

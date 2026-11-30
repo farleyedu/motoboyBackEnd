@@ -14,6 +14,29 @@ namespace APIBack.Payments.Assinaturas
         public const string Devendo = "devendo";
         public const string CanceladaVigente = "cancelada_vigente";
         public const string Encerrada = "encerrada";
+        /// <summary>Pago antes de a loja sair do teste (ou da implantação): o plano ainda não vale.</summary>
+        public const string PagoAgendado = "pago_agendado";
+    }
+
+    /// <summary>Em que ponto a contratação está (campo "contratacao.etapa").</summary>
+    public static class EtapasContratacao
+    {
+        public const string Escolhido = "escolhido";
+        public const string AguardandoPagamento = "aguardando_pagamento";
+        public const string PagoAgendado = "pago_agendado";
+        public const string Vigente = "vigente";
+
+        /// <summary>Fora da operação, assinatura ativa com mensalidade em aberto (criada pela Gestão) não conta como paga.</summary>
+        public static string De(FatosAssinatura f)
+        {
+            if (f.Status != StatusAssinatura.Ativa) return f.TemMensalidadeAberta ? AguardandoPagamento : Escolhido;
+            if (!AindaNaoOpera(f.SituacaoLoja)) return Vigente;
+            return f.TemMensalidadeAberta ? AguardandoPagamento : PagoAgendado;
+        }
+
+        /// <summary>Loja no teste ou na implantação: nenhum plano governa o acesso ainda.</summary>
+        public static bool AindaNaoOpera(string? situacao) =>
+            situacao is Service.SituacoesComerciais.Teste or Service.SituacoesComerciais.Implantacao;
     }
 
     public static class MesesVigentes
@@ -76,6 +99,8 @@ namespace APIBack.Payments.Assinaturas
         public bool AnualPagoAFrente { get; init; }
         public DividaDto? Divida { get; init; }
         public bool TemCobrancaAPagar { get; init; }
+        /// <summary>Há mensalidade (cobrança de ciclo) em aberto na assinatura.</summary>
+        public bool TemMensalidadeAberta { get; init; }
         /// <summary>Situação da cobrança do período atual: "aberta", "paga" ou nulo (sem cobrança: cortesia ou dispensada).</summary>
         public string? CobrancaDoPeriodo { get; init; }
     }
@@ -95,7 +120,12 @@ namespace APIBack.Payments.Assinaturas
 
             var estado = devendo ? EstadosAssinatura.Devendo
                 : viva && f.Cancelada ? EstadosAssinatura.CanceladaVigente
-                : ativa ? EstadosAssinatura.EmDia
+                : ativa ? EtapasContratacao.De(f) switch
+                {
+                    EtapasContratacao.PagoAgendado => EstadosAssinatura.PagoAgendado,
+                    EtapasContratacao.AguardandoPagamento => EstadosAssinatura.AguardandoPagamento,
+                    _ => EstadosAssinatura.EmDia
+                }
                 : emTeste ? EstadosAssinatura.Teste
                 : viva ? EstadosAssinatura.AguardandoPagamento
                 : f.Status == StatusAssinatura.Encerrada && f.EncerramentoMotivo != Encerramentos.AntesDoPagamento ? EstadosAssinatura.Encerrada
@@ -117,7 +147,11 @@ namespace APIBack.Payments.Assinaturas
         // Cada regra devolve nulo quando pode. O serviço usa as mesmas para recusar.
 
         public static Recusa? Assinar(FatosAssinatura f) =>
-            Viva(f) ? new(AssinaturaCodigos.JaExiste, "A loja já tem uma assinatura.") : null;
+            Viva(f) ? new(AssinaturaCodigos.JaExiste, "A loja já tem uma assinatura.")
+            : f.SituacaoLoja == Service.SituacoesComerciais.Implantacao ? EmImplantacao() : null;
+
+        public static Recusa EmImplantacao() =>
+            new(AssinaturaCodigos.EmImplantacao, "A assinatura só pode ser contratada a partir do teste. A loja ainda está em implantação.");
 
         public static Recusa? Pagar(FatosAssinatura f) =>
             f.TemCobrancaAPagar ? null : new(AssinaturaCodigos.SemCobranca, "Não há fatura para pagar agora.");

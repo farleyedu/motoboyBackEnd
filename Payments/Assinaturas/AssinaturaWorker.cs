@@ -66,6 +66,8 @@ SELECT a.id_estabelecimento FROM assinatura a JOIN estabelecimentos e ON e.id = 
  WHERE a.status = 'pendente' AND a.id_ciclo_atual IS NULL AND e.situacao_comercial IN ('teste', 'ativo')", cancellationToken: ct)))
                     await AssinaturaOperacoes.GarantirPrimeiroCicloAsync(cx, loja, ct);
 
+                await AlinharCiclosAosTestesAsync(cx, ct);
+
                 using (var scope = _scopes.CreateScope())
                     await AssinaturaOperacoes.ExpirarTentativasAsync(_db, scope.ServiceProvider.GetRequiredService<IPixChargeService>(), _logger, null, agora, ct);
 
@@ -107,12 +109,33 @@ SELECT a.id_estabelecimento FROM assinatura a JOIN estabelecimentos e ON e.id = 
             if (loja.HasValue) _cache.Remove(SituacaoComercialService.CacheKey(loja.Value));
         }
 
-        /// <summary>Primeiro ciclo pago durante o teste: o plano entra quando o ciclo comeca (o teste vira ativo).</summary>
+        /// <summary>Rede para o teste que ganhou dias sem o ciclo contratado acompanhar.</summary>
+        private static async Task AlinharCiclosAosTestesAsync(NpgsqlConnection cx, CancellationToken ct)
+        {
+            var lojas = (await cx.QueryAsync<Guid>(new CommandDefinition(@"
+SELECT a.id_estabelecimento FROM assinatura a
+  JOIN estabelecimentos e ON e.id = a.id_estabelecimento
+  JOIN assinatura_ciclo ci ON ci.id = a.id_ciclo_atual
+ WHERE a.status IN ('pendente', 'ativa') AND ci.aplicado_em IS NULL AND e.situacao_comercial = 'teste' AND e.teste_termina_em > NOW()
+   AND (e.teste_termina_em AT TIME ZONE 'America/Sao_Paulo')::date > (ci.inicio AT TIME ZONE 'America/Sao_Paulo')::date",
+                cancellationToken: ct))).ToList();
+            foreach (var loja in lojas)
+            {
+                await using var tx = await cx.BeginTransactionAsync(ct);
+                await AssinaturaOperacoes.AlinharPrimeiroCicloAoTesteAsync(cx, tx, loja, ct);
+                await tx.CommitAsync(ct);
+            }
+        }
+
+        /// <summary>Primeiro ciclo pago no teste: o plano entra quando o teste acaba e o ciclo já começou (o teste vira ativo).</summary>
         private async Task AplicarCiclosPagosAsync(NpgsqlConnection cx, DateTimeOffset agora, CancellationToken ct)
         {
             var pendentes = (await cx.QueryAsync<(Guid Ciclo, Guid Loja, string Plano)>(new CommandDefinition(@"
 SELECT ci.id, ci.id_estabelecimento, ci.plano_chave FROM assinatura_ciclo ci JOIN assinatura a ON a.id = ci.id_assinatura
- WHERE ci.status = 'pago' AND ci.aplicado_em IS NULL AND ci.inicio <= @Agora AND a.status = 'ativa' AND a.id_ciclo_atual = ci.id",
+  JOIN estabelecimentos e ON e.id = a.id_estabelecimento
+ WHERE ci.status = 'pago' AND ci.aplicado_em IS NULL AND ci.inicio <= @Agora AND a.status = 'ativa' AND a.id_ciclo_atual = ci.id
+   AND e.situacao_comercial IS DISTINCT FROM 'implantacao'
+   AND NOT COALESCE(e.situacao_comercial = 'teste' AND e.teste_termina_em > @Agora, FALSE)",
                 new { Agora = agora }, cancellationToken: ct))).ToList();
             foreach (var p in pendentes)
             {

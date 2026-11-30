@@ -403,8 +403,9 @@ UPDATE assinatura SET ancora = @Ancora, ancora_ciclo = @N, periodo_inicio = @Ini
 UPDATE comercial_cobranca SET status = 'cancelada', cancelada_em = NOW(), cancelamento_motivo = 'proxima_fatura_paga', versao = versao + 1, updated_at = NOW()
  WHERE id_assinatura = @A AND tipo = 'upgrade' AND status IN ('aberta', 'processando')", new { A = a.Id }, tx, cancellationToken: ct));
             }
-            // Pago no teste: o plano entra quando o ciclo comecar (o worker aplica). Pago no dia ou depois: entra agora.
-            if (atual?.Id == ciclo.Id && ciclo.AplicadoEm == null && ciclo.Inicio <= DateTimeOffset.UtcNow)
+            // Pago no teste (até a última hora dele) ou na implantação: o plano entra depois (o worker aplica). Fora disso: entra agora.
+            if (atual?.Id == ciclo.Id && ciclo.AplicadoEm == null && ciclo.Inicio <= DateTimeOffset.UtcNow
+                && await PodeEntrarEmVigorAsync(cx, tx, a.IdEstabelecimento, ct))
             {
                 await AplicarPlanoSeMudouAsync(cx, tx, a.IdEstabelecimento, ciclo.PlanoChave, ator, usuarioId, ct);
                 await cx.ExecuteAsync(new CommandDefinition("UPDATE assinatura_ciclo SET aplicado_em = NOW() WHERE id = @Id", new { ciclo.Id }, tx, cancellationToken: ct));
@@ -412,6 +413,18 @@ UPDATE comercial_cobranca SET status = 'cancelada', cancelada_em = NOW(), cancel
             }
             return false;
         }
+
+        /// <summary>A loja ainda está usando o teste: nenhum pagamento tira nada dele.</summary>
+        public static Task<bool> TesteEmAndamentoAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, Guid loja, CancellationToken ct) =>
+            cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT EXISTS (SELECT 1 FROM estabelecimentos WHERE id = @Loja AND situacao_comercial = 'teste' AND teste_termina_em > NOW())",
+                new { Loja = loja }, tx, cancellationToken: ct));
+
+        /// <summary>O primeiro plano pago só entra depois da implantação e do teste.</summary>
+        public static async Task<bool> PodeEntrarEmVigorAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, CancellationToken ct) =>
+            !await TesteEmAndamentoAsync(cx, tx, loja, ct) && !await cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT EXISTS (SELECT 1 FROM estabelecimentos WHERE id = @Loja AND situacao_comercial = 'implantacao')",
+                new { Loja = loja }, tx, cancellationToken: ct));
 
         /// <summary>Loja já ativa neste plano não é reaplicada: módulos que a Gestão ajustou continuam.</summary>
         public static async Task AplicarPlanoSeMudouAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, string plano, string ator, int? usuarioId,

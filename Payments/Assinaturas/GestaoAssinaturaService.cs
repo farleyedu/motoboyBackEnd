@@ -373,7 +373,7 @@ VALUES (@Id, @Loja, 'compra_extra', @C, @D, @V, NOW(), @K, @Expira)", new
                     "UPDATE assinatura SET status = 'ativa', ativada_em = COALESCE(ativada_em, NOW()), versao = versao + 1, updated_at = NOW() WHERE id = @Id",
                     new { a.Id }, tx, cancellationToken: ct));
                 var ciclo = (await AssinaturaSql.CicloAsync(cx, tx, c.IdCiclo!.Value, ct))!;
-                if (ciclo.Inicio <= DateTimeOffset.UtcNow)
+                if (ciclo.Inicio <= DateTimeOffset.UtcNow && await AssinaturaSql.PodeEntrarEmVigorAsync(cx, tx, a.IdEstabelecimento, ct))
                 {
                     await AssinaturaSql.AplicarPlanoSeMudouAsync(cx, tx, a.IdEstabelecimento, ciclo.PlanoChave, "usuario", usuarioId, ct);
                     await cx.ExecuteAsync(new CommandDefinition("UPDATE assinatura_ciclo SET aplicado_em = COALESCE(aplicado_em, NOW()) WHERE id = @Id",

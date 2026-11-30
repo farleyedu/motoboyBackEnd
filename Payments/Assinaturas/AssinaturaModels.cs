@@ -23,6 +23,7 @@ namespace APIBack.Payments.Assinaturas
         public const string CanceladaRetome = "ASS_CANCELADA_RETOME";           // 409
         public const string SemCobranca = "ASS_SEM_COBRANCA";                   // so em acoes.pagar
         public const string TentativaExpirada = "ASS_TENTATIVA_EXPIRADA";       // 409
+        public const string EmImplantacao = "ASS_EM_IMPLANTACAO";               // 422
     }
 
     public sealed record PlanoDto(string Chave, string Nome, decimal Preco, decimal? PrecoAnual, string? Cor, string? Icone, string? Frase,
@@ -82,7 +83,17 @@ namespace APIBack.Payments.Assinaturas
     public sealed record PainelAssinaturaDto(AssinaturaDto? Assinatura, SituacaoResumoDto Situacao, IReadOnlyList<PlanoDto> Planos, IReadOnlyList<ExtraDto> Extras,
         IReadOnlyList<CompraDto> Compras, IReadOnlyList<SolicitacaoDto> Solicitacoes, IReadOnlyList<AvisoDto> Avisos, CheckoutDto Checkout,
         bool PodeGerenciar, int ToleranciaDias, string Estado, AcoesAssinaturaDto Acoes, string MesVigente, DividaDto? Divida, CartaoAssinaturaDto Cartao,
-        BloqueioDto? Bloqueio, IReadOnlyList<ExtraVencidoDto> ExtrasVencidos);
+        BloqueioDto? Bloqueio, IReadOnlyList<ExtraVencidoDto> ExtrasVencidos,
+        /// <summary>Nulo sem assinatura viva.</summary>
+        ContratacaoDto? Contratacao = null);
+
+    /// <summary>
+    /// Três fatos separados da assinatura viva: o plano contratado, se o pagamento foi confirmado e o plano que vale na loja agora.
+    /// Etapa: escolhido (sem fatura) | aguardando_pagamento | pago_agendado (pago, entra depois) | vigente.
+    /// ValeAPartirDe só vem enquanto o plano contratado ainda não vale: o fim do teste, ou o começo do período.
+    /// </summary>
+    public sealed record ContratacaoDto(string Etapa, PlanoResumoDto PlanoContratado, bool PagamentoConfirmado, PlanoResumoDto? PlanoAplicado,
+        DateTimeOffset? ValeAPartirDe);
 
     /// <summary>Extra que venceu e deixou módulos desligados (os que nada mais liga).</summary>
     public sealed record ExtraVencidoDto(long ProdutoAvulsoId, string Nome, IReadOnlyList<string> Modulos, DateTimeOffset VenceuEm, decimal Preco, bool PodeRecomprar);

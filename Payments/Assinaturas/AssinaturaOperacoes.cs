@@ -111,22 +111,32 @@ UPDATE assinatura_ciclo SET plano_chave = @PlanoChave, periodicidade = @Periodic
 
         // ---------- primeiro ciclo ----------
 
-        /// <summary>
-        /// Primeiro ciclo: começa no fim do teste (a fatura fica para a loja pagar) ou hoje, se o teste já acabou ou a loja já é ativa.
-        /// Quem volta a assinar devendo recebe uma cobrança só, com a dívida e o primeiro período, para pagar hoje.
-        /// Em implantação ainda não há ciclo: só a escolha do plano (o teste começa ao "Começar a operar").
-        /// </summary>
+        /// <summary>A assinatura pendente que ainda não tem cobrança (a escolha antiga, feita na implantação) ganha o primeiro ciclo.</summary>
         public static async Task GarantirPrimeiroCicloAsync(NpgsqlConnection cx, Guid loja, CancellationToken ct)
         {
             var a = await AssinaturaSql.VivaAsync(cx, null, loja, false, ct);
             if (a == null || a.Status != StatusAssinatura.Pendente || a.IdCicloAtual != null) return;
-            var situ = await cx.QueryFirstOrDefaultAsync<(string? Situacao, DateTimeOffset? Fim)>(new CommandDefinition(
-                "SELECT situacao_comercial, teste_termina_em FROM estabelecimentos WHERE id = @Loja", new { Loja = loja }, cancellationToken: ct));
-            if (situ.Situacao is null or SituacoesComerciais.Implantacao) return;
 
             await using var tx = await cx.BeginTransactionAsync(ct);
             a = await AssinaturaSql.PorIdAsync(cx, tx, a.Id, true, ct);
-            if (a == null || !a.Viva || a.IdCicloAtual != null) return;
+            if (a == null || a.Status != StatusAssinatura.Pendente || a.IdCicloAtual != null) return;
+            await CriarPrimeiroCicloAsync(cx, tx, a, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        /// <summary>
+        /// Primeiro ciclo e a cobrança dele, que já pode ser paga. O período começa no fim do teste, para a loja não gastar dias pagos
+        /// enquanto testa, ou hoje, se o teste já acabou ou a loja já é ativa. Criar a cobrança não aplica o plano na loja.
+        /// Quem volta a assinar devendo recebe uma cobrança só, com a dívida e o primeiro período, para pagar hoje.
+        /// Em implantação ainda não há ciclo: o teste começa ao "Começar a operar".
+        /// </summary>
+        public static async Task CriarPrimeiroCicloAsync(NpgsqlConnection cx, NpgsqlTransaction tx, AssinaturaRow a, CancellationToken ct)
+        {
+            var loja = a.IdEstabelecimento;
+            var situ = await cx.QueryFirstOrDefaultAsync<(string? Situacao, DateTimeOffset? Fim)>(new CommandDefinition(
+                "SELECT situacao_comercial, teste_termina_em FROM estabelecimentos WHERE id = @Loja", new { Loja = loja }, tx, cancellationToken: ct));
+            if (situ.Situacao is null or SituacoesComerciais.Implantacao) return;
+
             var antigas = (await cx.QueryAsync<(Guid Id, decimal Valor, DateTimeOffset Desde)>(new CommandDefinition(@"
 SELECT c.id, CASE WHEN c.divida_valor > 0 THEN c.divida_valor ELSE c.valor END, COALESCE(c.divida_desde, c.vencimento)
   FROM comercial_cobranca c JOIN assinatura x ON x.id = c.id_assinatura
@@ -135,13 +145,14 @@ SELECT c.id, CASE WHEN c.divida_valor > 0 THEN c.divida_valor ELSE c.valor END, 
             var divida = antigas.Sum(x => x.Valor);
 
             var agora = DateTimeOffset.UtcNow;
-            var inicio = divida == 0 && situ.Situacao == SituacoesComerciais.Teste && situ.Fim > agora ? situ.Fim.Value : agora;
+            var inicio = situ.Situacao == SituacoesComerciais.Teste && situ.Fim > agora ? situ.Fim.Value : agora;
             var ancora = FusoComercial.Data(inicio);
             var (ini, fim) = CicloDatas.Ciclo(ancora, 1, a.Periodicidade);
             var numero = await cx.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COALESCE(MAX(numero), 0) + 1 FROM assinatura_ciclo WHERE id_assinatura = @A",
                 new { A = a.Id }, tx, cancellationToken: ct));
             var nome = await NomeDoPlanoAsync(cx, tx, a.PlanoChave, ct);
             var ciclo = await AssinaturaSql.CriarCicloAsync(cx, tx, a, numero, a.PlanoChave, nome, a.Periodicidade, a.Preco, ini, fim, null, ct,
+                vencimento: divida > 0 ? FusoComercial.InicioDeHoje(agora) : null,
                 dividaValor: divida, dividaDesde: divida > 0 ? antigas.Min(x => x.Desde) : null);
             if (divida > 0)
             {
@@ -155,7 +166,47 @@ UPDATE comercial_cobranca SET status = 'cancelada', cancelada_em = NOW(), cancel
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE assinatura SET ancora = @Ancora, ancora_ciclo = @N, id_ciclo_atual = @C, periodo_inicio = @Ini, periodo_fim = @Fim, versao = versao + 1, updated_at = NOW()
  WHERE id = @A", new { Ancora = ancora, N = ciclo.Numero, C = ciclo.Id, Ini = ciclo.Inicio, Fim = ciclo.Fim, A = a.Id }, tx, cancellationToken: ct));
-            await tx.CommitAsync(ct);
+        }
+
+        /// <summary>
+        /// O teste ganhou mais dias (prorrogado, ou recomeçado): o período contratado que ainda não entrou em vigor passa a começar
+        /// no novo fim do teste, junto com o vencimento da fatura. Só empurra para frente; o que já foi pago continua pago.
+        /// </summary>
+        public static async Task AlinharPrimeiroCicloAoTesteAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, CancellationToken ct)
+        {
+            if (!await TemAssinaturasAsync(cx, tx, ct)) return;
+            var a = await AssinaturaSql.VivaAsync(cx, tx, loja, true, ct);
+            if (a?.IdCicloAtual == null) return;
+            var fimDoTeste = await cx.ExecuteScalarAsync<DateTimeOffset?>(new CommandDefinition(
+                "SELECT teste_termina_em FROM estabelecimentos WHERE id = @Loja AND situacao_comercial = 'teste' AND teste_termina_em > NOW()",
+                new { Loja = loja }, tx, cancellationToken: ct));
+            if (fimDoTeste == null) return;
+            var ciclo = await CicloAtualAsync(cx, tx, a, ct);
+            var inicio = FusoComercial.Data(fimDoTeste.Value);
+            if (ciclo == null || ciclo.AplicadoEm != null || inicio <= FusoComercial.Data(ciclo.Inicio)) return;
+            if ((await CiclosSeguintesAsync(cx, tx, a, ct)).Count > 0) return;
+
+            var (ini, fim) = CicloDatas.Ciclo(inicio, 1, ciclo.Periodicidade);
+            var inicioNovo = FusoComercial.InicioDoDia(ini);
+            await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE assinatura_ciclo SET inicio = @Ini, fim = @Fim, updated_at = NOW() WHERE id = @C;
+UPDATE assinatura SET ancora = @Ancora, ancora_ciclo = @N, periodo_inicio = @Ini, periodo_fim = @Fim, versao = versao + 1, updated_at = NOW() WHERE id = @A;",
+                new { C = ciclo.Id, Ini = inicioNovo, Fim = FusoComercial.InicioDoDia(fim), Ancora = inicio, N = ciclo.Numero, A = a.Id },
+                tx, cancellationToken: ct));
+            var cobranca = await CobrancaDoCicloAsync(cx, tx, ciclo.Id, ct);
+            if (cobranca != null)
+            {
+                var descricao = AssinaturaSql.DescricaoCiclo(await NomeDoPlanoAsync(cx, tx, ciclo.PlanoChave, ct), ciclo.Periodicidade, ini, fim);
+                if (cobranca.DividaValor > 0) descricao = AssinaturaSql.Cortar($"{descricao} + em aberto");
+                // A fatura com dívida antiga continua para hoje: só o período muda.
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE comercial_cobranca SET descricao = @D,
+       vencimento = CASE WHEN status IN ('aberta', 'processando') AND divida_valor = 0 THEN @Venc ELSE vencimento END,
+       versao = versao + 1, updated_at = NOW() WHERE id = @Id", new { cobranca.Id, D = descricao, Venc = inicioNovo }, tx, cancellationToken: ct));
+                await AssinaturaSql.RecalcularFinanceiroAsync(cx, tx, a.Id, DateTimeOffset.UtcNow, ct);
+            }
+            await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "assinatura", a.Id.ToString(), "inicio_adiado_pelo_teste", "sistema", null,
+                new { de = ciclo.Inicio, para = inicioNovo }, ct);
         }
 
         // ---------- próximo ciclo e virada ----------
@@ -288,7 +339,7 @@ UPDATE assinatura SET id_ciclo_atual = @C, periodo_inicio = @Ini, periodo_fim = 
                 // Preco 0 no ciclo: ele e pago pela cobranca de upgrade (sem divida nova).
                 var novo = await AssinaturaSql.CriarCicloAsync(cx, tx, a, numero, plano, await NomeDoPlanoAsync(cx, tx, plano, ct), Periodicidades.Anual, 0,
                     ini, fim, null, ct);
-                var vale = novo.Inicio <= agora;
+                var vale = novo.Inicio <= agora && !await AssinaturaSql.TesteEmAndamentoAsync(cx, tx, a.IdEstabelecimento, ct);
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE assinatura_ciclo SET preco = @Preco, status = 'pago', aplicado_em = CASE WHEN @Vale THEN NOW() END WHERE id = @C;
 UPDATE assinatura SET plano_chave = @Plano, periodicidade = 'anual', preco = @Preco, ancora = @Ancora, ancora_ciclo = @N, id_ciclo_atual = @C,
@@ -311,8 +362,8 @@ UPDATE assinatura_ciclo SET plano_chave = @Plano, preco = CASE WHEN preco = 0 TH
                         await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE assinatura_ciclo SET plano_chave = @Plano, periodicidade = @Per, preco = @Preco, updated_at = NOW() WHERE id = @Id",
                             new { Plano = plano, Per = a.Periodicidade, Preco = preco, ciclo.Id }, tx, cancellationToken: ct));
-                // Quem ainda está no teste continua nele: o plano entra quando o ciclo começar.
-                if (atual == null || atual.Inicio <= agora)
+                // Quem ainda está no teste continua nele: o plano entra quando o teste acabar.
+                if ((atual == null || atual.Inicio <= agora) && !await AssinaturaSql.TesteEmAndamentoAsync(cx, tx, a.IdEstabelecimento, ct))
                     await AssinaturaSql.AplicarPlanoAsync(cx, tx, a.IdEstabelecimento, plano, ator, usuarioId, ct);
             }
             await PagamentoAuditoria.RegistrarAsync(cx, tx, a.IdEstabelecimento, "assinatura", a.Id.ToString(), "plano_alterado", ator, usuarioId,
