@@ -841,6 +841,7 @@ namespace APIBack.Service
                 scope.IsSuperAdmin ? null : scope.EmpresaId,
                 scope.IsSuperAdmin || IsCompanyManager(scope) ? null : scope.EstabelecimentoId,
                 scope.IsSuperAdmin);
+            summaries = summaries.Where(item => scope.IsSuperAdmin || !item.IsSuperAdmin).ToArray();
             var summaryRows = specificUserId.HasValue
                 ? summaries.Where(item => item.Id == specificUserId.Value).ToArray()
                 : summaries.ToArray();
@@ -1208,9 +1209,10 @@ namespace APIBack.Service
             var companies = await _repository.ObterUsuarioEmpresasAsync(targetUserId);
             var establishments = await _repository.ObterUsuarioEstabelecimentosAsync(targetUserId);
 
-            var accessible = scope.IsSuperAdmin
-                || (scope.EmpresaId.HasValue && (companies.Any(item => item.EmpresaId == scope.EmpresaId.Value) || establishments.Any(item => item.EmpresaId == scope.EmpresaId.Value)))
-                || (scope.EstabelecimentoId.HasValue && establishments.Any(item => item.EstabelecimentoId == scope.EstabelecimentoId.Value));
+            var accessible = scope.IsSuperAdmin || (!target.IsSuperAdmin &&
+                (IsCompanyManager(scope)
+                    ? scope.EmpresaId.HasValue && (companies.Any(item => item.EmpresaId == scope.EmpresaId.Value) || establishments.Any(item => item.EmpresaId == scope.EmpresaId.Value))
+                    : scope.EstabelecimentoId.HasValue && establishments.Any(item => item.EstabelecimentoId == scope.EstabelecimentoId.Value)));
 
             if (!accessible)
             {
