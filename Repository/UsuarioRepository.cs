@@ -19,7 +19,7 @@ namespace APIBack.Repository
         public IEnumerable<Usuario> GetUsuarios()
         {
             using var connection = new NpgsqlConnection(_connectionString);
-            return connection.Query<Usuario>("SELECT * FROM usuario").ToList();
+            return connection.Query<Usuario>("SELECT id, nome, email FROM usuario").ToList();
         }
 
         public Usuario GetUsuario(int id)
