@@ -121,6 +121,11 @@ builder.Services.AddScoped<ICrmRepository, CrmRepository>();
 builder.Services.AddScoped<ICrmService, CrmService>();
 builder.Services.AddScoped<APIBack.Acompanhamento.Fases.IAcompanhamentoStore, APIBack.Acompanhamento.Fases.AcompanhamentoPostgresStore>();
 builder.Services.AddScoped<APIBack.Acompanhamento.Fases.IAcompanhamentoService, APIBack.Acompanhamento.Fases.AcompanhamentoService>();
+builder.Services.AddScoped<APIBack.Acompanhamento.Implantacao.IImplantacaoStore, APIBack.Acompanhamento.Implantacao.ImplantacaoPostgresStore>();
+builder.Services.AddScoped<APIBack.Acompanhamento.Implantacao.IImplantacaoAcoes, APIBack.Acompanhamento.Implantacao.ImplantacaoAcoes>();
+builder.Services.AddScoped<APIBack.Acompanhamento.Implantacao.IImplantacaoService, APIBack.Acompanhamento.Implantacao.ImplantacaoService>();
+builder.Services.AddScoped<APIBack.Acompanhamento.Implantacao.IImplantacaoPendencias>(sp =>
+    sp.GetRequiredService<APIBack.Acompanhamento.Implantacao.IImplantacaoService>());
 builder.Services.AddScoped<IAdminUsuariosRepository, AdminUsuariosRepository>();
 builder.Services.AddScoped<IAdminUsuariosService, AdminUsuariosService>();
 builder.Services.AddScoped<APIBack.Service.IAcessoService, APIBack.Service.AcessoService>();

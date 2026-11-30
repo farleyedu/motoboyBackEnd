@@ -5,19 +5,21 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using APIBack.Acompanhamento.Fases;
+using APIBack.Acompanhamento.Implantacao;
 
 namespace APIBack.Acompanhamento.Relacionamento
 {
     public static class CategoriasJornada
     {
         public const string Fase = "fase", Decisao = "decisao", Proposta = "proposta", AtividadePlanejada = "atividade_planejada",
-            AtividadeExecutada = "atividade_executada", Contato = "contato", Sinalizacao = "sinalizacao", Sistema = "sistema";
+            AtividadeExecutada = "atividade_executada", Contato = "contato", Sinalizacao = "sinalizacao", Sistema = "sistema",
+            Implantacao = "implantacao";
     }
 
     /// <summary>De onde veio a linha da jornada.</summary>
     public static class OrigensJornada
     {
-        public const string Historico = "historico", Evento = "evento", Contato = "contato", Passagem = "passagem";
+        public const string Historico = "historico", Evento = "evento", Contato = "contato", Passagem = "passagem", Implantacao = "implantacao";
     }
 
     /// <summary>Uma linha crua da trilha: historico de fase/faixa, evento do relacionamento, marco de contato ou passagem sem mudanca de fase.</summary>
@@ -85,6 +87,13 @@ namespace APIBack.Acompanhamento.Relacionamento
                 OrigensJornada.Passagem => new JornadaItemDto(l.Id, l.Em, CategoriasJornada.Decisao, l.Nome ?? "Passagem", l.Motivo,
                     l.Tipo == StatusPassagem.PendenteAprovacao ? "pendente de aprovação" : null, autor,
                     l.Referencia == null ? null : new JornadaReferenciaDto("passagem", l.Referencia)),
+                // Tipo = grupo gravado (marco, contato, implantacao); titulo e detalhe ja saem prontos.
+                OrigensJornada.Implantacao => new JornadaItemDto(l.Id, l.Em, l.Tipo switch
+                {
+                    GruposHistorico.Marco => CategoriasJornada.Decisao,
+                    GruposHistorico.Contato => CategoriasJornada.Contato,
+                    _ => CategoriasJornada.Implantacao
+                }, l.Nome ?? "Implantação", l.Motivo, null, autor, null),
                 _ => Evento(l, autor)
             };
         }
@@ -93,8 +102,10 @@ namespace APIBack.Acompanhamento.Relacionamento
         {
             if (l.Tipo == "faixa")
                 return new JornadaItemDto(l.Id, l.Em, CategoriasJornada.Sistema, $"Saúde: {NomeFaixa(l.De)} → {NomeFaixa(l.Para)}", l.Motivo, null, autor, null);
+            // O aceite ja tem a propria linha ("Proposta vN aceita"): a mudanca de fase nao repete o texto.
             var titulo = l.De == null
                 ? $"Início em {FasesAcompanhamento.Nome(l.Para ?? string.Empty)}"
+                : l.Nome == "Proposta aceita" ? $"Passou para {FasesAcompanhamento.Nome(l.Para ?? string.Empty)}"
                 : l.Nome ?? $"{FasesAcompanhamento.Nome(l.De)} → {FasesAcompanhamento.Nome(l.Para ?? string.Empty)}";
             return new JornadaItemDto(l.Id, l.Em, CategoriasJornada.Fase, titulo, l.Motivo, l.Para, autor,
                 l.Referencia == null ? null : new JornadaReferenciaDto("passagem", l.Referencia));
@@ -120,7 +131,7 @@ namespace APIBack.Acompanhamento.Relacionamento
             var tipoPasso = T("tipo");
             switch (RelacionamentoRegras.TipoEvento(l.Tipo))
             {
-                case "lead_criado": return Item(CategoriasJornada.Sistema, "Lead criado", T("origem"));
+                case "lead_criado": return Item(CategoriasJornada.Sistema, "Lead criado", NomeOrigem(T("origem")));
                 case "passou": return Item(CategoriasJornada.Decisao, "Loja passada para outra pessoa", T("motivo"));
                 case "assumiu": return Item(CategoriasJornada.Decisao, "Assumiu a loja", T("motivo"));
                 case "cobrou_responsavel": return Item(CategoriasJornada.Decisao, "Responsável cobrado", T("mensagem"));
@@ -140,14 +151,29 @@ namespace APIBack.Acompanhamento.Relacionamento
 
                 case "proposta_rascunho": return Item(CategoriasJornada.Proposta, $"Rascunho da proposta v{versao}");
                 case "proposta_enviada":
-                    return Item(CategoriasJornada.Proposta, $"Proposta v{versao} enviada", T("canal") == CanaisProposta.NaoInformado ? "Canal não informado (CRM antigo)" : $"{T("canal")}: {T("destinatario")}", T("valorMensal"));
+                    return Item(CategoriasJornada.Proposta, $"Proposta v{versao} enviada", T("canal") == CanaisProposta.NaoInformado ? "Canal não informado (CRM antigo)" : $"{T("canal")}: {T("destinatario")}", Reais(T("valorMensal")));
                 case "proposta_resposta": return Item(CategoriasJornada.Proposta, $"Resposta da proposta v{versao}", T("nota"), T("resposta"));
                 case "proposta_aceita":
-                    return Item(CategoriasJornada.Proposta, $"Proposta v{versao} aceita", T("aceitaAposValidade") == "true" ? "Aceita depois da validade" : T("aceite"), T("valorMensal"));
+                    return Item(CategoriasJornada.Proposta, $"Proposta v{versao} aceita", T("aceitaAposValidade") == "true" ? "Aceita depois da validade" : T("aceite"), Reais(T("valorMensal")));
                 case "proposta_guardada": return Item(CategoriasJornada.Proposta, "Proposta guardada", T("motivo"));
                 default: return Item(CategoriasJornada.Sistema, l.Tipo.Replace('_', ' '));
             }
         }
+
+        private static string? Reais(string? valor) =>
+            decimal.TryParse(valor, NumberStyles.Number, CultureInfo.InvariantCulture, out var v)
+                ? "R$ " + v.ToString("N2", CultureInfo.GetCultureInfo("pt-BR"))
+                : valor;
+
+        /// <summary>De onde o lead veio, sem codigo cru. Texto livre fica como esta.</summary>
+        private static string? NomeOrigem(string? origem) => origem switch
+        {
+            "porta_a_porta" => "Porta a porta",
+            "indicacao" => "Indicação",
+            "instagram" => "Instagram",
+            "whatsapp" => "WhatsApp",
+            _ => origem?.Replace('_', ' ')
+        };
 
         private static string NomeMarcacao(string? tipo) => tipo switch
         {

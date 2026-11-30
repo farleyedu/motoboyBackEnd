@@ -24,6 +24,7 @@ namespace APIBack.Payments.Assinaturas
         Task<GestaoExtraCriadoDto> ExtraAsync(Guid loja, GestaoExtraRequest r, int? usuarioId, CancellationToken ct = default);
         Task<CobrancaDto> CancelarCobrancaAsync(Guid cobrancaId, GestaoMotivoRequest r, int? usuarioId, CancellationToken ct = default);
         Task<CobrancaDto> VencimentoAsync(Guid cobrancaId, GestaoVencimentoRequest r, int? usuarioId, CancellationToken ct = default);
+        Task<CobrancaDto> ValorAsync(Guid cobrancaId, GestaoValorCobrancaRequest r, int? usuarioId, CancellationToken ct = default);
         Task<IReadOnlyList<ExcedenteDto>> ExcedentesAsync(CancellationToken ct = default);
         Task<CobrancaDto> ExcedenteDevolvidoAsync(Guid cobrancaId, GestaoMotivoRequest r, int? usuarioId, CancellationToken ct = default);
     }
@@ -403,6 +404,63 @@ UPDATE comercial_cobranca SET vencimento = @Venc,
             }
             await LimparAsync(loja, ct);
             return await _assinaturas.CobrancaAsync(cobrancaId, ct);
+        }
+
+        public async Task<CobrancaDto> ValorAsync(Guid cobrancaId, GestaoValorCobrancaRequest r, int? usuarioId, CancellationToken ct = default)
+        {
+            var novo = MudancaDeValor.Validar(r.Valor);
+            var esperado = r.ValorAtualEsperado ?? throw PagamentoException.Invalida("Atualize a tela e tente de novo.", "valorAtualEsperado");
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var antes = await AssinaturaSql.CobrancaAsync(cx, null, cobrancaId, false, ct) ?? throw PagamentoException.NaoEncontrado("Cobrança não encontrada.");
+            await ExigirValorMutavelAsync(cx, null, antes, novo, esperado, ct);
+
+            // O Pix com o valor antigo deixa de valer antes (chama o provedor, por isso fora da transação).
+            if (!await AssinaturaOperacoes.CancelarPagamentosDaCobrancaAsync(cx, _pix, _logger, antes.Id, antes.IdEstabelecimento, ct))
+                throw PagamentoException.Estado("Não deu para cancelar o pagamento aberto com o valor antigo. Nada mudou; tente de novo em instantes.", antes.Status);
+
+            var loja = antes.IdEstabelecimento;
+            await using (var tx = await cx.BeginTransactionAsync(ct))
+            {
+                await TravarLojaAsync(cx, tx, loja, ct);
+                var c = await AssinaturaSql.CobrancaAsync(cx, tx, cobrancaId, true, ct) ?? throw PagamentoException.NaoEncontrado("Cobrança não encontrada.");
+                await ExigirValorMutavelAsync(cx, tx, c, novo, esperado, ct);
+                if (await cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                        "SELECT EXISTS (SELECT 1 FROM pagamento_intent WHERE origem_ref_id = @C AND status IN ('criado', 'aguardando_pagamento'))",
+                        new { C = c.Id }, tx, cancellationToken: ct)))
+                    throw PagamentoException.Estado("Abriram um novo pagamento agora há pouco. Tente de novo.", c.Status);
+                // emissao + 1: o próximo Pix nasce com chave nova. A dívida somada nunca fica maior que a cobrança.
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE comercial_cobranca SET valor = @V, divida_valor = LEAST(divida_valor, @V), id_intent_atual = NULL, meio = NULL, emissao = emissao + 1,
+       versao = versao + 1, updated_at = NOW() WHERE id = @Id", new { c.Id, V = novo }, tx, cancellationToken: ct));
+                if (c.IdAssinatura.HasValue) await AssinaturaSql.RecalcularFinanceiroAsync(cx, tx, c.IdAssinatura.Value, DateTimeOffset.UtcNow, ct);
+                var detalhe = $"{c.Descricao}: {Proporcional.Brl(c.Valor)} → {Proporcional.Brl(novo)}";
+                await RegistrarAsync(cx, tx, loja, usuarioId, "cobranca_valor_alterado", r.Motivo, detalhe, ct);
+                // Também na jornada da loja, quando ela tem acompanhamento.
+                if (await cx.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('acompanhamento_evento') IS NOT NULL", transaction: tx, cancellationToken: ct)))
+                    await cx.ExecuteAsync(new CommandDefinition(@"
+INSERT INTO acompanhamento_evento (acompanhamento_id, grupo, titulo, detalhe, usuario_id)
+SELECT id, 'marco', 'Valor de uma cobrança alterado', @Detalhe, @U FROM acompanhamento WHERE estabelecimento_id = @Loja", new
+                    {
+                        Loja = loja, U = usuarioId, Detalhe = string.Join(" · ", new[] { detalhe, Cortar(r.Motivo) }.Where(x => x != null))
+                    }, tx, cancellationToken: ct));
+                await tx.CommitAsync(ct);
+            }
+            await LimparAsync(loja, ct);
+            return await _assinaturas.CobrancaAsync(cobrancaId, ct);
+        }
+
+        private static async Task ExigirValorMutavelAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, CobrancaRow c, decimal novo, decimal esperado,
+            CancellationToken ct)
+        {
+            var a = c.Tipo == TiposCobranca.Ciclo && c.IdAssinatura.HasValue ? await AssinaturaSql.PorIdAsync(cx, tx, c.IdAssinatura.Value, false, ct) : null;
+            var (link, analise) = await cx.QueryFirstAsync<(bool, bool)>(new CommandDefinition(@"
+SELECT EXISTS (SELECT 1 FROM pagamento_intent WHERE origem_ref_id = @C AND provedor = @InfinitePay AND status IN ('criado', 'aguardando_pagamento')),
+       EXISTS (SELECT 1 FROM pagamento_intent WHERE origem_ref_id = @C AND status = 'processando')",
+                new { C = c.Id, InfinitePay = APIBack.Payments.Provedores.ProvedoresPagamento.InfinitePay }, tx, cancellationToken: ct));
+            var impedimento = MudancaDeValor.Impedimento(c.Status, c.Meio, a?.MpPreapprovalStatus is "authorized" or "pending", link, analise);
+            if (impedimento != null) throw impedimento;
+            if (c.Valor != esperado) throw PagamentoException.Estado($"O valor mudou para {Proporcional.Brl(c.Valor)}. Atualize a tela.", c.Status);
+            if (c.Valor == novo) throw new PagamentoException(AssinaturaCodigos.SemMudanca, 409, "A cobrança já está com este valor.");
         }
 
         public async Task<IReadOnlyList<ExcedenteDto>> ExcedentesAsync(CancellationToken ct = default)

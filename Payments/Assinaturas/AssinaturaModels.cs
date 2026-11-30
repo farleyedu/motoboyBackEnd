@@ -224,6 +224,14 @@ namespace APIBack.Payments.Assinaturas
         public string? Motivo { get; set; }
     }
 
+    public sealed class GestaoValorCobrancaRequest
+    {
+        public decimal? Valor { get; set; }
+        /// <summary>O valor que a tela mostrava: se a cobrança mudou no meio tempo, recusa.</summary>
+        public decimal? ValorAtualEsperado { get; set; }
+        public string? Motivo { get; set; }
+    }
+
     public sealed record GestaoExtraCriadoDto(CompraDto? Compra, CobrancaDto? Cobranca, long? PacoteId);
 
     public sealed record PlanoDaListaDto(string Chave, string Nome);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Payments.Assinaturas;
 using F = APIBack.Acompanhamento.Fases.FasesAcompanhamento;
 
@@ -25,7 +26,7 @@ namespace APIBack.Acompanhamento.Fases
 
             var reimplantada = PassagensCatalogo.Recusa(F.Implantacao, F.Teste, semTeste with { Fase = F.Implantacao, TesteConcluido = true })!;
             recusas.Add(new RecusaDto(F.Implantacao, F.Teste, reimplantada.Motivo, reimplantada.Caminho, reimplantada.Sequencia));
-            return new PassagensCatalogoDto(F.Todas, F.NoQuadro, PassagensCatalogo.Todas.Select(Definicao).ToList(), recusas);
+            return new PassagensCatalogoDto(F.Todas, F.NoQuadro, PassagensCatalogo.Todas.Select(Definicao).ToList(), recusas, AcoesPorFase.Todas);
         }
 
         public static PassagemDefinicaoDto Definicao(PassagemDef p) =>
@@ -39,7 +40,7 @@ namespace APIBack.Acompanhamento.Fases
                 return new AvaliacaoPassagemDto(acompanhamentoId, de, para, false, false, null, Array.Empty<RequisitoEstadoDto>(),
                     new RecusaDto(de, para, recusa.Motivo, recusa.Caminho, recusa.Sequencia), versao);
 
-            var def = PassagensCatalogo.Obter(de, para)!;
+            var def = PassagensCatalogo.Obter(de, para, loja)!;
             var contexto = new ContextoPassagem(loja, dados, agora);
             var requisitos = def.Requisitos.Select(r =>
             {
@@ -68,7 +69,7 @@ namespace APIBack.Acompanhamento.Fases
         /// <summary>Monta o que a passagem aprovada grava. So chamar com a avaliacao sem recusa.</summary>
         public static PassagemAplicacao Planejar(LojaFatos loja, string para, DadosPassagem dados, string chave, int? usuarioId, string autorTipo, DateTimeOffset agora)
         {
-            var def = PassagensCatalogo.Obter(loja.Fase, para)
+            var def = PassagensCatalogo.Obter(loja.Fase, para, loja)
                 ?? throw new InvalidOperationException($"Passagem {loja.Fase} -> {para} nao existe.");
             var hoje = FusoComercial.Data(agora);
             var efeito = def.Efeito;
@@ -130,6 +131,10 @@ namespace APIBack.Acompanhamento.Fases
             Fase = estado.Fase,
             TemOportunidade = estado.OportunidadeId.HasValue,
             TemLoja = estado.EstabelecimentoId.HasValue,
+            // Quem ja operou volta direto; "teste sem compromisso" e sempre com teste; senao vale o caminho gravado (ou o da proposta).
+            Caminho = estado.TesteConcluidoEm.HasValue || estado.OperacaoIniciadaEm.HasValue ? Caminhos.Direto
+                : estado.TesteQuandoPronta ? Caminhos.Teste : estado.Caminho,
+            OperacaoIniciada = estado.OperacaoIniciadaEm.HasValue,
             Situacao = estado.SituacaoLoja,
             Documento = estado.Documento,
             QuemDecide = estado.QuemDecide,

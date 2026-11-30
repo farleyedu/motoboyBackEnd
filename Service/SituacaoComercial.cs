@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Payments.Assinaturas;
 using Dapper;
 using Microsoft.AspNetCore.Http;
@@ -206,9 +207,12 @@ namespace APIBack.Service
 
     public sealed record TesteVencidoDto(Guid EstabelecimentoId, string Nome, string? Empresa, DateTimeOffset? TesteTerminaEm);
 
-    /// <summary>Resposta de "Comecar a operar": a situacao nova mais o prazo do teste.</summary>
+    /// <summary>
+    /// Resposta de "Comecar a operar": a situacao nova mais o prazo do teste. <c>Caminho</c> "direto" = a loja ficou ativa sem teste
+    /// (sem prazo e com DiasTeste 0).
+    /// </summary>
     public sealed record IniciarOperacaoDto(
-        SituacaoComercialDto Situacao, DateTimeOffset? TesteTerminaEm, int DiasTeste, int? DiasTesteRestantes);
+        SituacaoComercialDto Situacao, DateTimeOffset? TesteTerminaEm, int DiasTeste, int? DiasTesteRestantes, string Caminho = Caminhos.Teste);
 
     /// <summary>Uma loja no painel da Gestao. diasRestantes so no teste em dia; diasAtraso so no teste vencido.</summary>
     public sealed record PainelLojaDto(
@@ -312,7 +316,9 @@ SELECT e.situacao_comercial = 'teste'
         public async Task<IniciarOperacaoDto> IniciarOperacaoAsync(Guid estabelecimentoId, int? usuarioId, string origem, CancellationToken ct = default)
         {
             var dto = await AplicarAsync(estabelecimentoId, new AcaoSituacaoRequest("iniciar_operacao", null, null, null), usuarioId, origem, ct);
-            return new IniciarOperacaoDto(dto, dto.TesteTerminaEm, SituacaoComercialRules.DiasTeste, dto.DiasTesteRestantes);
+            return dto.Situacao == SituacoesComerciais.Ativo
+                ? new IniciarOperacaoDto(dto, null, 0, null, Caminhos.Direto)
+                : new IniciarOperacaoDto(dto, dto.TesteTerminaEm, SituacaoComercialRules.DiasTeste, dto.DiasTesteRestantes);
         }
 
         /// <summary>Reavalia a prontidao no servidor, sem opcao de forcar: a Gestao tambem so inicia a operacao de uma loja pronta.</summary>
@@ -337,7 +343,11 @@ SELECT e.situacao_comercial = 'teste'
             await using var connection = await _dataSource.OpenConnectionAsync(ct);
             await using var tx = await connection.BeginTransactionAsync(ct);
 
-            await AplicarNaTransacaoAsync(connection, tx, estabelecimentoId, request, usuarioId, origem, AcoesInternas.Nenhuma, ct);
+            // "Comecar a operar" da propria loja segue o caminho escolhido na implantacao: o teste e opcional.
+            var semTeste = acao == "iniciar_operacao" && origem == OrigensSituacao.Loja &&
+                await AtivacaoDireta.PelaLojaAsync(connection, tx, estabelecimentoId, usuarioId, DateTimeOffset.UtcNow, ct);
+            if (!semTeste)
+                await AplicarNaTransacaoAsync(connection, tx, estabelecimentoId, request, usuarioId, origem, AcoesInternas.Nenhuma, ct);
 
             var resultado = await LerAsync(connection, tx, estabelecimentoId, ct)
                 ?? throw new SituacaoComercialException(404, "ESTABELECIMENTO_NAO_ENCONTRADO", "Estabelecimento não encontrado.");
@@ -351,7 +361,9 @@ SELECT e.situacao_comercial = 'teste'
         {
             Nenhuma,
             /// <summary>reimplantar (volta para implantacao, sem novo teste) e prorrogar_teste (Dias).</summary>
-            Acompanhamento
+            Acompanhamento,
+            /// <summary>ativar uma loja em implantacao que vai direto para operar (sem teste), decidido pelo acompanhamento.</summary>
+            AtivacaoDireta
         }
 
         /// <summary>
@@ -400,8 +412,9 @@ UPDATE estabelecimentos
                 case "ativar":
                     if (antes == SituacoesComerciais.Bloqueado)
                         throw new SituacaoComercialException(409, "ESTABELECIMENTO_BLOQUEADO", "Desbloqueie a loja antes de ativar ou alterar o plano.");
-                    // Vale tambem para a API legada: nenhuma loja vira ativa sem passar pelo teste de 15 dias.
-                    if (!SituacaoComercialRules.PodeAtivar(antes, atual.OperacaoIniciadaEm))
+                    // Vale tambem para a API legada: sem o teste de 15 dias so o acompanhamento ativa (caminho direto, AtivacaoDireta).
+                    if (!SituacaoComercialRules.PodeAtivar(antes, atual.OperacaoIniciadaEm) &&
+                        !(internas == AcoesInternas.AtivacaoDireta && antes == SituacoesComerciais.Implantacao))
                         throw new SituacaoComercialException(422, SituacaoComercialRules.CodigoTesteObrigatorio,
                             "Toda loja passa pelo teste antes de operar.",
                             new

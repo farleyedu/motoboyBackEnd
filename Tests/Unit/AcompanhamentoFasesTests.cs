@@ -106,9 +106,9 @@ public class AcompanhamentoFasesTests
     // ---- tabela 2: as passagens que nao existem
 
     [Theory]
-    [InlineData("implantacao", "operando", "Toda loja passa pelo teste antes de operar.", "implantacao,teste,operando")]
-    [InlineData("conversa", "operando", "A loja precisa existir e passar pelo teste.", "conversa,implantacao,teste,operando")]
-    [InlineData("proposta", "operando", "A loja precisa existir e passar pelo teste.", "proposta,implantacao,teste,operando")]
+    [InlineData("implantacao", "operando", "A loja está no caminho com teste.", "implantacao,teste,operando")]
+    [InlineData("conversa", "operando", "A loja precisa existir e passar pela implantação.", "conversa,implantacao,teste,operando")]
+    [InlineData("proposta", "operando", "A loja precisa existir e passar pela implantação.", "proposta,implantacao,teste,operando")]
     [InlineData("teste", "implantacao", "A loja continua configurável no teste.", "teste,teste")]
     [InlineData("teste", "saindo", "No teste não há contrato para cancelar.", "teste,perdido")]
     [InlineData("conversa", "saindo", "Quem não é cliente não cancela.", "conversa,perdido")]
@@ -148,7 +148,7 @@ public class AcompanhamentoFasesTests
             var recusa = PassagensCatalogo.Recusa(de, para, new LojaFatos { Fase = de });
             Assert.True(recusa != null || PassagensCatalogo.Obter(de, para) != null, $"{de} -> {para}");
             if (recusa != null) Assert.False(string.IsNullOrWhiteSpace(recusa.Motivo));
-            // O unico portao: quem nunca testou so chega a Operando vindo do Teste (ou da pausa/saida, que ja operavam).
+            // No caminho com teste, quem nunca operou so chega a Operando vindo do Teste (ou da pausa/saida, que ja operavam).
             if (recusa == null && para == F.Operando) Assert.Contains(de, new[] { F.Teste, F.Pausa, F.Saindo });
         }
     }
@@ -300,6 +300,37 @@ public class AcompanhamentoFasesTests
         var pendente = Assert.Single(((RecusaDetalhesDto)ex.Details!).RequisitosPendentes);
         Assert.Equal("checklist", pendente.Chave);
         Assert.Equal(SituacoesComerciais.Implantacao, store.Situacao(loja));
+    }
+
+    [Fact]
+    public async Task Caminho_direto_vai_de_implantacao_a_operando_e_nao_comeca_teste()
+    {
+        var (svc, store) = Servico();
+        var loja = store.NovaLoja(SituacoesComerciais.Implantacao);
+        store.Estado(loja).Caminho = "direto";
+
+        await Assert.ThrowsAsync<AcompanhamentoException>(() =>
+            svc.ExecutarAsync(loja, F.Teste, new DadosPassagem { ChaveIdempotencia = "t" }, 7, AutoresPassagem.Usuario));
+        var r = await svc.ExecutarAsync(loja, F.Operando, new DadosPassagem { ChaveIdempotencia = "d", Plano = "turbo" }, 7, AutoresPassagem.Usuario);
+
+        Assert.Equal(F.Operando, r.FaseAtual);
+        Assert.Equal("Ativar direto", r.Passagem.Nome);
+        Assert.Equal(SituacoesComerciais.Ativo, store.Situacao(loja));
+    }
+
+    [Fact]
+    public async Task Caminho_com_teste_passa_pelo_teste_antes_de_operar()
+    {
+        var (svc, store) = Servico();
+        var loja = store.NovaLoja(SituacoesComerciais.Implantacao);
+
+        await Assert.ThrowsAsync<AcompanhamentoException>(() =>
+            svc.ExecutarAsync(loja, F.Operando, new DadosPassagem { ChaveIdempotencia = "cedo", Plano = "turbo" }, 7, AutoresPassagem.Usuario));
+        await svc.ExecutarAsync(loja, F.Teste, new DadosPassagem { ChaveIdempotencia = "t" }, 7, AutoresPassagem.Usuario);
+        var r = await svc.ExecutarAsync(loja, F.Operando, new DadosPassagem { ChaveIdempotencia = "a", Plano = "turbo", FormaPagamento = "pix" },
+            7, AutoresPassagem.Usuario);
+
+        Assert.Equal(F.Operando, r.FaseAtual);
     }
 
     [Fact]
@@ -1664,6 +1695,9 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
             private bool _passoAberto;
             private DateTimeOffset? _operacao, _fimTeste;
 
+            public Task<Guid> CriarOuAtualizarLojaAsync(APIBack.Acompanhamento.Implantacao.CriarLojaRequest r, int usuarioId, CancellationToken ct) =>
+                throw new NotSupportedException("Coberto em ImplantacaoTests.");
+
             public Transacao(MemoriaStore store, Registro r)
             {
                 _store = store;
@@ -1780,6 +1814,10 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
                     case EfeitoPassagem.AtivarPlano or EfeitoPassagem.VoltarAOperar:
                         if (!SituacaoComercialRules.PodeAtivar(Estado.SituacaoLoja!, _operacao))
                             throw new SituacaoComercialException(422, SituacaoComercialRules.CodigoTesteObrigatorio, "teste");
+                        Estado.SituacaoLoja = SituacoesComerciais.Ativo;
+                        Estado.TesteConcluidoEm ??= a.Agora;
+                        break;
+                    case EfeitoPassagem.AtivarDireto:
                         Estado.SituacaoLoja = SituacoesComerciais.Ativo;
                         Estado.TesteConcluidoEm ??= a.Agora;
                         break;

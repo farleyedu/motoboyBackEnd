@@ -293,7 +293,8 @@ ON CONFLICT (id_estabelecimento, chave) DO NOTHING", new { Loja = loja, Cob = co
         /// Idempotente: a cobranca ja paga (ou cancelada) recebe o valor como excedente e nada e aplicado de novo.
         /// </summary>
         public static async Task<EfeitoPagamento> ConfirmarPagamentoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid cobrancaId, decimal valor, string via,
-            Guid? intentId, long? mpPaymentId, string ator, int? usuarioId, CancellationToken ct, long? mpAuthorizedPaymentId = null)
+            Guid? intentId, long? mpPaymentId, string ator, int? usuarioId, CancellationToken ct, long? mpAuthorizedPaymentId = null,
+            decimal? valorDaTentativa = null)
         {
             var c = await CobrancaAsync(cx, tx, cobrancaId, true, ct);
             if (c == null) return new EfeitoPagamento(false, false, 0);
@@ -304,9 +305,10 @@ ON CONFLICT (id_estabelecimento, chave) DO NOTHING", new { Loja = loja, Cob = co
                 && ((intentId.HasValue && c.IdIntentAtual == intentId) || (mpPaymentId.HasValue && c.MpPaymentId == mpPaymentId)))
                 return new EfeitoPagamento(false, false, 0);
 
-            if (!StatusCobrancaComercial.EmAberto(c.Status))
+            // A tentativa de pagamento foi aberta com outro valor (a Gestao mudou a cobranca depois) tambem nao quita.
+            if (!StatusCobrancaComercial.EmAberto(c.Status) || (valorDaTentativa.HasValue && valorDaTentativa.Value != c.Valor))
             {
-                // Pix pago depois de outro meio, cartao recorrente apos baixa manual...: guarda para a Gestao devolver.
+                // Pix pago depois de outro meio, cartao recorrente apos baixa manual, valor antigo...: guarda para a Gestao devolver.
                 await RegistrarExcedenteAsync(cx, tx, c, valor, new { valor, via, intentId, mpPaymentId, status = c.Status },
                     intentId?.ToString("N") ?? mpPaymentId?.ToString() ?? Guid.NewGuid().ToString("N"), ator, usuarioId, ct);
                 return new EfeitoPagamento(false, false, valor);

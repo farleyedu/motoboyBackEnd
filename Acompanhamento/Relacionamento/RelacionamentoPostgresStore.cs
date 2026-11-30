@@ -158,6 +158,13 @@ SELECT p.id AS Id, a.id AS AcompanhamentoId, a.oportunidade_id AS OportunidadeId
         public async Task<IReadOnlyList<JornadaLinha>> JornadaAsync(Guid acompanhamentoId, (DateTimeOffset Em, string Id)? depoisDe, int limite, CancellationToken ct)
         {
             await using var cx = await _db.OpenConnectionAsync(ct);
+            // Fatos da implantacao (checklist, caminho, pausa, pedido de teste). Sem a migracao, a jornada segue sem eles.
+            var implantacao = await APIBack.Acompanhamento.Fases.AcompanhamentoSql.TabelaExisteAsync(cx, null, "acompanhamento_evento", ct)
+                ? @"
+    UNION ALL
+    SELECT 'i' || lpad(i.id::text, 20, '0'), i.em, 'implantacao', i.grupo, i.usuario_id, NULL, NULL, i.detalhe, i.titulo, NULL, NULL
+      FROM acompanhamento_evento i WHERE i.acompanhamento_id = @Id"
+                : string.Empty;
             var linhas = await cx.QueryAsync<JornadaRaw>(new CommandDefinition(@"
 SELECT x.id AS Id, x.em AS Em, x.origem AS Origem, x.tipo AS Tipo, x.usuario AS UsuarioId, COALESCE(u.nome, u.email) AS UsuarioNome,
        x.de AS De, x.para AS Para, x.motivo AS Motivo, x.nome AS Nome, x.referencia AS Referencia, x.detalhe AS Detalhe
@@ -176,7 +183,7 @@ SELECT x.id AS Id, x.em AS Em, x.origem AS Origem, x.tipo AS Tipo, x.usuario AS 
     SELECT 'p' || pa.id::text, pa.criada_em, 'passagem', pa.status, pa.autor_usuario_id, pa.de, pa.para, pa.motivo, pa.nome, pa.id::text, NULL
       FROM acompanhamento_passagem pa
      WHERE pa.acompanhamento_id = @Id
-       AND NOT EXISTS (SELECT 1 FROM acompanhamento_historico h WHERE h.passagem_id = pa.id)
+       AND NOT EXISTS (SELECT 1 FROM acompanhamento_historico h WHERE h.passagem_id = pa.id)" + implantacao + @"
   ) x
   LEFT JOIN usuario u ON u.id = x.usuario
  WHERE (@CursorEm::timestamptz IS NULL OR (x.em, x.id) < (@CursorEm::timestamptz, @CursorId))

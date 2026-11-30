@@ -31,7 +31,7 @@ namespace APIBack.Payments.Assinaturas
             if (StatusIntent.FamiliaPaga(intent.Status) && !StatusIntent.FamiliaPaga(statusAnterior))
             {
                 var r = await AssinaturaSql.ConfirmarPagamentoAsync(cx, tx, cobrancaId, intent.ValorPago > 0 ? intent.ValorPago : intent.Valor, intent.Provedor == APIBack.Payments.Provedores.ProvedoresPagamento.InfinitePay ? "infinitepay" : "mercadopago",
-                    intent.Id, null, ator, null, ct);
+                    intent.Id, null, ator, null, ct, valorDaTentativa: intent.Valor);
                 if (r.Aplicado) _cache.Remove(SituacaoComercialService.CacheKey(intent.IdEstabelecimento));
             }
             else if (intent.Status == StatusIntent.Recusado)

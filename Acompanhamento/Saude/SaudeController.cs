@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Dias;
+using APIBack.Acompanhamento.Resumo;
 using APIBack.Controllers;
 using APIBack.DTOs.Common;
 using Microsoft.AspNetCore.Http;
@@ -28,11 +30,13 @@ namespace APIBack.Acompanhamento.Saude
     public sealed class SaudeController : CrmControllerBase
     {
         private readonly ISaudeService _service;
+        private readonly NpgsqlDataSource _db;
         private readonly ILogger<SaudeController> _logger;
 
         public SaudeController(NpgsqlDataSource db, ILogger<SaudeController> logger)
         {
             _service = new SaudeService(db);
+            _db = db;
             _logger = logger;
         }
 
@@ -57,6 +61,22 @@ namespace APIBack.Acompanhamento.Saude
 
         [HttpGet("api/acompanhamento/lojas/{id:guid}/fim-de-teste")]
         public Task<IActionResult> FimDeTeste(Guid id) => Executar(async ct => Ok(ApiResponse<FimDeTesteDto>.Ok(await _service.FimDeTesteAsync(id, ct))));
+
+        /// <summary>Estado de cada dia (folga, nao_abriu, atrasou, operou, falha_zippy; hoje pode vir "aguardando"). Datas AAAA-MM-DD, ate 90 dias; padrao: ultimos 28.</summary>
+        [HttpGet("api/acompanhamento/lojas/{id:guid}/dias")]
+        public Task<IActionResult> Dias(Guid id, [FromQuery] string? de, [FromQuery] string? ate) => Executar(async ct =>
+        {
+            static DateOnly? Ler(string? texto, string campo) =>
+                string.IsNullOrWhiteSpace(texto) ? null
+                : DateOnly.TryParseExact(texto, "yyyy-MM-dd", out var d) ? d
+                : throw new SaudeException(422, "PERIODO_INVALIDO", $"{campo} inválida (use AAAA-MM-DD).");
+            return Ok(ApiResponse<DiasOperacaoDto>.Ok(await _service.DiasAsync(id, Ler(de, "Data inicial"), Ler(ate, "Data final"), ct)));
+        });
+
+        /// <summary>A loja operando: vendas por dia, quando vende, mais vendidos e sem venda, sinais vitais e o alerta com evidencia. dias = 7, 30 ou 90.</summary>
+        [HttpGet("api/acompanhamento/lojas/{id:guid}/resumo")]
+        public Task<IActionResult> Resumo(Guid id, [FromQuery] int dias = 30) => Executar(async ct =>
+            Ok(ApiResponse<ResumoLojaDto>.Ok(await ResumoLojaSql.MontarAsync(_db, id, dias, DateTimeOffset.UtcNow, ct))));
 
         private async Task<IActionResult> Executar(Func<System.Threading.CancellationToken, Task<IActionResult>> acao)
         {

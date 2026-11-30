@@ -195,6 +195,10 @@ namespace APIBack.Payments.Assinaturas
         public Task<IActionResult> Vencimento(Guid id, [FromBody] GestaoVencimentoRequest body) =>
             Gestao(u => _gestao.VencimentoAsync(id, body ?? new GestaoVencimentoRequest(), u, HttpContext.RequestAborted));
 
+        [HttpPost("api/gestao/comercial/cobrancas/{id:guid}/valor")]
+        public Task<IActionResult> Valor(Guid id, [FromBody] GestaoValorCobrancaRequest body) =>
+            Gestao(u => _gestao.ValorAsync(id, body ?? new GestaoValorCobrancaRequest(), u, HttpContext.RequestAborted));
+
         [HttpPost("api/gestao/comercial/cobrancas/{id:guid}/excedente-devolvido")]
         public Task<IActionResult> ExcedenteDevolvido(Guid id, [FromBody] GestaoMotivoRequest? body) =>
             Gestao(u => _gestao.ExcedenteDevolvidoAsync(id, body ?? new GestaoMotivoRequest(), u, HttpContext.RequestAborted));

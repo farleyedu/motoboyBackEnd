@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Model.CRM;
 using APIBack.Payments.Assinaturas;
 using APIBack.Repository;
@@ -125,7 +126,9 @@ COALESCE(e.nome_fantasia, '') AS Nome, a.fase, a.fase_desde AS FaseDesde, a.faix
 a.documento, a.quem_decide AS QuemDecide, a.pedidos_por_dia AS PedidosPorDia, a.dor_principal AS DorPrincipal, a.valor_mensal AS ValorMensal,
 a.teste_concluido_em AS TesteConcluidoEm, a.prorrogacoes_no_teste AS ProrrogacoesNoTeste, a.teste_quando_pronta AS TesteQuandoPronta,
 a.pausa_ate AS PausaAte, a.retomar_em AS RetomarEm, a.saida_quando AS SaidaQuando, a.saida_em AS SaidaEm, a.forma_pagamento AS FormaPagamento,
-a.cobranca_inicia_em AS CobrancaIniciaEm, a.criado_em AS CriadoEm, a.atualizado_em AS AtualizadoEm";
+a.cobranca_inicia_em AS CobrancaIniciaEm, a.criado_em AS CriadoEm, a.atualizado_em AS AtualizadoEm,
+e.operacao_iniciada_em AS OperacaoIniciadaEm,
+" + AtivacaoDireta.CaminhoSql + " AS Caminho";
 
         public async Task<AcompanhamentoEstado?> ResolverAsync(Guid id, CancellationToken ct)
         {
@@ -286,6 +289,8 @@ SELECT id, 'fase', NULL, fase, 'sistema', 'Início do acompanhamento' FROM novo;
             public DateTime? CobrancaIniciaEm { get; set; }
             public DateTime CriadoEm { get; set; }
             public DateTime AtualizadoEm { get; set; }
+            public DateTime? OperacaoIniciadaEm { get; set; }
+            public string Caminho { get; set; } = Caminhos.Teste;
 
             public AcompanhamentoEstado ToEstado() => new()
             {
@@ -295,7 +300,8 @@ SELECT id, 'fase', NULL, fase, 'sistema', 'Início do acompanhamento' FROM novo;
                 Documento = Documento, QuemDecide = QuemDecide, PedidosPorDia = PedidosPorDia, DorPrincipal = DorPrincipal, ValorMensal = ValorMensal,
                 TesteConcluidoEm = Utc(TesteConcluidoEm), ProrrogacoesNoTeste = ProrrogacoesNoTeste, TesteQuandoPronta = TesteQuandoPronta,
                 PausaAte = Dia(PausaAte), RetomarEm = Dia(RetomarEm), SaidaQuando = SaidaQuando, SaidaEm = Dia(SaidaEm),
-                FormaPagamento = FormaPagamento, CobrancaIniciaEm = Dia(CobrancaIniciaEm), CriadoEm = Utc(CriadoEm), AtualizadoEm = Utc(AtualizadoEm)
+                FormaPagamento = FormaPagamento, CobrancaIniciaEm = Dia(CobrancaIniciaEm), Caminho = Caminho, OperacaoIniciadaEm = Utc(OperacaoIniciadaEm),
+                CriadoEm = Utc(CriadoEm), AtualizadoEm = Utc(AtualizadoEm)
             };
         }
 
@@ -664,8 +670,20 @@ UPDATE acompanhamento SET teste_concluido_em = COALESCE(teste_concluido_em, NOW(
                             assinatura: AssinaturaNaAtivacao.Manter);
                         break;
 
+                    case EfeitoPassagem.AtivarDireto:
+                        await AtivacaoDireta.AplicarAsync(_cx, _tx, Estado.Id, ExigirLoja(), Limpo(d.Plano)!.ToLowerInvariant(),
+                            Limpo(d.FormaPagamento)?.ToLowerInvariant(), d.DiaVencimento is >= 1 and <= 31 ? d.DiaVencimento : null, a.Motivo,
+                            a.UsuarioId, OrigensSituacao.Gestao, a.Agora, ct);
+                        _situacaoMudou = true;
+                        break;
+
                     case EfeitoPassagem.Reimplantar:
                         await SituacaoAsync("reimplantar", a, ct);
+                        // Checklist novo: o que foi feito antes continua no historico.
+                        if (await AcompanhamentoSql.TabelaExisteAsync(_cx, _tx, "acompanhamento_implantacao_item", ct))
+                            await ExecAsync(@"
+DELETE FROM acompanhamento_implantacao_item WHERE acompanhamento_id = @Id;
+UPDATE acompanhamento SET implantacao_pausa_ate = NULL, implantacao_pausa_motivo = NULL WHERE id = @Id;", new { Id = Estado.Id }, ct);
                         break;
 
                     case EfeitoPassagem.PediuParaCancelar:
@@ -717,8 +735,7 @@ UPDATE crm_oportunidade SET status = 'ativo', coluna = 'conversa', closed_at = N
 
             /// <summary>
             /// Fechou (na conversa ou pela proposta) ou teste sem compromisso. Loja que ja era deste acompanhamento (perdida e retomada)
-            /// volta para implantacao; senao o fechamento do CRM cria empresa e loja em implantacao, sem lancamentos (cobranca so
-            /// depois do teste), ligando so a empresa/loja que o operador confirmou.
+            /// volta para implantacao; senao a loja nasce agora (<see cref="NovaLojaAsync"/>) ou, com <c>CriarLojaDepois</c>, pelo checklist.
             /// </summary>
             private async Task CriarLojaEmImplantacaoAsync(PassagemAplicacao a, Guid passagemId, CancellationToken ct)
             {
@@ -751,6 +768,17 @@ UPDATE crm_oportunidade SET status = 'ativo', coluna = 'conversa', closed_at = N
                     return;
                 }
 
+                if (d.CriarLojaDepois == true) return;
+                await NovaLojaAsync(a, proposta, ct);
+            }
+
+            /// <summary>
+            /// O fechamento do CRM cria empresa e loja em implantacao, sem lancamentos (a cobranca nao comeca agora), ligando so a
+            /// empresa/loja que o operador confirmou.
+            /// </summary>
+            private async Task NovaLojaAsync(PassagemAplicacao a, PropostaVersao? proposta, CancellationToken ct)
+            {
+                var d = a.Dados;
                 if (!_crm) throw new InvalidOperationException("Sem o CRM nao ha como criar a loja.");
                 var op = await _cx.QuerySingleAsync<OportunidadeRow>(new CommandDefinition(@"
 SELECT id, nome_empresa AS NomeEmpresa, nome_contato AS NomeContato, telefone, email, tipo::text AS Tipo, status::text AS Status,
@@ -802,6 +830,58 @@ SELECT id, nome_empresa AS NomeEmpresa, nome_contato AS NomeContato, telefone, e
                     new { Id = Estado.Id, E = resultado.EstabelecimentoId }, ct);
                 _situacaoMudou = true;
                 await RecarregarAsync(ct);
+            }
+
+            public async Task<Guid> CriarOuAtualizarLojaAsync(CriarLojaRequest r, int usuarioId, CancellationToken ct)
+            {
+                if (!Estado.EstabelecimentoId.HasValue)
+                {
+                    var aceita = (await PropostasAsync(ct)).Where(v => v.Status == StatusProposta.Aceita).OrderByDescending(v => v.Versao).FirstOrDefault();
+                    await NovaLojaAsync(new PassagemAplicacao
+                    {
+                        Dados = new DadosPassagem
+                        {
+                            Documento = r.Cnpj, EmpresaId = r.EmpresaId, EstabelecimentoId = r.EstabelecimentoId, DiaVencimento = r.DiaVencimento,
+                            EstabelecimentoTipoSlug = r.EstabelecimentoTipoSlug,
+                            // "Teste sem compromisso" segue sem valor; sem proposta aceita vale o combinado na conversa.
+                            ValorMensal = Estado.TesteQuandoPronta ? null : Estado.ValorMensal
+                        },
+                        UsuarioId = usuarioId, Agora = DateTimeOffset.UtcNow
+                    }, aceita, ct);
+                }
+
+                var loja = ExigirLoja();
+                APIBack.Automation.Helpers.TelefoneHelper.TryNormalizarE164(r.Telefone, out var telefone);
+                await ExecAsync(@"
+UPDATE estabelecimentos
+   SET nome_fantasia = COALESCE(@Nome, nome_fantasia), cnpj_loja = COALESCE(@Cnpj, cnpj_loja), telefone = COALESCE(@Telefone, telefone),
+       logradouro = COALESCE(@Logradouro, logradouro), numero = COALESCE(@Numero, numero), complemento = COALESCE(@Complemento, complemento),
+       bairro = COALESCE(@Bairro, bairro), cidade = COALESCE(@Cidade, cidade), uf = COALESCE(@Uf, uf), cep = COALESCE(@Cep, cep),
+       latitude = COALESCE(@Latitude, latitude), longitude = COALESCE(@Longitude, longitude)
+ WHERE id = @Id;",
+                    new
+                    {
+                        Id = loja, Nome = Limpo(r.Nome), Cnpj = DocumentoRegras.Digitos(r.Cnpj), Telefone = telefone,
+                        Logradouro = Limpo(r.Logradouro), Numero = Limpo(r.Numero), Complemento = Limpo(r.Complemento), Bairro = Limpo(r.Bairro),
+                        Cidade = Limpo(r.Cidade), Uf = Limpo(r.Uf)?.ToUpperInvariant(), Cep = Limpo(r.Cep), r.Latitude, r.Longitude
+                    }, ct);
+                if (Limpo(r.Cnpj) != null)
+                    await ExecAsync("UPDATE acompanhamento SET documento = @D WHERE id = @Id;",
+                        new { Id = Estado.Id, D = DocumentoRegras.Digitos(r.Cnpj) }, ct);
+
+                foreach (var h in r.Horario ?? new List<HorarioDiaRequest>())
+                    await ExecAsync(@"
+DELETE FROM estabelecimento_horario WHERE estabelecimento_id = @Id AND dia_semana = @Dia;
+INSERT INTO estabelecimento_horario (estabelecimento_id, dia_semana, fechado, abre_as, fecha_as) VALUES (@Id, @Dia, @Fechado, @Abre, @Fecha);",
+                        new
+                        {
+                            Id = loja, Dia = h.DiaSemana, h.Fechado,
+                            Abre = h.Fechado ? (TimeSpan?)null : TimeSpan.Parse(h.Abre!),
+                            Fecha = h.Fechado ? (TimeSpan?)null : TimeSpan.Parse(h.Fecha!)
+                        }, ct);
+
+                await RecarregarAsync(ct);
+                return loja;
             }
 
             private async Task SituacaoAsync(string acao, PassagemAplicacao a, CancellationToken ct, string? plano = null, string? motivo = null,

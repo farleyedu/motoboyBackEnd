@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Infrastructure;
 
 namespace APIBack.Acompanhamento.Fases
@@ -50,6 +51,8 @@ namespace APIBack.Acompanhamento.Fases
         public Guid? EstabelecimentoId { get; set; }
         public int? DiaVencimento { get; set; }
         public string? EstabelecimentoTipoSlug { get; set; }
+        /// <summary>Fechamento: vai para Implantacao sem criar a loja agora (ela e criada pelo checklist, em criar-loja).</summary>
+        public bool? CriarLojaDepois { get; set; }
     }
 
     /// <summary>O que o servidor sabe da loja para decidir a passagem.</summary>
@@ -58,6 +61,11 @@ namespace APIBack.Acompanhamento.Fases
         public string Fase { get; init; } = FasesAcompanhamento.Conversa;
         public bool TemOportunidade { get; init; }
         public bool TemLoja { get; init; }
+        /// <summary>teste | direto (quem ja operou e sempre direto).</summary>
+        public string Caminho { get; init; } = Caminhos.Teste;
+        /// <summary>A loja ja comecou a operar alguma vez (teste ou plano): em implantacao, e uma reimplantacao.</summary>
+        public bool OperacaoIniciada { get; init; }
+        public bool JaOperou => TesteConcluido || OperacaoIniciada;
         public string? Situacao { get; init; }
         public string? Documento { get; init; }
         public string? QuemDecide { get; init; }
@@ -118,6 +126,10 @@ namespace APIBack.Acompanhamento.Fases
         public DateOnly? SaidaEm { get; set; }
         public string? FormaPagamento { get; set; }
         public DateOnly? CobrancaIniciaEm { get; set; }
+        /// <summary>teste | direto: o gravado na implantacao ou, sem isso, o que a proposta previa.</summary>
+        public string Caminho { get; set; } = Caminhos.Teste;
+        /// <summary>estabelecimentos.operacao_iniciada_em.</summary>
+        public DateTimeOffset? OperacaoIniciadaEm { get; set; }
         public DateTimeOffset CriadoEm { get; set; }
         public DateTimeOffset AtualizadoEm { get; set; }
     }
@@ -163,7 +175,8 @@ namespace APIBack.Acompanhamento.Fases
 
     /// <summary>GET /api/acompanhamento/passagens: as duas tabelas do item 2.</summary>
     public sealed record PassagensCatalogoDto(
-        IReadOnlyList<string> Fases, IReadOnlyList<string> FasesNoQuadro, IReadOnlyList<PassagemDefinicaoDto> Passagens, IReadOnlyList<RecusaDto> Recusas);
+        IReadOnlyList<string> Fases, IReadOnlyList<string> FasesNoQuadro, IReadOnlyList<PassagemDefinicaoDto> Passagens, IReadOnlyList<RecusaDto> Recusas,
+        IReadOnlyDictionary<string, IReadOnlyList<AcaoFaseDto>> Acoes);
 
     public sealed record RequisitoEstadoDto(string Chave, string Descricao, bool Pronto, string? Pendencia);
 

@@ -44,6 +44,8 @@ namespace APIBack.Acompanhamento.Fases
         public string? Email { get; set; }
         public int? PedidosPorDia { get; set; }
         public string? DorPrincipal { get; set; }
+        /// <summary>A proposta preve teste? Falso = direto para operar. Vira o caminho inicial da implantacao; sem resposta, com teste.</summary>
+        public bool? ComTeste { get; set; }
     }
 
     /// <summary>Corpo do POST (cria rascunho ou revisao) e do PUT (edita rascunho). Campo omitido fica como esta; texto vazio apaga.</summary>
@@ -216,6 +218,7 @@ namespace APIBack.Acompanhamento.Fases
             d.Telefone = Texto(r.Telefone, d.Telefone);
             d.Email = Texto(r.Email, d.Email);
             d.DorPrincipal = Texto(r.DorPrincipal, d.DorPrincipal);
+            d.ComTeste = r.ComTeste ?? d.ComTeste;
 
             var antes = v.ValorMensal;
             if (r.ValorMensal.HasValue) v.ValorMensal = r.ValorMensal;

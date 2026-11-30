@@ -54,7 +54,8 @@ namespace APIBack.Controllers
         }
 
         /// <summary>
-        /// "Comecar a operar": a propria loja inicia o teste de 15 dias quando todos os itens obrigatorios estao ok.
+        /// "Comecar a operar": com todos os itens obrigatorios ok, a propria loja inicia o teste de 15 dias ou, no caminho direto (ou voltando
+        /// de uma reimplantacao), ja fica ativa. No caminho direto sem plano definido, 422 PLANO_NAO_DEFINIDO.
         /// A prontidao e reavaliada aqui; com pendencia a resposta e 422 PRONTIDAO_INCOMPLETA com a lista. Nao ha como forcar.
         /// </summary>
         [HttpPost("api/v2/comercial/iniciar-operacao")]

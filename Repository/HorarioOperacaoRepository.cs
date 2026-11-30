@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Globalization;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Dias;
 using APIBack.DTOs.Delivery;
 using APIBack.DTOs.Configuracoes;
 using APIBack.Repository.Interface;
@@ -188,6 +189,8 @@ namespace APIBack.Repository
             }
             if (!await TabelasExistemAsync(connection, transaction, cancellationToken))
                 throw new DeliveryDomainException(503, "MIGRATION_PENDING", "Os horários de funcionamento ainda não foram habilitados neste ambiente.");
+            // Registra antes de reescrever o dia: o início previsto (para o atraso) é o horário de antes do clique.
+            await RegistrarAberturaAsync(connection, transaction, estabelecimentoId, actorUserId, OrigensAbertura.AbrirLoja, state.AgoraUtc, state.Timezone, cancellationToken);
             // Reutiliza a exceção por data; a grade semanal permanece intacta.
             await connection.ExecuteAsync(new CommandDefinition(@"
 INSERT INTO estabelecimento_horario_especial(estabelecimento_id, data, fechado, abre_as, fecha_as, motivo)
@@ -201,6 +204,41 @@ UPDATE estabelecimentos SET aceita_pedidos = TRUE, data_atualizacao = NOW() WHER
             var result = await LerEstadoAsync(connection, estabelecimentoId, transaction, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return result;
+        }
+
+        public async Task RegistrarAberturaPorPedidoAsync(Guid estabelecimentoId, int actorUserId, CancellationToken cancellationToken = default)
+        {
+            if (actorUserId <= 0) return;
+            try
+            {
+                await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+                var fuso = await LerFusoAsync(connection, estabelecimentoId, null, null, cancellationToken);
+                await RegistrarAberturaAsync(connection, null, estabelecimentoId, actorUserId, OrigensAbertura.Pedido, _clock.GetUtcNow(), fuso, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Registro de abertura e informativo (ficha da loja): nunca derruba a acao sobre o pedido.
+            }
+        }
+
+        /// <summary>Uma linha por loja e dia de operacao; a primeira abertura vence. Sem a tabela (migracao pendente), nao faz nada.</summary>
+        private static async Task RegistrarAberturaAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid id, int usuarioId, string origem,
+            DateTimeOffset agoraUtc, string fuso, CancellationToken cancellationToken)
+        {
+            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('loja_abertura') IS NOT NULL;", transaction: transaction, cancellationToken: cancellationToken)))
+                return;
+            var local = HorarioRegras.ParaHorarioLocal(agoraUtc.UtcDateTime, fuso);
+            HorarioSemana? semana = await TabelasExistemAsync(connection, transaction, cancellationToken)
+                ? await LerSemanaAsync(connection, id, DateOnly.FromDateTime(local), transaction, cancellationToken)
+                : null;
+            var dia = DiaOperacaoRegras.DiaOperacional(semana, local);
+            var previsto = HorarioRegras.DiaEfetivo(semana, dia) is { Aberto: true } h ? h.Abre : null;
+            await connection.ExecuteAsync(new CommandDefinition(@"
+INSERT INTO loja_abertura(estabelecimento_id, data_local, aberta_em, usuario_id, origem, inicio_previsto)
+VALUES(@Id, @Dia, @Em, @Usuario, @Origem, @Previsto)
+ON CONFLICT (estabelecimento_id, data_local) DO NOTHING;",
+                new { Id = id, Dia = dia, Em = agoraUtc.UtcDateTime, Usuario = usuarioId > 0 ? usuarioId : (int?)null, Origem = origem, Previsto = previsto },
+                transaction, cancellationToken: cancellationToken));
         }
 
         public async Task<StoreOperationDto> FecharAgoraAsync(Guid estabelecimentoId, int actorUserId, CancellationToken cancellationToken = default)

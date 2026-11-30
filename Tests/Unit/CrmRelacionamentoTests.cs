@@ -1018,6 +1018,29 @@ public class CrmRelacionamentoTests
         Assert.Equal(new JornadaAutorDto(1, "Farley"), item.Autor);
     }
 
+    [Theory]
+    [InlineData("implantacao", CategoriasJornada.Implantacao)]
+    [InlineData("contato", CategoriasJornada.Contato)]
+    [InlineData("marco", CategoriasJornada.Decisao)]
+    public void Jornada_inclui_os_fatos_da_implantacao(string grupo, string categoria)
+    {
+        var item = JornadaRegras.Item(new JornadaLinha { Id = "i1", Em = T0, Origem = OrigensJornada.Implantacao, Tipo = grupo, Nome = "Loja criada", Motivo = "Pizzaria", UsuarioId = 1, UsuarioNome = "Farley" });
+
+        Assert.Equal((categoria, "Loja criada", "Pizzaria"), (item.Categoria, item.Titulo, item.Detalhe));
+    }
+
+    [Fact]
+    public void Jornada_nao_repete_o_aceite_nem_mostra_codigo_ou_valor_cru()
+    {
+        var fase = JornadaRegras.Item(new JornadaLinha { Id = "h1", Em = T0, Origem = OrigensJornada.Historico, Tipo = "fase", De = "proposta", Para = "implantacao", Nome = "Proposta aceita" });
+        var aceite = JornadaRegras.Item(Evento("proposta_aceita", "{\"versao\":1,\"valorMensal\":199.00,\"aceite\":\"verbal\"}"));
+        var lead = JornadaRegras.Item(Evento("lead_criado", "{\"Origem\":\"porta_a_porta\"}"));
+
+        Assert.Equal("Passou para Implantação", fase.Titulo);
+        Assert.Equal(("Proposta v1 aceita", "R$ 199,00"), (aceite.Titulo, aceite.Resultado!.Replace(' ', ' ')));
+        Assert.Equal("Porta a porta", lead.Detalhe);
+    }
+
     [Fact]
     public void Jornada_mostra_fase_saude_contato_e_autor_sistema()
     {
