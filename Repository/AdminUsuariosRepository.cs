@@ -54,8 +54,7 @@ SELECT  u.id                    AS UserId,
             var snapshot = await connection.QueryFirstOrDefaultAsync<AdminActorSnapshot>(sql, new
             {
                 UserId = userId,
-                EstabelecimentoId = estabelecimentoId,
-                IncluirSuperAdmins = incluirSuperAdmins
+                EstabelecimentoId = estabelecimentoId
             });
 
             if (snapshot != null && isSuperAdmin)
@@ -166,7 +165,8 @@ SELECT  u.id                    AS Id,
             var rows = await connection.QueryAsync<AdminUsuarioListRow>(sql, new
             {
                 EmpresaId = empresaId,
-                EstabelecimentoId = estabelecimentoId
+                EstabelecimentoId = estabelecimentoId,
+                IncluirSuperAdmins = incluirSuperAdmins
             });
             return rows.ToArray();
         }
