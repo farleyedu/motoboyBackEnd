@@ -334,9 +334,10 @@ SELECT m.id AS MotoboyId,
    AND COALESCE(m.is_simulated, FALSE) = FALSE
    AND COALESCE(m.status_cadastro, 'ativo') = 'ativo'
    AND u.deleted_at IS NULL
+   AND (@IsSuperAdmin OR NOT COALESCE(u.is_super_admin, FALSE))
    AND me.motoboy_id IS NULL
    AND r.id IS NULL
- ORDER BY m.nome;", new { EstabelecimentoId = estabelecimentoId.Value });
+ ORDER BY m.nome;", new { EstabelecimentoId = estabelecimentoId.Value, IsSuperAdmin = HttpContext.IsSuperAdmin() });
 
             return Ok(ApiResponse<IReadOnlyCollection<MotoboyConviteCandidatoDto>>.Ok(rows));
         }

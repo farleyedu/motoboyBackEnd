@@ -25,7 +25,7 @@ namespace APIBack.Repository
         public Usuario GetUsuario(int id)
         {
             using var connection = new NpgsqlConnection(_connectionString);
-            return connection.QueryFirstOrDefault<Usuario>("SELECT * FROM usuario WHERE id = @Id", new { Id = id });
+            return connection.QueryFirstOrDefault<Usuario>("SELECT id, nome, email FROM usuario WHERE id = @Id", new { Id = id });
         }
 
         public bool EmailExiste(string email, int? ignoreId = null)

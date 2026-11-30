@@ -1141,7 +1141,7 @@ SELECT m.id AS MotoboyId, m.id_usuario AS UsuarioId, m.nome AS Nome, m.avatar AS
         {
             await using var connection = new NpgsqlConnection(_connectionString);
             var rows = await connection.QueryAsync<MotoboyPerfilVinculoRow>(@"
-SELECT me.estabelecimento_id AS EstabelecimentoId, e.nome_fantasia AS EstabelecimentoNome, me.ativo AS Ativo
+SELECT me.estabelecimento_id AS EstabelecimentoId, e.id_empresa AS EmpresaId, e.nome_fantasia AS EstabelecimentoNome, me.ativo AS Ativo
   FROM motoboy_estabelecimento me
   JOIN estabelecimentos e ON e.id = me.estabelecimento_id
  WHERE me.motoboy_id = COALESCE(
