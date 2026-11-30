@@ -164,7 +164,8 @@ SELECT ue.id AS VinculoId, u.id AS UsuarioId, u.nome AS Nome, u.email AS Email,
 ue.tipo_acesso AS Papel, ue.status AS Status, COALESCE(ue.ativo, TRUE) AS Ativo,
 COALESCE(u.is_super_admin, FALSE) AS SuperAdmin
 FROM usuario_estabelecimentos ue JOIN usuario u ON u.id = ue.id_usuario
-WHERE ue.id_estabelecimento = @id AND u.deleted_at IS NULL ORDER BY u.nome", new { id })).ToList();
+WHERE ue.id_estabelecimento = @id AND u.deleted_at IS NULL
+AND (@IsSuperAdmin OR NOT COALESCE(u.is_super_admin, FALSE)) ORDER BY u.nome", new { id, IsSuperAdmin = HttpContext.IsSuperAdmin() })).ToList();
         var rank = RoleCatalog.Rank(HttpContext.GetTipoAcesso(), HttpContext.IsSuperAdmin());
         foreach (var member in members)
             member.PodeEditar = member.UsuarioId != HttpContext.GetUserId() &&
