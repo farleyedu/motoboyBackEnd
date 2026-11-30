@@ -1110,7 +1110,7 @@ SELECT ue.id_estabelecimento
             Guid estabelecimentoId,
             bool isSuperAdmin)
         {
-            const string sql = @"
+            var sql = @"
 SELECT  e.id                    AS EstabelecimentoId,
         e.id_empresa            AS EmpresaId,
         emp.nome_fantasia       AS EmpresaNome,
@@ -1120,8 +1120,7 @@ SELECT  e.id                    AS EstabelecimentoId,
         COALESCE(e.ativo, TRUE) AS EstabelecimentoAtivo,
         COALESCE(e.status, 'ativo') AS EstabelecimentoStatus,
         te.nome                 AS TipoEstabelecimento,
-        CASE WHEN e.situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)::text[]
-             ELSE e.modulos_ativos::text[] END AS ModulosAtivosRaw,
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw,
         ue.id                   AS VinculoId,
         ue.tipo_acesso          AS TipoAcesso,
         ue.permissoes_customizadas::text AS PermissoesCustomizadas,
@@ -1205,7 +1204,7 @@ SELECT EXISTS (
             int userId,
             Guid estabelecimentoId)
         {
-            const string sql = @"
+            var sql = @"
 SELECT  e.id                    AS EstabelecimentoId,
         e.id_empresa            AS EmpresaId,
         emp.nome_fantasia       AS EmpresaNome,
@@ -1215,8 +1214,7 @@ SELECT  e.id                    AS EstabelecimentoId,
         COALESCE(e.ativo, TRUE) AS EstabelecimentoAtivo,
         COALESCE(e.status, 'ativo') AS EstabelecimentoStatus,
         te.nome                 AS TipoEstabelecimento,
-        CASE WHEN e.situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)::text[]
-             ELSE e.modulos_ativos::text[] END AS ModulosAtivosRaw,
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw,
         ue.id                   AS VinculoId,
         ue.tipo_acesso          AS TipoAcesso,
         ue.permissoes_customizadas::text AS PermissoesCustomizadas,
@@ -1320,9 +1318,8 @@ SELECT  e.id                    AS EstabelecimentoId,
 
         private async Task<HashSet<string>> ObterModulosAtivosAsync(NpgsqlConnection connection, Guid estabelecimentoId)
         {
-            const string sql = @"
-SELECT unnest(CASE WHEN situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)
-                   ELSE modulos_ativos END)::text
+            var sql = @"
+SELECT unnest(" + ModulosVigentes.Sql("estabelecimentos") + @")::text
   FROM estabelecimentos
  WHERE id = @EstabelecimentoId
    AND (ativo IS NULL OR ativo = TRUE)";

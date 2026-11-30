@@ -1,3 +1,4 @@
+using APIBack.Service;
 using System.Text.Json.Nodes;
 using Dapper;
 using Npgsql;
@@ -198,7 +199,7 @@ public sealed class MesasNucleoService(NpgsqlDataSource source) : IMesasNucleoSe
     {
         await using var c = await source.OpenConnectionAsync(ct);
         // Funções do salão (gestao_pessoas) + motoboy pelos vínculos que já existem (motoboy_estabelecimento ativo).
-        var rows = await c.QueryAsync<FuncaoRow>(new CommandDefinition("""
+        var rows = await c.QueryAsync<FuncaoRow>(new CommandDefinition($"""
             WITH funcoes AS (
                 SELECT p.estabelecimento_id, p.funcao_codigo AS funcao, p.id AS pessoa_id
                   FROM gestao_pessoas p
@@ -211,7 +212,7 @@ public sealed class MesasNucleoService(NpgsqlDataSource source) : IMesasNucleoSe
             )
             SELECT f.estabelecimento_id AS "EstabelecimentoId", COALESCE(e.nome_fantasia::text, '') AS "Nome", f.funcao AS "Funcao",
                    f.pessoa_id AS "PessoaId",
-                   COALESCE('MESAS' = ANY (e.modulos_ativos::text[]), FALSE) AS "MesasContratado",
+                   {ModulosVigentes.Tem("e", "MESAS")} AS "MesasContratado",
                    COALESCE(mc.ativo, FALSE) AS "MesasLigado"
               FROM funcoes f
               JOIN estabelecimentos e ON e.id = f.estabelecimento_id

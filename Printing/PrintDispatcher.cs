@@ -1,3 +1,4 @@
+using APIBack.Service;
 using APIBack.Repository.Interface;
 using Dapper;
 using Npgsql;
@@ -10,11 +11,11 @@ public sealed class PrintDispatcher(NpgsqlDataSource source, PrintStore store, I
  public async Task<bool> DispatchNext(CancellationToken ct)
  {
   await using var db=await source.OpenConnectionAsync(ct);await using var tx=await db.BeginTransactionAsync(ct);
-  var acceptance=await db.QuerySingleOrDefaultAsync<Acceptance>("""
+  var acceptance=await db.QuerySingleOrDefaultAsync<Acceptance>($"""
 SELECT a.estabelecimento_id AS EstabelecimentoId,a.pedido_id AS PedidoId,a.criado_em AS CriadoEm
 FROM impressao_aceite a JOIN estabelecimentos e ON e.id=a.estabelecimento_id
 WHERE a.processado_em IS NULL AND a.proxima_em<=now() AND e.situacao_comercial IN ('teste','ativo')
-  AND (e.situacao_comercial='teste' OR 'IMPRESSAO'::modulo_enum = ANY (COALESCE(e.modulos_ativos, '{}'::modulo_enum[])))
+  AND {ModulosVigentes.Tem("e", "IMPRESSAO")}
 ORDER BY a.criado_em FOR UPDATE OF a SKIP LOCKED LIMIT 1
 """,transaction:tx);
   if(acceptance==null)return false;

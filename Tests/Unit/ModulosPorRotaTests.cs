@@ -51,6 +51,8 @@ public class ModulosPorRotaTests
     [InlineData("/api/motoboys/me/work")]
     [InlineData("/api/v2/atendimento/chat/threads")]
     [InlineData("/api/cardapio/web/qualquer-loja")]
+    [InlineData("/api/v2/delivery/configuracoes/restaurante")]
+    [InlineData("/api/v2/delivery/horarios-especiais/7")]
     [InlineData("/api/cardapio/9f1c4c5e-8a42-4a76-9a39-111111111111/atencao-motoboy")]
     [InlineData("/api/configuracoes/estabelecimento")]
     [InlineData("/wa/webhook")]
@@ -149,13 +151,6 @@ public class ModulosPorRotaTests
     }
 
     [Fact]
-    public async Task Loja_em_teste_tem_tudo_liberado()
-    {
-        var (_, nextCalled) = await Run("/api/v2/delivery/ifood/alerts", "enforce", Array.Empty<string>(), SituacoesComerciais.Teste);
-        Assert.True(nextCalled);
-    }
-
-    [Fact]
     public async Task Super_admin_nao_tem_privilegio_e_chamada_sem_loja_passa()
     {
         // Super admin com uma loja no contexto recebe a mesma trava do modulo que qualquer usuario.
@@ -165,7 +160,7 @@ public class ModulosPorRotaTests
         Assert.True(semLoja);
     }
     private static async Task<(DefaultHttpContext Context, bool NextCalled)> Run(
-        string path, string modo, string[] modulos, string situacao = SituacoesComerciais.Ativo, bool superAdmin = false, bool store = true)
+        string path, string modo, string[] modulos, bool superAdmin = false, bool store = true)
     {
         var context = new DefaultHttpContext();
         if (store) context.Items["EstabelecimentoId"] = Store;
@@ -175,11 +170,8 @@ public class ModulosPorRotaTests
         context.Response.Body = new MemoryStream();
         var nextCalled = false;
         var middleware = new ModuloPorRotaMiddleware(_ => { nextCalled = true; return Task.CompletedTask; });
-        var service = new Mock<ISituacaoComercialService>();
-        service.Setup(s => s.ObterAsync(Store, context.RequestAborted))
-            .ReturnsAsync(new SituacaoComercialDto(Store, situacao, null, null, null, 3, 3, 3, 10, null, null));
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ModuleEnforcement"] = modo }).Build();
-        await middleware.InvokeAsync(context, service.Object, configuration, NullLogger<ModuloPorRotaMiddleware>.Instance);
+        await middleware.InvokeAsync(context, configuration, NullLogger<ModuloPorRotaMiddleware>.Instance);
         return (context, nextCalled);
     }
 }

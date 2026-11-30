@@ -1,3 +1,4 @@
+using APIBack.Service;
 using APIBack.Repository.Interface;
 using Dapper;
 using Npgsql;
@@ -9,9 +10,9 @@ public sealed class GestaoOperacaoRepository(NpgsqlDataSource source) : IGestaoO
     public async Task<IReadOnlyList<OperacaoLojaRow>> ListarLojasAsync(Guid empresaId, int userId, bool todasAsLojas, CancellationToken ct = default)
     {
         await using var connection = await source.OpenConnectionAsync(ct);
-        var rows = await connection.QueryAsync<OperacaoLojaRow>(new CommandDefinition("""
+        var rows = await connection.QueryAsync<OperacaoLojaRow>(new CommandDefinition($"""
 SELECT e.id AS Id, COALESCE(e.nome_fantasia,'') AS Nome, COALESCE(e.situacao_comercial,'ativo') AS Situacao,
-       COALESCE(e.modulos_ativos::text[], ARRAY[]::text[]) AS Modulos
+       COALESCE({ModulosVigentes.Sql("e")}::text[], ARRAY[]::text[]) AS Modulos
   FROM estabelecimentos e
  WHERE e.id_empresa = @Empresa
    AND e.ativo IS NOT FALSE AND LOWER(COALESCE(e.status,'ativo')) IN ('ativo','trial')

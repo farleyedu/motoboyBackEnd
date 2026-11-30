@@ -890,7 +890,6 @@ namespace APIBack.Service
             }
 
             // Loja bloqueada pela Gestao ou ainda em implantacao: o cardapio publico nao abre nem recebe pedido.
-            var todosModulosNoTeste = false;
             if (_situacoes != null)
             {
                 var situacao = await _situacoes.ObterAsync(estabelecimento.Id);
@@ -900,7 +899,6 @@ namespace APIBack.Service
                     _logger.LogInformation("[cardapio] ev=indisponivel motivo={Motivo} loja={Loja}", situacao.Situacao, estabelecimento.Id);
                     throw new KeyNotFoundException(MensagemIndisponivel);
                 }
-                todosModulosNoTeste = situacao?.Situacao == SituacoesComerciais.Teste;
             }
 
             var modulos = (estabelecimento.ModulosAtivosRaw ?? Array.Empty<string>())
@@ -908,7 +906,7 @@ namespace APIBack.Service
                 .Select(ValidationUtils.NormalizeToken)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            if (!todosModulosNoTeste && (!modulos.Contains("cardapio") || !modulos.Contains("cardapioweb")))
+            if (!modulos.Contains("cardapio") || !modulos.Contains("cardapioweb"))
             {
                 _logger.LogInformation("[cardapio] ev=indisponivel motivo=modulo_inativo loja={Loja}", estabelecimento.Id);
                 throw new KeyNotFoundException(MensagemIndisponivel);

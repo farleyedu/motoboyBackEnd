@@ -91,8 +91,10 @@ namespace APIBack.Service
         {
             var p = (path ?? string.Empty).TrimEnd('/').ToLowerInvariant();
             if (RotaSempreLiberada(p)) return false;
-            // A implantacao pode montar as regras do delivery e preparar a impressao.
+            // A implantacao pode montar o endereco, as regras do delivery, a remuneracao padrao e preparar a impressao.
             if (p == "/api/v2/delivery/configuracoes" ||
+                p == "/api/v2/delivery/configuracoes/restaurante" ||
+                p == "/api/v2/delivery/rider-work/default" ||
                 p == "/api/v2/delivery/zonas" || p.StartsWith("/api/v2/delivery/zonas/", StringComparison.Ordinal) ||
                 p == "/api/v2/delivery/horarios-especiais" || p.StartsWith("/api/v2/delivery/horarios-especiais/", StringComparison.Ordinal) ||
                 p == "/api/v2/delivery/impressao/configuracao" ||
@@ -304,8 +306,7 @@ namespace APIBack.Service
         {
             await using var connection = await _dataSource.OpenConnectionAsync(ct);
             return await connection.ExecuteScalarAsync<bool>(new CommandDefinition(@"
-SELECT e.situacao_comercial = 'teste'
-       OR COALESCE(CAST(@Modulo AS modulo_enum) = ANY (e.modulos_ativos), FALSE)
+SELECT COALESCE(CAST(@Modulo AS modulo_enum) = ANY (" + ModulosVigentes.Sql("e") + @"), FALSE)
   FROM estabelecimentos e WHERE e.id = @EstabelecimentoId;",
                 new { EstabelecimentoId = estabelecimentoId, Modulo = modulo }, cancellationToken: ct));
         }

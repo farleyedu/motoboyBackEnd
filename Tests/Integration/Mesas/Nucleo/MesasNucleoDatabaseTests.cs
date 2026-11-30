@@ -123,7 +123,8 @@ public sealed class MesasNucleoDatabaseTests
             db.Source = NpgsqlDataSource.Create(options.ConnectionString);
             // Só o que a migração e o serviço tocam; gestao_pessoas no formato de 20261109_01 (colunas usadas aqui).
             await db.Execute("""
-                CREATE TABLE estabelecimentos (id uuid PRIMARY KEY, nome_fantasia text, modulos_ativos text[]);
+                CREATE TYPE modulo_enum AS ENUM ('GERAL','PEDIDOS','MESAS');
+                CREATE TABLE estabelecimentos (id uuid PRIMARY KEY, nome_fantasia text, situacao_comercial text, modulos_ativos modulo_enum[]);
                 CREATE TABLE usuario (id integer PRIMARY KEY, nome text);
                 CREATE TABLE motoboy (id int PRIMARY KEY, id_usuario int, canonical_motoboy_id int);
                 CREATE TABLE motoboy_estabelecimento (motoboy_id int, estabelecimento_id uuid, ativo bool);
@@ -134,7 +135,7 @@ public sealed class MesasNucleoDatabaseTests
                   atualizado_por integer, atualizado_em timestamptz NOT NULL DEFAULT now());
                 CREATE FUNCTION gestao_bloqueia_alteracao() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN RAISE EXCEPTION 'imutavel'; END $$;
-                INSERT INTO estabelecimentos VALUES (@A, 'Loja A', ARRAY['PEDIDOS','MESAS']), (@B, 'Loja B', ARRAY['PEDIDOS']);
+                INSERT INTO estabelecimentos VALUES (@A, 'Loja A', 'ativo', '{PEDIDOS,MESAS}'), (@B, 'Loja B', 'ativo', '{PEDIDOS}');
                 INSERT INTO usuario VALUES (10, 'Ana'), (20, 'Bruno');
                 """, new { db.A, db.B });
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261203_03_mesas_nucleo.sql")));

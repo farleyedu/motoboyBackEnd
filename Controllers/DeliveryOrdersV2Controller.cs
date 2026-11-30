@@ -194,14 +194,14 @@ namespace APIBack.Controllers
 
         /// <summary>Endereco, posicao no mapa, raio e regras de entrega do restaurante.</summary>
         [HttpGet("configuracoes/restaurante")]
-        [RequirePermission("Delivery", "visualizar")]
+        [RequirePermission("Delivery", "visualizar", OuModulo = "Configuracoes", OuAcao = "visualizar")]
         public Task<IActionResult> GetRestaurantSettings() =>
             ExecuteAsync(async (est, _) =>
                 await _restaurantRepository.GetAsync(est)
                 ?? throw new DeliveryDomainException(404, "ESTABELECIMENTO_NOT_FOUND", "Estabelecimento nao encontrado."));
 
         [HttpPut("configuracoes/restaurante")]
-        [RequirePermission("Delivery", "configurar")]
+        [RequirePermission("Delivery", "configurar", OuModulo = "Configuracoes", OuAcao = "editar")]
         public Task<IActionResult> UpdateRestaurantSettings([FromBody] UpdateRestaurantSettingsRequest request) =>
             ExecuteAsync(async (est, _) =>
                 await _restaurantRepository.UpdateAsync(est, RestaurantSettingsRules.Validate(request))
@@ -243,16 +243,16 @@ namespace APIBack.Controllers
         // ---- Horarios especiais (feriados/excecoes) ------------------------------
 
         [HttpGet("horarios-especiais")]
-        [RequirePermission("Delivery", "visualizar")]
+        [RequirePermission("Delivery", "visualizar", OuModulo = "Configuracoes", OuAcao = "visualizar")]
         public Task<IActionResult> ListHorariosEspeciais() => ExecuteAsync((est, _) => _horarioRepository.ListarEspeciaisAsync(est));
 
         [HttpPost("horarios-especiais")]
-        [RequirePermission("Delivery", "configurar")]
+        [RequirePermission("Delivery", "configurar", OuModulo = "Configuracoes", OuAcao = "editar")]
         public Task<IActionResult> SaveHorarioEspecial([FromBody] SalvarHorarioEspecialRequest request) =>
             ExecuteAsync((est, _) => _horarioRepository.SalvarEspecialAsync(est, request));
 
         [HttpDelete("horarios-especiais/{id:long}")]
-        [RequirePermission("Delivery", "configurar")]
+        [RequirePermission("Delivery", "configurar", OuModulo = "Configuracoes", OuAcao = "editar")]
         public Task<IActionResult> DeleteHorarioEspecial(long id) =>
             ExecuteAsync(async (est, _) =>
             {

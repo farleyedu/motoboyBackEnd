@@ -1,3 +1,4 @@
+using APIBack.Service;
 using Dapper;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -64,7 +65,7 @@ public sealed class IfoodDatabaseConfigurationProvider : ConfigurationProvider, 
         {
             connections = (await connection.QueryAsync<ConnectionRow>(@"
 SELECT c.merchant_id, c.estabelecimento_id, e.situacao_comercial,
-       ('IFOOD'::modulo_enum = ANY (COALESCE(e.modulos_ativos, '{}'::modulo_enum[]))) AS ifood_active
+       " + ModulosVigentes.Tem("e", "IFOOD") + @" AS ifood_active
   FROM ifood_connections c
   JOIN estabelecimentos e ON e.id = c.estabelecimento_id
  WHERE c.status='authorized' AND c.authorized_at_utc IS NOT NULL AND c.revoked_at_utc IS NULL

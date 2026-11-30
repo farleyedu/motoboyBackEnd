@@ -16,7 +16,7 @@ public class GestaoOperacaoServiceTests
     private static readonly OperacaoLojaRow Turbo = new() { Id = Guid.NewGuid(), Nome = "Centro", Situacao = "ativo", Modulos = new[] { "PEDIDOS", "MAPA", "DELIVERY", "IFOOD" } };
     private static readonly OperacaoLojaRow Partida = new() { Id = Guid.NewGuid(), Nome = "Bairro", Situacao = "ativo", Modulos = new[] { "PEDIDOS" } };
     private static readonly OperacaoLojaRow Bloqueada = new() { Id = Guid.NewGuid(), Nome = "Parada", Situacao = "bloqueado", Modulos = new[] { "PEDIDOS", "DELIVERY" } };
-    private static readonly OperacaoLojaRow Teste = new() { Id = Guid.NewGuid(), Nome = "Nova", Situacao = "teste", Modulos = new[] { "GERAL" } };
+    private static readonly OperacaoLojaRow Teste = new() { Id = Guid.NewGuid(), Nome = "Nova", Situacao = "teste", Modulos = new[] { "GERAL", "PEDIDOS" } };
 
     private readonly Mock<IGestaoOperacaoRepository> _repository = new();
 
@@ -64,11 +64,11 @@ public class GestaoOperacaoServiceTests
     }
 
     [Fact]
-    public async Task Loja_em_teste_tem_tudo_liberado()
+    public async Task Loja_em_teste_vale_a_lista_vigente()
     {
+        // O repositorio ja entrega os modulos do teste: o servico nao libera nada por conta propria.
         var teste = (await Service(Teste).VisaoGeralAsync(7, Empresa, "dono", false, podeVerIfood: true)).Lojas.Single();
-        Assert.True(teste.TemDelivery); Assert.True(teste.TemIfood);
-        Assert.Equal(4, teste.MotoboysOnline);
+        Assert.False(teste.TemDelivery); Assert.False(teste.TemIfood);
     }
 
     [Fact]

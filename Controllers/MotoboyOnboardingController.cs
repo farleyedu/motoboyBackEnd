@@ -109,12 +109,12 @@ SELECT e.id AS Id,
        e.cidade AS Cidade,
        e.uf AS Uf,
        te.nome AS TipoEstabelecimento,
-       COALESCE(e.modulos_ativos::text[], ARRAY[]::text[]) AS ModulosAtivos
+       COALESCE(" + ModulosVigentes.Sql("e") + @"::text[], ARRAY[]::text[]) AS ModulosAtivos
   FROM estabelecimentos e
   LEFT JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento
  WHERE COALESCE(e.ativo, TRUE) = TRUE
    AND COALESCE(e.status, 'ativo') IN ('ativo', 'trial')
-   AND e.modulos_ativos @> ARRAY['DELIVERY']::modulo_enum[]
+   AND " + ModulosVigentes.Tem("e", "DELIVERY") + @"
  ORDER BY e.nome_fantasia;");
 
             return Ok(ApiResponse<IReadOnlyCollection<MotoboyEstabelecimentoDisponivelDto>>.Ok(rows));
@@ -138,7 +138,7 @@ SELECT DISTINCT ON (e.id)
        COALESCE(e.status, 'ativo') AS StatusEstabelecimento,
        'motoboy' AS TipoAcesso,
        (u.ultimo_estabelecimento_acessado = e.id) IS TRUE AS IsAtual,
-       COALESCE(e.modulos_ativos::text[], ARRAY[]::text[]) AS ModulosAtivos
+       COALESCE(" + ModulosVigentes.Sql("e") + @"::text[], ARRAY[]::text[]) AS ModulosAtivos
   FROM motoboy alias
   JOIN motoboy_estabelecimento me ON me.motoboy_id = alias.canonical_motoboy_id
   JOIN usuario u ON u.id = alias.id_usuario

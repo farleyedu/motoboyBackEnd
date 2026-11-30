@@ -1,3 +1,4 @@
+using APIBack.Service;
 // ================= ZIPPYGO AUTOMATION SECTION (BEGIN) =================
 using System;
 using System.Collections.Generic;
@@ -28,7 +29,7 @@ namespace APIBack.Automation.Infra
         {
             try
             {
-                const string sql = @"SELECT unnest(modulos_ativos)::text as modulo
+                var sql = @"SELECT unnest(" + ModulosVigentes.Sql("estabelecimentos") + @")::text as modulo
                                     FROM estabelecimentos 
                                     WHERE id = @IdEstabelecimento 
                                       AND ativo = TRUE;";
@@ -59,7 +60,7 @@ namespace APIBack.Automation.Infra
 
         public async Task<IReadOnlyCollection<EstabelecimentoWhatsappAtivoDto>> ListarEstabelecimentosComWhatsappAtivoAsync(Guid? excluirEstabelecimentoId = null)
         {
-            const string sql = @"
+            var sql = @"
 SELECT DISTINCT
        e.id            AS Id,
        e.nome_fantasia AS Nome,
@@ -71,7 +72,7 @@ SELECT DISTINCT
    AND (@ExcluirEstabelecimentoId IS NULL OR e.id <> @ExcluirEstabelecimentoId)
    AND EXISTS (
        SELECT 1
-         FROM unnest(e.modulos_ativos) AS modulo
+         FROM unnest(" + ModulosVigentes.Sql("e") + @") AS modulo
         WHERE lower(trim(modulo::text)) = 'whatsapp'
    )
  ORDER BY e.nome_fantasia;";

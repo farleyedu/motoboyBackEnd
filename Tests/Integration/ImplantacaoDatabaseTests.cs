@@ -317,7 +317,7 @@ INSERT INTO estabelecimentos (id, nome_fantasia, situacao_comercial, operacao_in
 VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTERVAL '30 days' END, 'Rua A', '1', 'Uberlandia', 'MG');",
                 new { L = db.Loja, S = situacao });
             await db.Migrar("20261031_01_mercadopago_nucleo.sql", "20261102_60_mercadopago_orders.sql", "20261101_40_assinaturas.sql",
-                "20261104_10_pagamentos_multigateway.sql", "20261210_01_assinatura_regras.sql", "20261213_01_modulos_da_gestao.sql",
+                "20261104_10_pagamentos_multigateway.sql", "20261210_01_assinatura_regras.sql", "20261213_01_modulos_da_gestao.sql", "20261215_01_modulos_do_teste.sql",
                 "20261127_01_acompanhamento_fases.sql", "20261127_02_acompanhamento_saude.sql", "20261127_03_acompanhamento_incidentes.sql",
                 "20261127_04_crm_relacionamento.sql", "20261127_17_crm_jornada_comercial.sql", MigracaoAbertura, MigracaoImplantacao);
             return db;

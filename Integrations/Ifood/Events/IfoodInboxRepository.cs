@@ -1,3 +1,4 @@
+using APIBack.Service;
 using System.Security.Cryptography;
 using System.Text;
 using Dapper;
@@ -191,7 +192,7 @@ WHERE state='processing' AND lease_until_utc<=NOW()
 AND (CAST(@Codes AS text[]) IS NULL OR event_code=ANY(CAST(@Codes AS text[])))
 AND (CAST(@ExcludedCodes AS text[]) IS NULL OR NOT event_code=ANY(CAST(@ExcludedCodes AS text[])))
 """, new { MaxAttempts = maxAttempts, Codes = codes, ExcludedCodes = excludedCodes }, transaction, cancellationToken: ct));
-        var rows = await connection.QueryAsync<IfoodInboxReservation>(new CommandDefinition("""
+        var rows = await connection.QueryAsync<IfoodInboxReservation>(new CommandDefinition($"""
 WITH picked AS (
     SELECT e.id FROM ifood_events_inbox e JOIN ifood_connections c USING(merchant_id,estabelecimento_id)
     JOIN estabelecimentos loja ON loja.id=e.estabelecimento_id
@@ -200,7 +201,7 @@ WITH picked AS (
     AND (CAST(@ExcludedCodes AS text[]) IS NULL OR NOT e.event_code=ANY(CAST(@ExcludedCodes AS text[])))
     AND c.status='authorized' AND c.authorized_at_utc IS NOT NULL AND c.revoked_at_utc IS NULL
     AND loja.situacao_comercial IN ('teste','ativo')
-    AND (loja.situacao_comercial='teste' OR 'IFOOD'::modulo_enum = ANY (COALESCE(loja.modulos_ativos, '{}'::modulo_enum[])))
+    AND {ModulosVigentes.Tem("loja", "IFOOD")}
     AND (NOT @ImportCandidates OR e.event_code IN ('PLC','PLACED') OR (e.external_order_id IS NOT NULL AND NOT EXISTS
         (SELECT 1 FROM ifood_order_snapshots sn WHERE sn.merchant_id=e.merchant_id AND sn.external_order_id=e.external_order_id AND sn.estabelecimento_id=e.estabelecimento_id)))
     AND (NOT @RequireOrder OR e.external_order_id IS NULL OR EXISTS
@@ -221,13 +222,13 @@ RETURNING e.id AS Id,e.merchant_id AS MerchantId,e.estabelecimento_id AS Estabel
     {
         if (seconds is < 1 or > 600) throw new ArgumentOutOfRangeException(nameof(seconds));
         await using var connection = await _source.OpenConnectionAsync(ct);
-        return await connection.ExecuteAsync(new CommandDefinition("""
+        return await connection.ExecuteAsync(new CommandDefinition($"""
 UPDATE ifood_events_inbox SET lease_until_utc=NOW()+make_interval(secs=>@Seconds)
 WHERE id=@Id AND merchant_id=@MerchantId AND estabelecimento_id=@EstabelecimentoId AND state='processing'
 AND lease_id=@LeaseId AND lease_until_utc>NOW()
 AND EXISTS(SELECT 1 FROM estabelecimentos loja WHERE loja.id=@EstabelecimentoId
  AND loja.situacao_comercial IN ('teste','ativo')
- AND (loja.situacao_comercial='teste' OR 'IFOOD'::modulo_enum = ANY (COALESCE(loja.modulos_ativos, '{}'::modulo_enum[]))))
+ AND {ModulosVigentes.Tem("loja", "IFOOD")})
 """, new { item.Id, item.MerchantId, item.EstabelecimentoId, item.LeaseId, Seconds = seconds }, cancellationToken: ct)) == 1;
     });
 

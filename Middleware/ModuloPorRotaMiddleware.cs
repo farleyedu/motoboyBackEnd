@@ -24,19 +24,12 @@ namespace APIBack.Middleware
 
         public ModuloPorRotaMiddleware(RequestDelegate next) => _next = next;
 
-        public async Task InvokeAsync(HttpContext context, ISituacaoComercialService situacoes, IConfiguration configuration, ILogger<ModuloPorRotaMiddleware> logger)
+        public async Task InvokeAsync(HttpContext context, IConfiguration configuration, ILogger<ModuloPorRotaMiddleware> logger)
         {
             var modo = ModulosPorRota.Modo(configuration["ModuleEnforcement"]);
             var modulo = modo == ModulosPorRota.Off ? null : ModulosPorRota.Exigido(context.Request.Path.Value);
             if (modulo is null || context.GetEstabelecimentoId() is not Guid loja ||
                 context.GetEstabelecimentoModulosAtivos().Any(m => string.Equals(m, modulo, StringComparison.OrdinalIgnoreCase)))
-            {
-                await _next(context);
-                return;
-            }
-
-            var situacao = await situacoes.ObterAsync(loja, context.RequestAborted);
-            if (situacao?.Situacao == SituacoesComerciais.Teste)
             {
                 await _next(context);
                 return;

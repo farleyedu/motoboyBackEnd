@@ -17,6 +17,9 @@ namespace APIBack.Attributes
         private readonly string _acao;
         public string Modulo => _modulo;
         public string Acao => _acao;
+        /// <summary>Segunda permissao que tambem libera (ex.: quem mexe em Configuracoes cuida do endereco sem o modulo de pedidos).</summary>
+        public string? OuModulo { get; set; }
+        public string? OuAcao { get; set; }
 
         public RequirePermissionAttribute(string modulo, string acao)
         {
@@ -66,7 +69,8 @@ namespace APIBack.Attributes
                 return;
             }
 
-            if (context.HttpContext.TemPermissao(_modulo, _acao))
+            if (context.HttpContext.TemPermissao(_modulo, _acao) ||
+                (OuModulo != null && OuAcao != null && context.HttpContext.TemPermissao(OuModulo, OuAcao)))
             {
                 return;
             }

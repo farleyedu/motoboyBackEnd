@@ -45,6 +45,8 @@ public static class ModulosPorRota
         if (Is(s, "api", "v2", "delivery", "rider-work")) return "Remuneracao";
         if (Is(s, "api", "v2", "delivery", "cardapio-pedidos")) return "CardapioWeb";
         if (Is(s, "api", "v2", "simulador") || Is(s, "api", "delivery", "simulator")) return "Simulador";
+        // Endereco, mapa e horarios da loja sao basicos: valem sem o modulo de pedidos.
+        if (Is(s, "api", "v2", "delivery", "configuracoes", "restaurante") || Is(s, "api", "v2", "delivery", "horarios-especiais")) return null;
         if (Is(s, "api", "v2", "delivery") || Is(s, "api", "pedido")) return "Pedidos";
         if (Is(s, "api", "experience")) return "Experience";
         if (Is(s, "api", "v2", "cardapio")) return "Cardapio";

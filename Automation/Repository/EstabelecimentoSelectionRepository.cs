@@ -1,3 +1,4 @@
+using APIBack.Service;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -40,7 +41,7 @@ SELECT id,
 
         public async Task<IReadOnlyCollection<UsuarioEstabelecimentoVinculo>> ListarEstabelecimentosUsuarioAsync(int userId)
         {
-            const string sql = @"
+            var sql = @"
 SELECT  COALESCE(ue.id, uemp.id) AS VinculoId,
         e.id                   AS EstabelecimentoId,
         e.nome_fantasia        AS Nome,
@@ -51,8 +52,7 @@ SELECT  COALESCE(ue.id, uemp.id) AS VinculoId,
         e.status               AS StatusEstabelecimento,
         e.ativo                AS EstabelecimentoAtivo,
         NULL::text             AS Plano,
-        CASE WHEN e.situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)::text[]
-             ELSE e.modulos_ativos::text[] END AS ModulosAtivosRaw
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw
   FROM estabelecimentos e
   JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento
   LEFT JOIN usuario_estabelecimentos ue
@@ -67,7 +67,7 @@ SELECT  COALESCE(ue.id, uemp.id) AS VinculoId,
  WHERE ue.id IS NOT NULL OR uemp.id IS NOT NULL
  ORDER BY e.nome_fantasia";
 
-            const string legacySql = @"
+            var legacySql = @"
 SELECT  ue.id                  AS VinculoId,
         ue.id_estabelecimento  AS EstabelecimentoId,
         e.nome_fantasia        AS Nome,
@@ -78,8 +78,7 @@ SELECT  ue.id                  AS VinculoId,
         e.status               AS StatusEstabelecimento,
         e.ativo                AS EstabelecimentoAtivo,
         NULL::text             AS Plano,
-        CASE WHEN e.situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)::text[]
-             ELSE e.modulos_ativos::text[] END AS ModulosAtivosRaw
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw
   FROM usuario_estabelecimentos ue
   JOIN estabelecimentos e ON e.id = ue.id_estabelecimento
   JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento
@@ -101,15 +100,14 @@ SELECT  ue.id                  AS VinculoId,
 
         public async Task<IReadOnlyCollection<EstabelecimentoAtivoResumo>> ListarEstabelecimentosAtivosAsync()
         {
-            const string sql = @"
+            var sql = @"
 SELECT  e.id              AS EstabelecimentoId,
         e.nome_fantasia   AS Nome,
         te.nome           AS TipoEstabelecimento,
         e.status          AS StatusEstabelecimento,
         e.ativo           AS EstabelecimentoAtivo,
         NULL::text        AS Plano,
-        CASE WHEN e.situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)::text[]
-             ELSE e.modulos_ativos::text[] END AS ModulosAtivosRaw
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw
   FROM estabelecimentos e
   JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento
  WHERE (e.status = 'ativo' OR e.status IS NULL)
@@ -123,7 +121,7 @@ SELECT  e.id              AS EstabelecimentoId,
 
         public async Task<EstabelecimentoDetalhe?> ObterEstabelecimentoDetalheAsync(Guid estabelecimentoId)
         {
-            const string sql = @"
+            var sql = @"
 SELECT  e.id            AS Id,
         e.id_empresa    AS EmpresaId,
         emp.nome_fantasia AS EmpresaNome,
@@ -132,8 +130,7 @@ SELECT  e.id            AS Id,
         NULL::text      AS Plano,
         e.status        AS Status,
         e.ativo         AS Ativo,
-        CASE WHEN e.situacao_comercial = 'teste' THEN enum_range(NULL::modulo_enum)::text[]
-             ELSE e.modulos_ativos::text[] END AS ModulosAtivosRaw
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw
   FROM estabelecimentos e
   JOIN empresas emp ON emp.id = e.id_empresa
   JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento

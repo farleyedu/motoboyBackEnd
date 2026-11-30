@@ -16,11 +16,11 @@ namespace APIBack.Repository
     public class CardapioRepository : ICardapioRepository
     {
         private const string UniqueViolation = "23505";
-        internal const string EstabelecimentoTemModuloAtivoSql = @"
+        internal static readonly string EstabelecimentoTemModuloAtivoSql = @"
 SELECT EXISTS (
     SELECT 1
       FROM estabelecimentos e
-     CROSS JOIN LATERAL unnest(e.modulos_ativos) AS modulo_linha(modulo_ativo)
+     CROSS JOIN LATERAL unnest(" + ModulosVigentes.Sql("e") + @") AS modulo_linha(modulo_ativo)
      WHERE e.id = @IdEstabelecimento
        AND COALESCE(e.ativo, TRUE) = TRUE
        AND lower(modulo_ativo::text) = lower(@Modulo)
@@ -47,7 +47,7 @@ SELECT EXISTS (
 
         public async Task<CardapioEstabelecimentoPublico?> ObterEstabelecimentoPublicoAsync(Guid? idEstabelecimento, string? estabelecimentoSlug)
         {
-            const string sql = @"
+            var sql = @"
 SELECT e.id,
        e.nome_fantasia AS NomeFantasia,
        e.slug,
@@ -68,7 +68,7 @@ SELECT e.id,
        COALESCE(e.pedido_minimo, 0) AS PedidoMinimo,
        COALESCE(e.taxa_entrega_fixa, 0) AS TaxaEntregaFixa,
        COALESCE(e.tempo_preparo_min, 0) AS TempoPreparoMin,
-       e.modulos_ativos::text[] AS ModulosAtivosRaw,
+       " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw,
        e.latitude::double precision AS Latitude,
        e.longitude::double precision AS Longitude,
        e.raio_entrega_km AS RaioEntregaKm

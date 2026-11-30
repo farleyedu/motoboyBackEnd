@@ -100,6 +100,40 @@ public sealed partial class AssinaturaDatabaseTests
     }
 
     [DeliveryDatabaseFact]
+    public async Task NoTesteAGestaoEditaAListaDoTesteSemMexerNaDoPlano()
+    {
+        await using var db = await Banco.Criar(situacao: "teste");
+        // Aplicar um plano ja passa a loja para "ativo": volta ao teste para exercitar as duas listas.
+        await Aplicar(db, "partida");
+        await db.Execute("UPDATE estabelecimentos SET situacao_comercial = 'teste'");
+        var svc = Modulos(db);
+        var situacoes = new SituacaoComercialService(db.Get<NpgsqlDataSource>(), db.Get<IMemoryCache>(), null!);
+
+        // Sem lista, o teste libera tudo.
+        Assert.True(await situacoes.TemModuloAsync(db.Loja, "MAPA"));
+
+        await svc.AlterarAsync(db.Loja, "Remuneracao", new AlterarModuloRequest { Ligado = false }, 1);
+        await svc.AlterarAsync(db.Loja, "Simulador", new AlterarModuloRequest { Ligado = false }, 1);
+        var dto = await svc.AlterarAsync(db.Loja, "Delivery", new AlterarModuloRequest { Ligado = false }, 1);
+
+        Assert.Equal("teste", dto.ListaVigente);
+        Assert.True(dto.TestePersonalizado);
+        Assert.DoesNotContain("Delivery", dto.DoTeste);
+        Assert.False(await situacoes.TemModuloAsync(db.Loja, "DELIVERY"));
+        Assert.True(await situacoes.TemModuloAsync(db.Loja, "MAPA"));
+        Assert.Empty(dto.DesligadosPelaGestao);
+
+        // A lista do plano é outra: editar uma não muda a outra.
+        dto = await svc.AlterarAsync(db.Loja, "Financeiro", new AlterarModuloRequest { Ligado = true, Lista = "plano" }, 1);
+        Assert.Contains("Financeiro", dto.Ligados);
+        Assert.DoesNotContain("Delivery", dto.DoTeste);
+
+        await db.Execute("UPDATE estabelecimentos SET situacao_comercial = 'ativo'");
+        Assert.False(await situacoes.TemModuloAsync(db.Loja, "MAPA"));
+        Assert.True(await situacoes.TemModuloAsync(db.Loja, "FINANCEIRO"));
+    }
+
+    [DeliveryDatabaseFact]
     public async Task ExtraQuePassaAValerReligaOModuloDesligado()
     {
         await using var db = await Banco.Criar(situacao: "ativo");

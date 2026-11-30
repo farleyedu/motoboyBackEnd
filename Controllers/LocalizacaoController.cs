@@ -1,5 +1,4 @@
 using System.Threading.Tasks;
-using APIBack.Attributes;
 using APIBack.Service.Interface;
 using Microsoft.AspNetCore.Mvc;
 
@@ -16,8 +15,9 @@ namespace APIBack.Controllers
             _service = service;
         }
 
+        // Buscar o ponto de um endereco e basico: basta estar logado, com qualquer plano ou fase.
         [HttpGet]
-        [RequirePermission("Delivery", "visualizar")]
+        [APIBack.Attributes.Authorize]
         public async Task<IActionResult> Get([FromQuery] string endereco)
         {
             if (string.IsNullOrWhiteSpace(endereco))

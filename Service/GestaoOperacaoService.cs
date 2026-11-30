@@ -19,9 +19,9 @@ public sealed class GestaoOperacaoService(IGestaoOperacaoRepository repository) 
         || string.Equals(companyRole, "dono", StringComparison.OrdinalIgnoreCase)
         || string.Equals(companyRole, "gerente_empresa", StringComparison.OrdinalIgnoreCase);
 
-    // Loja em teste tem tudo liberado (como TemModuloAsync); fora dele vale a lista de modulos da loja.
+    // Modulos ja chegam como os vigentes na fase da loja (ModulosVigentes, aplicado no repositorio).
     private static bool Tem(OperacaoLojaRow loja, string modulo) =>
-        loja.Situacao == SituacoesComerciais.Teste || loja.Modulos.Contains(modulo, StringComparer.OrdinalIgnoreCase);
+        loja.Modulos.Contains(modulo, StringComparer.OrdinalIgnoreCase);
 
     public async Task<VisaoGeralOperacaoDto> VisaoGeralAsync(int userId, Guid empresaId, string? companyRole, bool superAdmin, bool podeVerIfood, CancellationToken ct = default)
     {
