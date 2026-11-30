@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.DTOs.Delivery;
@@ -38,14 +39,13 @@ namespace APIBack.Acompanhamento.Implantacao
             _acesso.GerarLinkAsync(estabelecimentoId, usuarioId, actorUserId, ct);
 
         /// <summary>Endereco do painel para montar o link do convite; nulo quando nao configurado.</summary>
-        public string? BaseDoPainel
-        {
-            get
-            {
-                var url = _configuration["App:BaseUrl"]?.Trim().TrimEnd('/');
-                return url != null && url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? url : null;
-            }
-        }
+        public string? BaseDoPainel => EnderecoDoPainel(_configuration);
+
+        /// <summary>App:BaseUrl e o endereco da API, nao serve aqui: a pagina de criar senha e do painel.</summary>
+        public static string? EnderecoDoPainel(IConfiguration configuration) =>
+            new[] { configuration["Payments:MercadoPago:PainelUrl"], configuration["Rastreio:PublicBaseUrl"] }
+                .Select(u => u?.Trim().TrimEnd('/'))
+                .FirstOrDefault(u => u != null && u.StartsWith("http", StringComparison.OrdinalIgnoreCase));
 
         public async Task<int> CriarPedidoTesteAsync(Guid estabelecimentoId, int actorUserId, Guid testeId, DadosLojaPedido loja, string telefone, CancellationToken ct)
         {

@@ -2,6 +2,7 @@ using APIBack.Acompanhamento.Fases;
 using APIBack.Acompanhamento.Implantacao;
 using APIBack.Service;
 using APIBack.Service.Interface;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using Xunit;
 using F = APIBack.Acompanhamento.Fases.FasesAcompanhamento;
@@ -108,6 +109,22 @@ public class ImplantacaoTests
         Assert.False(segundo.Criado);
         Assert.Null(segundo.Token);
         c.Acoes.Verify(a => a.CriarUsuarioAsync(It.IsAny<Guid>(), "Mario", "mario@exemplo.com", It.IsAny<string>(), "empresa", 7, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("https://painel.exemplo.com/", null, "https://painel.exemplo.com")]
+    [InlineData(null, "https://rastreio.exemplo.com", "https://rastreio.exemplo.com")]
+    [InlineData(null, "__SET_IN_ENV__", null)]
+    public void Convite_usa_o_endereco_do_painel_e_nunca_o_da_api(string? painel, string? rastreio, string? esperado)
+    {
+        var configuracao = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["App:BaseUrl"] = "https://api.exemplo.com",
+            ["Payments:MercadoPago:PainelUrl"] = painel,
+            ["Rastreio:PublicBaseUrl"] = rastreio
+        }).Build();
+
+        Assert.Equal(esperado, ImplantacaoAcoes.EnderecoDoPainel(configuracao));
     }
 
     [Fact]
