@@ -83,6 +83,8 @@ namespace APIBack.Middleware
             // must not keep revoked grants or access to a disabled membership.
             var motoboyIdentity = string.Equals(payload.TipoAcesso, "motoboy", StringComparison.OrdinalIgnoreCase)
                 && payload.UserId.HasValue && payload.EstabelecimentoId.HasValue;
+            string[]? funcoesDesligadas = null;
+            var funcoesLidas = false;
             if (!payload.IsSuperAdmin && !payload.MotoboySessionId.HasValue && (payload.VinculoId.HasValue || motoboyIdentity))
             {
                 var repository = context.RequestServices.GetRequiredService<APIBack.Automation.Repository.Interface.IEstabelecimentoSelectionRepository>();
@@ -109,7 +111,16 @@ namespace APIBack.Middleware
                     : null;
                 payload.Permissoes = APIBack.Security.EstablishmentPermissions.ResolveForAccess(
                     membership.PermissoesCustomizadas, establishment.ModulosAtivosRaw, companyRole, membership.TipoAcesso);
+                funcoesDesligadas = establishment.FuncoesDesligadas;
+                funcoesLidas = true;
             }
+
+            // Super admin e acesso sem vinculo proprio: as funcoes desligadas da loja valem do mesmo jeito.
+            if (!funcoesLidas && !payload.MotoboySessionId.HasValue && payload.EstabelecimentoId is Guid lojaDaSessao &&
+                context.RequestServices.GetService<APIBack.Automation.Repository.Interface.IEstabelecimentoSelectionRepository>() is { } lojas)
+                funcoesDesligadas = (await lojas.ObterEstabelecimentoDetalheAsync(lojaDaSessao))?.FuncoesDesligadas;
+            if (funcoesDesligadas is { Length: > 0 })
+                payload.Permissoes = APIBack.Security.EstablishmentPermissions.SemFuncoes(payload.Permissoes, funcoesDesligadas);
 
             var allowEndedOperationalSession =
                 HttpMethods.IsDelete(context.Request.Method) &&
@@ -146,6 +157,7 @@ namespace APIBack.Middleware
             context.Items["TipoAcesso"] = payload.TipoAcesso;
             context.Items["VinculoId"] = payload.VinculoId;
             context.Items["Permissoes"] = payload.Permissoes;
+            context.Items[APIBack.Service.FuncoesDaLoja.ItemContexto] = funcoesDesligadas;
 
         }
 

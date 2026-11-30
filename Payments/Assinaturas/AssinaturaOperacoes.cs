@@ -53,6 +53,7 @@ SELECT {AssinaturaSql.ColunasCobranca} FROM comercial_cobranca WHERE id_ciclo = 
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE comercial_cobranca SET status = 'cancelada', cancelada_em = NOW(), cancelada_por = @U, cancelamento_motivo = @M, versao = versao + 1, updated_at = NOW()
  WHERE id = @Id AND status IN ('aberta', 'processando')", new { c.Id, U = usuarioId, M = motivo }, tx, cancellationToken: ct));
+            await LiberacoesSql.AoCancelarCobrancaAsync(cx, tx, c, usuarioId, ct);
             if (devolverAgrupadas && c.DividaValor > 0)
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE comercial_cobranca SET status = 'aberta', meio = NULL, cancelada_em = NULL, cancelada_por = NULL, cancelamento_motivo = NULL, agrupada_em = NULL,
@@ -91,11 +92,13 @@ UPDATE comercial_cobranca SET status = 'cancelada', cancelada_em = NOW(), cancel
             ciclo.Periodicidade = periodicidade;
             ciclo.Preco = preco;
             ciclo.Fim = fim;
-            ciclo.Status = preco + divida > 0 ? "a_pagar" : "pago";
+            await LiberacoesSql.LigarAoCicloAsync(cx, tx, a.IdEstabelecimento, ciclo.Id, plano, preco, periodicidade, ciclo.Inicio, ct);
+            var itens = await LiberacoesSql.ItensDoCicloAsync(cx, tx, ciclo.Id, ct);
+            ciclo.Status = preco + divida + itens > 0 ? "a_pagar" : "pago";
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE assinatura_ciclo SET plano_chave = @PlanoChave, periodicidade = @Periodicidade, preco = @Preco, fim = @Fim, status = @Status, updated_at = NOW()
  WHERE id = @Id", new { ciclo.Id, ciclo.PlanoChave, ciclo.Periodicidade, ciclo.Preco, ciclo.Fim, ciclo.Status }, tx, cancellationToken: ct));
-            if (preco + divida <= 0) return true;
+            if (preco + divida + itens <= 0) return true;
 
             var meio = mesmaPeriodicidade && a.RenovacaoAutomatica && a.MpPreapprovalStatus == "authorized" ? "cartao_recorrente" : null;
             var nova = await AssinaturaSql.NovaCobrancaDoCicloAsync(cx, tx, a, ciclo, await NomeDoPlanoAsync(cx, tx, plano, ct), preco + divida, vencimento, meio, ct,
@@ -177,6 +180,8 @@ SELECT MAX(ci.numero) FROM assinatura_ciclo ci WHERE ci.id_assinatura = @A AND c
             var temTroca = a.MudancaPlano != null;
             var plano = a.MudancaPlano ?? a.PlanoChave;
             var preco = temTroca ? a.MudancaPreco ?? a.Preco : a.Preco;
+            if (!temTroca)
+                preco = await LiberacoesSql.PrecoDoPlanoAsync(cx, tx, a.IdEstabelecimento, plano, preco, fimAtual, ct);
             (DateOnly Inicio, DateOnly Fim) datas = periodicidade == a.Periodicidade
                 ? CicloDatas.Ciclo(a.Ancora.Value, numero - a.AncoraCiclo + 1, periodicidade)
                 : CicloDatas.Ciclo(FusoComercial.Data(fimAtual), 1, periodicidade);
@@ -425,6 +430,9 @@ UPDATE assinatura SET status = 'encerrada', encerrada_em = NOW(), encerramento_m
        mudanca_plano = NULL, mudanca_periodicidade = NULL, mudanca_preco = NULL, versao = versao + 1, updated_at = NOW()
  WHERE id = @A;", new { A = a.Id, E = a.AtivadaEm == null ? Encerramentos.AntesDoPagamento : encerramento, U = usuarioId, M = motivo }, tx, cancellationToken: ct));
             await AssinaturaSql.RecalcularFinanceiroAsync(cx, tx, a.Id, agora, ct);
+            if (a.AtivadaEm != null)
+                await AssinaturaSql.AvisarAsync(cx, tx, a.IdEstabelecimento, null, $"encerrada:{a.Id:N}", "encerrada",
+                    "Sua assinatura terminou. O histórico continua aqui; assine de novo quando quiser.", ct);
         }
 
         /// <summary>Desfaz o cancelamento e já gera a próxima fatura, se estiver na hora.</summary>
@@ -518,15 +526,16 @@ UPDATE assinatura SET status = 'ativa', ativada_em = COALESCE(ativada_em, NOW())
                 new { plano, periodicidade, preco, primeiraCobranca }, ct);
         }
 
-        private static async Task IniciarCicloAsync(NpgsqlConnection cx, NpgsqlTransaction tx, AssinaturaRow a, string nomePlano, int numero, DateOnly inicio,
-            CancellationToken ct)
+        /// <summary>Com <paramref name="aplicado"/> falso o plano só entra na loja quando o ciclo for pago.</summary>
+        internal static async Task IniciarCicloAsync(NpgsqlConnection cx, NpgsqlTransaction tx, AssinaturaRow a, string nomePlano, int numero, DateOnly inicio,
+            CancellationToken ct, bool aplicado = true)
         {
             var (ini, fim) = CicloDatas.Ciclo(inicio, 1, a.Periodicidade);
             var ciclo = await AssinaturaSql.CriarCicloAsync(cx, tx, a, numero, a.PlanoChave, nomePlano, a.Periodicidade, a.Preco, ini, fim, null, ct);
             await cx.ExecuteAsync(new CommandDefinition(@"
-UPDATE assinatura_ciclo SET aplicado_em = NOW() WHERE id = @C;
+UPDATE assinatura_ciclo SET aplicado_em = CASE WHEN @Aplicado THEN NOW() END WHERE id = @C;
 UPDATE assinatura SET ancora = @Ancora, ancora_ciclo = @N, id_ciclo_atual = @C, periodo_inicio = @Ini, periodo_fim = @Fim, versao = versao + 1, updated_at = NOW()
- WHERE id = @A;", new { Ancora = inicio, N = ciclo.Numero, C = ciclo.Id, Ini = ciclo.Inicio, Fim = ciclo.Fim, A = a.Id }, tx, cancellationToken: ct));
+ WHERE id = @A;", new { Ancora = inicio, N = ciclo.Numero, C = ciclo.Id, Ini = ciclo.Inicio, Fim = ciclo.Fim, A = a.Id, Aplicado = aplicado }, tx, cancellationToken: ct));
         }
 
         /// <summary>Mudança imediata numa assinatura ativa, sem cobrar diferença: o que ainda não venceu passa a ter o plano novo.</summary>

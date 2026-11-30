@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using APIBack.DTOs.Common;
+using APIBack.Extensions;
 using APIBack.Hubs;
 using APIBack.Service;
 using Microsoft.AspNetCore.Http;
@@ -39,7 +40,27 @@ namespace APIBack.Controllers
                 return BadRequest(ApiResponse<object>.Fail("Selecione um estabelecimento.", "ESTABELECIMENTO_NAO_SELECIONADO"));
             Response.Headers.CacheControl = "no-store";
             var dto = await _prontidao.ObterAsync(CurrentEstabelecimentoId.Value, visaoGestao: false, HttpContext.RequestAborted);
-            return dto == null ? NotFound(ApiResponse<object>.Fail("Estabelecimento não encontrado.")) : Ok(ApiResponse<ProntidaoDto>.Ok(dto));
+            return dto == null ? NotFound(ApiResponse<object>.Fail("Estabelecimento não encontrado."))
+                : Ok(ApiResponse<ProntidaoDto>.Ok(ProntidaoRegras.ComQuemPode(dto, (m, a) => HttpContext.TemPermissao(m, a), CurrentIsSuperAdmin)));
+        }
+
+        /// <summary>Fase, modulos em vigor e o que muda no plano, da loja do token.</summary>
+        [HttpGet("api/v2/comercial/modulos")]
+        public async Task<IActionResult> MeusModulos([FromServices] IModulosDaLojaService modulos)
+        {
+            if (!CurrentUserId.HasValue) return UnauthorizedResponse();
+            if (!CurrentEstabelecimentoId.HasValue)
+                return BadRequest(ApiResponse<object>.Fail("Selecione um estabelecimento.", "ESTABELECIMENTO_NAO_SELECIONADO"));
+            Response.Headers.CacheControl = "no-store";
+            try
+            {
+                return Ok(ApiResponse<ModulosDaMinhaLojaDto>.Ok(
+                    await modulos.ObterDaLojaAsync(CurrentEstabelecimentoId.Value, HttpContext.RequestAborted)));
+            }
+            catch (ModuloDaLojaException ex)
+            {
+                return StatusCode(ex.Status, ApiResponse<object>.Fail(ex.Message, ex.Codigo, ex.Detalhes));
+            }
         }
 
         /// <summary>Prontidao vista pela Gestao: inclui o detalhe da infraestrutura.</summary>
@@ -50,7 +71,8 @@ namespace APIBack.Controllers
             if (!CurrentIsSuperAdmin) return ForbiddenResponse();
             Response.Headers.CacheControl = "no-store";
             var dto = await _prontidao.ObterAsync(id, visaoGestao: true, HttpContext.RequestAborted);
-            return dto == null ? NotFound(ApiResponse<object>.Fail("Estabelecimento não encontrado.")) : Ok(ApiResponse<ProntidaoDto>.Ok(dto));
+            return dto == null ? NotFound(ApiResponse<object>.Fail("Estabelecimento não encontrado."))
+                : Ok(ApiResponse<ProntidaoDto>.Ok(ProntidaoRegras.ComQuemPode(dto, (m, a) => HttpContext.TemPermissao(m, a), superAdmin: true)));
         }
 
         /// <summary>

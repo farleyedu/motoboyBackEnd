@@ -11,11 +11,14 @@ namespace APIBack.Payments.Assinaturas
             services.AddScoped<IMercadoPagoPreapprovalClient, MercadoPagoPreapprovalClient>();
             services.AddScoped<IAssinaturaService, AssinaturaService>();
             services.AddScoped<IGestaoAssinaturaService, GestaoAssinaturaService>();
+            services.AddScoped<ILiberacoesService, LiberacoesService>();
             services.AddScoped<IPagamentoEfeitoHandler, AssinaturaPagamentoEfeito>();
             services.AddScoped<IPagamentoEfeitoHandler, CompraExtraPagamentoEfeito>();
             services.AddScoped<AssinaturaWebhookHandler>();
             services.AddScoped<IMercadoPagoTopicoHandler>(sp => sp.GetRequiredService<AssinaturaWebhookHandler>());
             services.AddHostedService<AssinaturaWorker>();
+            services.AddScoped<IEnviosService, EnviosService>();
+            services.AddHostedService<APIBack.Hubs.ChamadosTempoRealWorker>();
             return services;
         }
     }

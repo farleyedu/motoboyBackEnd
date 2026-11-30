@@ -348,7 +348,11 @@ VALUES (@Id, @Loja, 'compra_extra', @C, @D, @V, NOW(), @K, @Expira)", new
                 if (c.Status != StatusCobrancaComercial.Cancelada)
                 {
                     await AssinaturaOperacoes.CancelarCobrancaAsync(cx, tx, c, MotivosCancelamentoCobranca.Gestao, usuarioId, ct);
-                    if (c.Tipo == TiposCobranca.Ciclo && c.IdCiclo.HasValue) await DispensarCicloAsync(cx, tx, c, usuarioId, ct);
+                    if (c.Tipo == TiposCobranca.Ciclo && c.IdCiclo.HasValue)
+                    {
+                        await DispensarCicloAsync(cx, tx, c, usuarioId, ct);
+                        await LiberacoesSql.AoPagarAsync(cx, tx, c.Id, usuarioId, ct);
+                    }
                     await RegistrarAsync(cx, tx, loja, usuarioId, "cobranca_cancelada", r.Motivo, $"{c.Descricao} · {Proporcional.Brl(c.Valor)}", ct);
                 }
                 await tx.CommitAsync(ct);
@@ -393,7 +397,7 @@ VALUES (@Id, @Loja, 'compra_extra', @C, @D, @V, NOW(), @K, @Expira)", new
                 // Numa tentativa de upgrade ou extra, o novo dia é o último para pagar. Na cobrança com dívida somada, a dívida passa a contar dele.
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE comercial_cobranca SET vencimento = @Venc,
-       expira_em = CASE WHEN tipo = 'ciclo' THEN NULL ELSE @FimDoDia END,
+       expira_em = CASE WHEN tipo IN ('ciclo', 'liberacao') THEN NULL ELSE @FimDoDia END,
        divida_desde = CASE WHEN divida_valor > 0 THEN @Venc ELSE divida_desde END,
        versao = versao + 1, updated_at = NOW() WHERE id = @Id",
                     new { c.Id, Venc = FusoComercial.InicioDoDia(dia), FimDoDia = FusoComercial.InicioDoDia(dia.AddDays(1)) }, tx, cancellationToken: ct));
@@ -505,7 +509,7 @@ UPDATE comercial_cobranca SET excedente_devolvido = valor_excedente, excedente_d
             return Periodicidades.Valida(p) ? p : throw PagamentoException.Invalida("Escolha mensal ou anual.", "periodicidade");
         }
 
-        private static async Task TravarLojaAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, CancellationToken ct)
+        internal static async Task TravarLojaAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, CancellationToken ct)
         {
             if (await cx.ExecuteScalarAsync<int?>(new CommandDefinition("SELECT 1 FROM estabelecimentos WHERE id = @Loja FOR UPDATE", new { Loja = loja }, tx,
                     cancellationToken: ct)) == null)
@@ -533,7 +537,7 @@ UPDATE comercial_cobranca SET excedente_devolvido = valor_excedente, excedente_d
         }
 
         /// <summary>Quem e quando, na auditoria dos pagamentos e na linha do tempo da loja.</summary>
-        private static async Task RegistrarAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, int? usuarioId, string acao, string? motivo, string? detalhe,
+        internal static async Task RegistrarAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, int? usuarioId, string acao, string? motivo, string? detalhe,
             CancellationToken ct)
         {
             motivo = Cortar(motivo);

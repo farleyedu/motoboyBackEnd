@@ -48,6 +48,7 @@ namespace APIBack.Service
             public Guid? IdTipoEstabelecimento { get; set; }
             public string? PlanoComercial { get; set; }
             public string[]? Modulos { get; set; }
+            public bool TesteConfirmado { get; set; }
             public string? Logradouro { get; set; }
             public string? Numero { get; set; }
             public string? Bairro { get; set; }
@@ -87,7 +88,8 @@ namespace APIBack.Service
         {
             var loja = await c.QuerySingleOrDefaultAsync<LojaRow>(new CommandDefinition(@"
 SELECT e.situacao_comercial AS SituacaoComercial, e.teste_termina_em AS TesteTerminaEm, e.id_tipo_estabelecimento AS IdTipoEstabelecimento,
-       e.plano_comercial AS PlanoComercial, e.modulos_ativos::text[] AS Modulos,
+       e.plano_comercial AS PlanoComercial, " + ModulosVigentes.Sql("e") + @"::text[] AS Modulos,
+       (to_jsonb(e) ->> 'modulos_teste_confirmado_em') IS NOT NULL AS TesteConfirmado,
        e.logradouro AS Logradouro, e.numero AS Numero, e.bairro AS Bairro, e.cidade AS Cidade, e.uf AS Uf, e.cep AS Cep,
        e.latitude::double precision AS Latitude, e.longitude::double precision AS Longitude, e.raio_entrega_km AS RaioEntregaKm,
        e.taxa_entrega_fixa AS TaxaEntregaFixa, e.taxa_entrega_por_km AS TaxaEntregaPorKm, e.tempo_preparo_min AS TempoPreparoMin,
@@ -103,6 +105,7 @@ SELECT e.situacao_comercial AS SituacaoComercial, e.teste_termina_em AS TesteTer
                 TipoEstabelecimentoId = loja.IdTipoEstabelecimento,
                 PlanoComercial = loja.PlanoComercial,
                 Modulos = loja.Modulos ?? Array.Empty<string>(),
+                TesteConfirmado = loja.TesteConfirmado,
                 Logradouro = loja.Logradouro, Numero = loja.Numero, Bairro = loja.Bairro, Cidade = loja.Cidade, Uf = loja.Uf, Cep = loja.Cep,
                 Latitude = loja.Latitude, Longitude = loja.Longitude, RaioEntregaKm = loja.RaioEntregaKm,
                 TaxaEntregaFixa = loja.TaxaEntregaFixa, TaxaEntregaPorKm = loja.TaxaEntregaPorKm, TempoPreparoMin = loja.TempoPreparoMin,

@@ -47,6 +47,9 @@ public sealed class ChamadosHttpTests
         public Task<(ChamadoDto Chamado, IReadOnlyList<ChamadoMensagemDto> Mensagens)> ObterAsync(long id, Guid? loja, CancellationToken ct = default) => throw new NotSupportedException();
         public Task MudarStatusAsync(long id, string status, CancellationToken ct = default) => throw new NotSupportedException();
         public Task AvaliarAsync(long id, Guid loja, short nota, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task EncerrarAsync(long id, Guid? loja, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task MarcarLidoAsync(long id, Guid loja, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<ChamadoAbertoDto>> AbertosAsync(Guid loja, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static byte[] Png(int largura = 40, int altura = 30)

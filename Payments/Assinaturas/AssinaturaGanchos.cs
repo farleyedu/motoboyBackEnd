@@ -136,6 +136,7 @@ UPDATE comercial_cobranca SET status = 'aberta', meio = NULL, versao = versao + 
             }
             await PagamentoAuditoria.RegistrarAsync(cx, tx, a.IdEstabelecimento, "assinatura", a.Id.ToString(), "preapproval_status", ator, null,
                 new { de = a.MpPreapprovalStatus, para = pre.Status, preapproval = pre.Id }, ct);
+            if (pre.Status == "authorized") await ConversasDeCobranca.AoCadastrarCartaoAsync(cx, tx, a.IdEstabelecimento, ct);
             await tx.CommitAsync(ct);
             return ("processado", null);
         }

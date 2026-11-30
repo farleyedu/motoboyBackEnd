@@ -12,7 +12,8 @@ public static class EstablishmentPermissions
     private static readonly HashSet<string> Administrative = new(StringComparer.OrdinalIgnoreCase)
         { "Configuracoes", "Usuarios", "Estabelecimentos", "Empresas" };
 
-    public static Dictionary<string, List<string>> Resolve(string? json, string[]? modules)
+    public static Dictionary<string, List<string>> Resolve(string? json, string[]? modules,
+        IReadOnlyCollection<string>? funcoesDesligadas = null)
     {
         Dictionary<string, List<string>> permissions;
         try
@@ -23,14 +24,25 @@ public static class EstablishmentPermissions
         catch (JsonException) { permissions = new(); }
         var active = EstabelecimentoModuleMapper.ToUiModules(string.Empty, modules)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return CardapioPermissionBridge.Apply(permissions, active.ToArray())
+        var resolvidas = CardapioPermissionBridge.Apply(permissions, active.ToArray())
             .Where(p => Administrative.Contains(p.Key) || active.Contains(p.Key) || IsOrderOperation(p.Key, active)
                 || IsGestaoArea(p.Key, active))
             .ToDictionary(p => p.Key, p => StripActionsOfInactiveModules(p.Key, p.Value, active), StringComparer.OrdinalIgnoreCase);
+        return SemFuncoes(resolvidas, funcoesDesligadas);
+    }
+
+    /// <summary>Tira das permissoes as funcoes desligadas na loja: valem para todos os papeis.</summary>
+    public static Dictionary<string, List<string>> SemFuncoes(Dictionary<string, List<string>> permissions,
+        IReadOnlyCollection<string>? funcoesDesligadas)
+    {
+        if (permissions == null || funcoesDesligadas is not { Count: > 0 }) return permissions!;
+        return permissions.ToDictionary(p => p.Key,
+            p => p.Value.Where(acao => !FuncoesDaLoja.Contem(funcoesDesligadas, p.Key, acao)).ToList(),
+            StringComparer.OrdinalIgnoreCase);
     }
 
     public static Dictionary<string, List<string>> ResolveForAccess(string? json, string[]? modules,
-        string? companyRole, string? establishmentRole)
+        string? companyRole, string? establishmentRole, IReadOnlyCollection<string>? funcoesDesligadas = null)
     {
         var normalizedCompanyRole = RoleCatalog.Normalize(companyRole);
         var normalizedEstablishmentRole = RoleCatalog.Normalize(establishmentRole);
@@ -38,7 +50,7 @@ public static class EstablishmentPermissions
         var isEstablishmentManager = normalizedEstablishmentRole == "gerente_estabelecimento";
 
         if (!isCompanyManager && !isEstablishmentManager)
-            return Resolve(json, modules);
+            return Resolve(json, modules, funcoesDesligadas);
 
         var active = EstabelecimentoModuleMapper.ToUiModules(string.Empty, modules)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -57,7 +69,7 @@ public static class EstablishmentPermissions
             permissions[entry.Key] = StripActionsOfInactiveModules(entry.Key, entry.Value.ToList(), active);
         }
 
-        return permissions;
+        return SemFuncoes(permissions, funcoesDesligadas);
     }
 
     // A permissao "Delivery" e a da operacao de pedidos (ver, criar, editar, imprimir, cancelar): vale para toda loja com

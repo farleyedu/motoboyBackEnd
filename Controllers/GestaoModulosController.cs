@@ -21,6 +21,14 @@ namespace APIBack.Controllers
         public Task<IActionResult> Alterar(Guid id, string modulo, [FromBody] AlterarModuloRequest? body) =>
             Gestao(() => _service.AlterarAsync(id, modulo, body ?? new AlterarModuloRequest(), CurrentUserId, HttpContext.RequestAborted));
 
+        [HttpPost("api/gestao/estabelecimentos/{id:guid}/modulos/teste/confirmar")]
+        public Task<IActionResult> ConfirmarTeste(Guid id, [FromBody] ConfirmarTesteRequest? body) =>
+            Gestao(() => _service.ConfirmarTesteAsync(id, body ?? new ConfirmarTesteRequest(), CurrentUserId, HttpContext.RequestAborted));
+
+        [HttpPut("api/gestao/estabelecimentos/{id:guid}/funcoes/{chave}")]
+        public Task<IActionResult> AlterarFuncao(Guid id, string chave, [FromBody] AlterarModuloRequest? body) =>
+            Gestao(() => _service.AlterarFuncaoAsync(id, chave, body ?? new AlterarModuloRequest(), CurrentUserId, HttpContext.RequestAborted));
+
         private async Task<IActionResult> Gestao(Func<Task<ModulosDaLojaDto>> acao)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();

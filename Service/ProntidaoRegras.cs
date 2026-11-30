@@ -6,7 +6,7 @@ namespace APIBack.Service
 {
     public sealed record ProntidaoItemDto(
         string Codigo, string Grupo, string Titulo, string Status, bool Bloqueia, string Mensagem,
-        string ComoResolver, string QuemResolve, CorrecaoDto Correcao);
+        string ComoResolver, string QuemResolve, CorrecaoDto Correcao, bool PodeResolver = false);
 
     /// <summary>
     /// pendenciasBloqueantes e a QUANTIDADE de itens obrigatorios que faltam. percentual = itens obrigatorios ok / itens obrigatorios
@@ -31,7 +31,10 @@ namespace APIBack.Service
         public DateTimeOffset? TesteTerminaEm { get; set; }
         public Guid? TipoEstabelecimentoId { get; set; }
         public string? PlanoComercial { get; set; }
+        /// <summary>Modulos da lista em vigor (<see cref="ModulosVigentes"/>).</summary>
         public IReadOnlyCollection<string> Modulos { get; set; } = Array.Empty<string>();
+        /// <summary>A confirmacao "Modulos do teste" da implantacao.</summary>
+        public bool TesteConfirmado { get; set; }
         public int ResponsaveisAtivos { get; set; }
         public int ResponsaveisComSenha { get; set; }
         public string? Logradouro { get; set; }
@@ -144,15 +147,18 @@ namespace APIBack.Service
             var itens = new List<ProntidaoItemDto>();
             var cardapioWeb = TemModulo(d, "CARDAPIOWEB");
             var delivery = TemModulo(d, "DELIVERY");
+            var pedidos = TemModulo(d, "PEDIDOS");
+            var cardapio = cardapioWeb || TemModulo(d, "CARDAPIO");
             var whatsappRecebendo = WhatsappEstaRecebendo(d.Canais);
 
             // ---- Obrigatorios ----
             Add(itens, TipoEstabelecimento, "negocio", "Tipo de estabelecimento", d.TipoEstabelecimentoId.HasValue && d.TipoEstabelecimentoId != Guid.Empty,
                 "O tipo de estabelecimento está definido.", "O tipo de estabelecimento (restaurante, loja…) ainda não foi definido.",
                 "Peça à Zippy para definir o tipo de estabelecimento da loja.", QuemResolve.Zippy, new CorrecaoDto());
-            Add(itens, PlanoModulos, "negocio", "Plano e módulos", d.Modulos.Count > 0 && (Preenchido(d.PlanoComercial) || d.Situacao == SituacoesComerciais.Ativo),
-                "O plano e os módulos da loja estão definidos.", "O plano ou os módulos da loja ainda não foram definidos.",
-                "Peça à Zippy para definir o plano e os módulos da loja.", QuemResolve.Zippy, new CorrecaoDto());
+            Add(itens, PlanoModulos, "negocio", "Módulos do teste confirmados",
+                d.Situacao != SituacoesComerciais.Implantacao || d.TesteConfirmado,
+                "Os módulos do teste estão confirmados.", "Os módulos do teste da loja ainda não foram confirmados.",
+                "Peça à Zippy para confirmar os módulos do teste.", QuemResolve.Zippy, new CorrecaoDto());
             Add(itens, GerenteSenha, "equipe", "Gerente com senha", d.ResponsaveisAtivos > 0 && d.ResponsaveisComSenha > 0,
                 "O gerente já definiu a própria senha.",
                 d.ResponsaveisAtivos == 0 ? "A loja ainda não tem um gerente cadastrado." : "O gerente ainda não definiu a senha de acesso.",
@@ -175,11 +181,11 @@ namespace APIBack.Service
                 d.RaioEntregaKm is > 0 ? $"A loja entrega até {d.RaioEntregaKm:0.##} km." : $"A loja entrega por {d.ZonasAtivas} zona(s) de entrega.",
                 "A loja não tem raio nem zona de entrega (o raio precisa ser maior que zero).",
                 "Informe o raio de entrega, em km, ou desenhe uma zona em Configurações > Delivery.",
-                QuemResolve.Loja, CorrecaoDto.Config("delivery"));
+                QuemResolve.Loja, CorrecaoDto.Config("delivery"), naoSeAplica: !delivery);
             Add(itens, ProdutoVendavel, "cardapio", "Produto para vender", d.ProdutosVendaveis > 0,
                 $"A loja tem {d.ProdutosVendaveis} produto(s) à venda.", "Nenhum produto ativo, disponível e com preço maior que zero.",
                 "Cadastre ao menos um produto ativo, disponível e com preço no Cardápio.",
-                QuemResolve.Loja, CorrecaoDto.Pagina("/apps/cardapio"));
+                QuemResolve.Loja, CorrecaoDto.Pagina("/apps/cardapio"), naoSeAplica: !cardapio);
             Add(itens, CardapioWeb, "cardapio", "Cardápio web publicado", d.CardapioWebConfigurado && d.CardapioWebPublicado,
                 "O cardápio web está configurado e publicado.",
                 d.CardapioWebConfigurado ? "O cardápio web está configurado, mas ainda não foi publicado." : "O cardápio web ainda não foi configurado.",
@@ -190,7 +196,8 @@ namespace APIBack.Service
                 "O WhatsApp da loja está recebendo mensagens.",
                 d.Canais.Count == 0 ? "A loja ainda não tem um número de WhatsApp conectado." : "O WhatsApp da loja ainda não recebeu nenhuma mensagem.",
                 "Conecte o número de WhatsApp e mande uma mensagem de teste em Configurações > Atendimento > Números.",
-                QuemResolve.Loja, CorrecaoDto.Config("atendimento", "numeros"), bloqueia: cardapioWeb);
+                QuemResolve.Loja, CorrecaoDto.Config("atendimento", "numeros"),
+                naoSeAplica: !(cardapioWeb || TemModulo(d, "WHATSAPP")), bloqueia: cardapioWeb);
 
             // ---- Infraestrutura ----
             AddInfra(itens, d, cardapioWeb || TemModulo(d, "WHATSAPP"), visaoGestao);
@@ -203,15 +210,18 @@ namespace APIBack.Service
                 QuemResolve.Loja, CorrecaoDto.Config("delivery"), naoSeAplica: !delivery);
             Add(itens, "tempo_preparo", "delivery", "Tempo de preparo", (d.TempoPreparoMin ?? 0) > 0,
                 "O tempo de preparo está definido.", "O tempo de preparo não foi informado.",
-                "Informe o tempo médio de preparo em Configurações > Delivery.", QuemResolve.Loja, CorrecaoDto.Config("delivery"));
+                "Informe o tempo médio de preparo em Configurações > Delivery.", QuemResolve.Loja, CorrecaoDto.Config("delivery"),
+                naoSeAplica: !pedidos);
             Add(itens, "pedido_minimo", "delivery", "Pedido mínimo", (d.PedidoMinimo ?? 0) > 0,
                 "O pedido mínimo está definido.", "Sem pedido mínimo: a loja aceita pedidos de qualquer valor.",
-                "Se quiser, defina o pedido mínimo em Configurações > Delivery.", QuemResolve.Loja, CorrecaoDto.Config("delivery"));
+                "Se quiser, defina o pedido mínimo em Configurações > Delivery.", QuemResolve.Loja, CorrecaoDto.Config("delivery"),
+                naoSeAplica: !pedidos);
             Add(itens, "categorias_imagens", "cardapio", "Categorias e imagens",
                 d.Categorias > 0 && d.ProdutosComImagem > 0,
                 "O cardápio tem categorias e produtos com foto.",
                 d.Categorias == 0 ? "O cardápio ainda não tem categorias." : "Nenhum produto tem foto.",
-                "Organize os produtos em categorias e coloque fotos no Cardápio.", QuemResolve.Loja, CorrecaoDto.Pagina("/apps/cardapio"));
+                "Organize os produtos em categorias e coloque fotos no Cardápio.", QuemResolve.Loja, CorrecaoDto.Pagina("/apps/cardapio"),
+                naoSeAplica: !cardapio);
             Add(itens, "nome_publico", "cardapio", "Nome público do cardápio web", Preenchido(d.NomePublico),
                 "O nome público do cardápio web está definido.", "O cardápio web ainda não tem nome público.",
                 "Defina o nome público no cardápio web.", QuemResolve.Loja, CorrecaoDto.Pagina("/apps/cardapioweb"), naoSeAplica: !cardapioWeb);
@@ -264,6 +274,43 @@ namespace APIBack.Service
             new(prontidao.Percentual, prontidao.PodeComecarAOperar, prontidao.PendenciasBloqueantes,
                 prontidao.Itens.Where(i => i.Bloqueia && i.Status == Pendente).Take(3).Select(i => i.Titulo).ToList());
 
+        /// <summary>Permissoes (qualquer uma) que deixam a pessoa da loja resolver cada item.</summary>
+        private static readonly IReadOnlyDictionary<string, (string Modulo, string Acao)[]> PermissoesDoItem =
+            new Dictionary<string, (string, string)[]>(StringComparer.Ordinal)
+            {
+                [GerenteSenha] = new[] { ("Configuracoes", "editar") },
+                [Endereco] = new[] { ("Configuracoes", "editar"), ("Delivery", "configurar") },
+                [Coordenada] = new[] { ("Configuracoes", "editar"), ("Delivery", "configurar") },
+                [HorarioSemanal] = new[] { ("Configuracoes", "editar"), ("Delivery", "configurar") },
+                [RaioEntrega] = new[] { ("Delivery", "configurar") },
+                [ProdutoVendavel] = new[] { ("Cardapio", "criar"), ("Cardapio", "editar") },
+                [CardapioWeb] = new[] { ("CardapioWeb", "publicar") },
+                [WhatsappRecebendo] = new[] { ("WhatsApp", "configurar") },
+                ["taxa_entrega"] = new[] { ("Delivery", "configurar") },
+                ["tempo_preparo"] = new[] { ("Delivery", "configurar") },
+                ["pedido_minimo"] = new[] { ("Delivery", "configurar") },
+                ["categorias_imagens"] = new[] { ("Cardapio", "criar"), ("Cardapio", "editar") },
+                ["nome_publico"] = new[] { ("CardapioWeb", "configurar") },
+                ["marca"] = new[] { ("Configuracoes", "editar") },
+                ["contato"] = new[] { ("Configuracoes", "editar") },
+                ["ifood"] = new[] { ("Delivery", "integracao_ifood") },
+                ["impressao"] = new[] { ("Delivery", "configurar_impressao") },
+                ["equipe"] = new[] { ("Configuracoes", "editar") },
+                ["motoboys"] = new[] { ("Delivery", "gestao_motoboy") },
+                ["remuneracao_padrao"] = new[] { ("Delivery", "gestao_motoboy") },
+            };
+
+        /// <summary>Marca em cada item se quem pede consegue resolver. A Zippy resolve o que e da loja e da Zippy; infra, ninguem pelo painel.</summary>
+        public static ProntidaoDto ComQuemPode(ProntidaoDto prontidao, Func<string, string, bool> tem, bool superAdmin) =>
+            prontidao with
+            {
+                Itens = prontidao.Itens.Select(i => i with
+                {
+                    PodeResolver = i.QuemResolve != QuemResolve.Infra && (superAdmin ||
+                        (i.QuemResolve == QuemResolve.Loja && PermissoesDoItem.TryGetValue(i.Codigo, out var p) && p.Any(x => tem(x.Modulo, x.Acao))))
+                }).ToList()
+            };
+
         /// <summary>As pendencias obrigatorias, em formato de erro (para 422 e 403 com a lista e o caminho).</summary>
         public static IReadOnlyList<PendenciaErroDto> Pendencias(ProntidaoDto prontidao, int? max = null)
         {
@@ -286,7 +333,7 @@ namespace APIBack.Service
         {
             var verificacoes = new (string Codigo, string Titulo, bool Ok, bool Aplica, string Variavel)[]
             {
-                ("infra_delivery_tracking", "Rastreamento do delivery", d.InfraDeliveryTracking, true, "DeliveryTracking__Enabled"),
+                ("infra_delivery_tracking", "Rastreamento do delivery", d.InfraDeliveryTracking, TemModulo(d, "DELIVERY"), "DeliveryTracking__Enabled"),
                 ("infra_google_maps", "Chave do Google Maps", d.InfraMapsApiKey, true, "Google__MapsApiKey"),
                 ("infra_chave_token", "Chave de cifra dos tokens do WhatsApp", d.InfraChaveToken, usaWhatsapp, "Atendimento__ChaveToken"),
                 ("infra_cardapio_base_url", "Endereço público do cardápio", d.InfraCardapioBaseUrl, usaWhatsapp, "Atendimento__CardapioBaseUrl"),

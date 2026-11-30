@@ -188,6 +188,10 @@ INSERT INTO estabelecimentos VALUES (@A, 'Loja A'), (@B, 'Loja B');
 INSERT INTO usuario VALUES (1, 'Maria'), (2, 'João'), (9, 'Suporte');", new { A = db.LojaA, B = db.LojaB });
             await db.Execute(Sql("20261028_03_chamados.sql"));
             await db.Execute(Sql("20261028_04_chamado_anexos.sql"));
+            // O chamado aponta para a cobranca: so as colunas que ele le.
+            await db.Execute("CREATE TABLE comercial_cobranca (id uuid PRIMARY KEY, valor numeric(12,2), vencimento timestamptz, status text)");
+            await db.Execute(Sql("20261217_03_cobranca_no_chat.sql").Replace("INSERT INTO delivery_tracking_schema_versions (version)\r\nVALUES ('20261217_03_cobranca_no_chat')\r\nON CONFLICT (version) DO NOTHING;", "")
+                .Replace("INSERT INTO delivery_tracking_schema_versions (version)\nVALUES ('20261217_03_cobranca_no_chat')\nON CONFLICT (version) DO NOTHING;", ""));
             db.Service = db.NovoServico();
             return db;
         }

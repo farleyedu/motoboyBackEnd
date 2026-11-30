@@ -26,6 +26,15 @@ namespace APIBack.Middleware
 
         public async Task InvokeAsync(HttpContext context, IConfiguration configuration, ILogger<ModuloPorRotaMiddleware> logger)
         {
+            // Funcao desligada na loja: sempre barra, independente do modo de modulos.
+            foreach (var funcao in FuncoesDaLoja.PorRota(context.Request.Path.Value, context.Request.Method))
+            {
+                if (!context.FuncaoDesligada(funcao)) continue;
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { success = false, error = FuncoesDaLoja.Mensagem, code = FuncoesDaLoja.Codigo, funcao });
+                return;
+            }
+
             var modo = ModulosPorRota.Modo(configuration["ModuleEnforcement"]);
             var modulo = modo == ModulosPorRota.Off ? null : ModulosPorRota.Exigido(context.Request.Path.Value);
             if (modulo is null || context.GetEstabelecimentoId() is not Guid loja ||

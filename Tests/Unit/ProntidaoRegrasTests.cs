@@ -18,6 +18,7 @@ namespace APIBack.Tests.Unit
                 Situacao = SituacoesComerciais.Implantacao,
                 TipoEstabelecimentoId = Guid.NewGuid(),
                 PlanoComercial = "rota",
+                TesteConfirmado = true,
                 Modulos = new[] { "PEDIDOS", "DELIVERY", "CARDAPIO", "CARDAPIOWEB", "WHATSAPP", "REMUNERACAO", "IFOOD", "IMPRESSAO" },
                 ResponsaveisAtivos = 1, ResponsaveisComSenha = 1,
                 Logradouro = "Rua A", Numero = "10", Bairro = "Centro", Cidade = "Uberlandia", Uf = "MG", Cep = "38400-000",
@@ -76,7 +77,7 @@ namespace APIBack.Tests.Unit
         private static Action<ProntidaoDados> Estragar(string codigo) => codigo switch
         {
             ProntidaoRegras.TipoEstabelecimento => d => d.TipoEstabelecimentoId = null,
-            ProntidaoRegras.PlanoModulos => d => d.PlanoComercial = null,
+            ProntidaoRegras.PlanoModulos => d => d.TesteConfirmado = false,
             ProntidaoRegras.GerenteSenha => d => d.ResponsaveisComSenha = 0,
             ProntidaoRegras.Endereco => d => d.Cep = "123",
             ProntidaoRegras.Coordenada => d => { d.Latitude = 0; d.Longitude = 0; },
@@ -130,7 +131,7 @@ namespace APIBack.Tests.Unit
         {
             var p = ProntidaoRegras.Avaliar(Pronta(d =>
             {
-                d.Modulos = new[] { "PEDIDOS", "DELIVERY" };
+                d.Modulos = new[] { "PEDIDOS", "DELIVERY", "WHATSAPP" };
                 d.CardapioWebConfigurado = false;
                 d.Canais = Array.Empty<CanalEstadoLeitura>();
             }), false, Agora);
@@ -141,6 +142,39 @@ namespace APIBack.Tests.Unit
             Assert.Equal("aviso", whatsapp.Status);
             Assert.False(whatsapp.Bloqueia);
             Assert.True(p.PodeComecarAOperar);
+        }
+
+        [Fact]
+        public void Comecar_o_teste_nao_exige_plano()
+        {
+            Assert.True(ProntidaoRegras.Avaliar(Pronta(d => d.PlanoComercial = null), false, Agora).PodeComecarAOperar);
+        }
+
+        [Fact]
+        public void So_cobra_o_que_a_lista_em_vigor_usa()
+        {
+            // Antes da confirmacao a loja nao tem modulo: so o basico e a propria confirmacao.
+            var p = ProntidaoRegras.Avaliar(Pronta(d => { d.Modulos = new[] { "GERAL" }; d.TesteConfirmado = false; d.RaioEntregaKm = null; }), false, Agora);
+
+            foreach (var codigo in new[] { ProntidaoRegras.RaioEntrega, ProntidaoRegras.ProdutoVendavel, ProntidaoRegras.CardapioWeb,
+                         ProntidaoRegras.WhatsappRecebendo, "tempo_preparo", "pedido_minimo", "categorias_imagens" })
+                Assert.Equal("nao_se_aplica", Item(p, codigo).Status);
+            Assert.Equal(1, p.PendenciasBloqueantes);
+            Assert.Equal("Módulos do teste confirmados", Item(p, ProntidaoRegras.PlanoModulos).Titulo);
+        }
+
+        [Fact]
+        public void Pode_resolver_depende_da_permissao_de_quem_pede()
+        {
+            var p = ProntidaoRegras.Avaliar(Pronta(), false, Agora);
+            var loja = ProntidaoRegras.ComQuemPode(p, (m, a) => m == "Delivery" && a == "configurar", superAdmin: false);
+            var zippy = ProntidaoRegras.ComQuemPode(p, (_, _) => false, superAdmin: true);
+
+            Assert.True(Item(loja, ProntidaoRegras.RaioEntrega).PodeResolver);
+            Assert.False(Item(loja, ProntidaoRegras.ProdutoVendavel).PodeResolver);
+            Assert.False(Item(loja, ProntidaoRegras.PlanoModulos).PodeResolver);
+            Assert.True(Item(zippy, ProntidaoRegras.PlanoModulos).PodeResolver);
+            Assert.False(Item(zippy, ProntidaoRegras.Infra).PodeResolver);
         }
 
         [Fact]
@@ -171,13 +205,11 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
-        public void Loja_ativa_antiga_sem_plano_comercial_nao_trava_no_plano()
+        public void Confirmacao_dos_modulos_do_teste_so_e_cobrada_na_implantacao()
         {
-            var p = ProntidaoRegras.Avaliar(Pronta(d => { d.Situacao = SituacoesComerciais.Ativo; d.PlanoComercial = null; }), false, Agora);
-
-            Assert.Equal("ok", Item(p, ProntidaoRegras.PlanoModulos).Status);
-            Assert.Equal("pendente", Item(ProntidaoRegras.Avaliar(Pronta(d => d.PlanoComercial = null), false, Agora), ProntidaoRegras.PlanoModulos).Status);
-            Assert.Equal("pendente", Item(ProntidaoRegras.Avaliar(Pronta(d => d.Modulos = Array.Empty<string>()), false, Agora), ProntidaoRegras.PlanoModulos).Status);
+            foreach (var situacao in new[] { SituacoesComerciais.Teste, SituacoesComerciais.Ativo })
+                Assert.Equal("ok", Item(ProntidaoRegras.Avaliar(Pronta(d => { d.Situacao = situacao; d.TesteConfirmado = false; }), false, Agora),
+                    ProntidaoRegras.PlanoModulos).Status);
         }
 
         // ---- estado do WhatsApp (leitura) -------------------------------------------------------------------------------

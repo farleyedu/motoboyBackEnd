@@ -105,7 +105,7 @@ namespace APIBack.Automation.Services
 
             var permissoes = APIBack.Security.EstablishmentPermissions.ResolveForAccess(
                 vinculo?.PermissoesCustomizadas, estabelecimento.ModulosAtivosRaw,
-                tipoAcessoEmpresa, tipoAcesso);
+                tipoAcessoEmpresa, tipoAcesso, estabelecimento.FuncoesDesligadas);
             await TryEnsureAgenteSeNecessarioAsync(usuario.Id, permissoes);
 
             var payload = new JwtPayload

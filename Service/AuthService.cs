@@ -1287,8 +1287,11 @@ SELECT  e.id                    AS EstabelecimentoId,
             Guid estabelecimentoId)
         {
             var modules = await ObterModulosAtivosAsync(connection, estabelecimentoId);
+            var funcoesDesligadas = await connection.ExecuteScalarAsync<string[]?>(
+                "SELECT " + ModulosVigentes.FuncoesDesligadasSql("estabelecimentos") + " FROM estabelecimentos WHERE id = @Id",
+                new { Id = estabelecimentoId });
             return EstablishmentPermissions.ResolveForAccess(permissoesCustomizadas, modules.ToArray(),
-                tipoAcessoEmpresa, tipoAcessoEstabelecimento);
+                tipoAcessoEmpresa, tipoAcessoEstabelecimento, funcoesDesligadas);
         }
 
         private static bool TemAcessoGerencialEmpresa(string? tipoAcessoEmpresa)

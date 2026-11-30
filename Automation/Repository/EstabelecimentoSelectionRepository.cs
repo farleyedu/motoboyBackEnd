@@ -130,7 +130,8 @@ SELECT  e.id            AS Id,
         NULL::text      AS Plano,
         e.status        AS Status,
         e.ativo         AS Ativo,
-        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw
+        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw,
+        " + ModulosVigentes.FuncoesDesligadasSql("e") + @" AS FuncoesDesligadas
   FROM estabelecimentos e
   JOIN empresas emp ON emp.id = e.id_empresa
   JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento

@@ -115,8 +115,26 @@ SELECT EXISTS (SELECT 1 FROM infinitepay_conta_zippy c JOIN infinitepay_conta_zi
                 new CheckoutDto(publicKey, await PixDisponivelAsync(cx, ct), !string.IsNullOrEmpty(publicKey), _credenciais.AmbienteAtivo, linkDisponivel),
                 podeGerenciar, 0, dados.Situacao.Estado, dados.Situacao.Acoes, dados.Situacao.MesVigente, dados.Divida,
                 // Cartão de assinatura encerrada não existe mais para a loja.
-                new CartaoAssinaturaDto(a?.RenovacaoAutomatica ?? false, a?.CartaoBandeira, a?.CartaoFinal), dados.Bloqueio);
+                new CartaoAssinaturaDto(a?.RenovacaoAutomatica ?? false, a?.CartaoBandeira, a?.CartaoFinal), dados.Bloqueio,
+                await ExtrasVencidosAsync(cx, loja, ct));
         }
+
+        /// <summary>Só aparece o que está mesmo desligado: módulo que o plano, outro extra ou a Gestão ligam não entra.</summary>
+        private static async Task<IReadOnlyList<ExtraVencidoDto>> ExtrasVencidosAsync(NpgsqlConnection cx, Guid loja, CancellationToken ct) =>
+            (await cx.QueryAsync<(long Id, string Nome, DateTimeOffset Venceu, decimal Preco, bool Pode, string[] Fora, int Total)>(new CommandDefinition($@"
+SELECT DISTINCT ON (ce.produto_avulso_id) ce.produto_avulso_id, p.nome, ce.vigencia_fim, p.preco, NOT p.arquivado AND p.preco > 0,
+       ARRAY(SELECT m FROM unnest(ce.modulos_ativos) m WHERE NOT COALESCE(m = ANY (({ModulosVigentes.Sql("e")})::text[]), FALSE)),
+       cardinality(ce.modulos_ativos)
+  FROM compra_extra ce
+  JOIN produtos_avulsos p ON p.id = ce.produto_avulso_id
+  JOIN estabelecimentos e ON e.id = ce.id_estabelecimento
+ WHERE ce.id_estabelecimento = @Loja AND ce.ativada_em IS NOT NULL
+   AND (ce.status = 'expirada' OR (ce.status = 'ativa' AND ce.vigencia_fim <= NOW()))
+   AND NOT EXISTS (SELECT 1 FROM compra_extra o WHERE o.id_estabelecimento = ce.id_estabelecimento AND o.produto_avulso_id = ce.produto_avulso_id
+                    AND o.status = 'ativa' AND o.vigencia_fim > NOW())
+ ORDER BY ce.produto_avulso_id, ce.vigencia_fim DESC", new { Loja = loja }, cancellationToken: ct)))
+            .Where(x => x.Total == 0 || x.Fora.Length > 0)
+            .Select(x => new ExtraVencidoDto(x.Id, x.Nome, x.Fora, x.Venceu, x.Preco, x.Pode)).ToList();
 
         /// <summary>Pix só aparece com a conta da Zippy ativa e sem a última verificação dizer que ela não tem chave Pix.</summary>
         private async Task<bool> PixDisponivelAsync(NpgsqlConnection cx, CancellationToken ct)
@@ -837,6 +855,7 @@ UPDATE comercial_cobranca SET status = 'processando', meio = 'cartao_recorrente'
             }, tx, cancellationToken: ct));
             await PagamentoAuditoria.RegistrarAsync(cx, tx, a.IdEstabelecimento, "assinatura", a.Id.ToString(), "renovacao_autorizada", "usuario", usuarioId,
                 new { preapproval = pre.Id, status = pre.Status, valor, inicio, frequencia = periodicidade }, ct);
+            if (pre.Status == "authorized") await ConversasDeCobranca.AoCadastrarCartaoAsync(cx, tx, a.IdEstabelecimento, ct);
             await tx.CommitAsync(ct);
             return (pre.Status, final);
         }
