@@ -54,7 +54,8 @@ SELECT  u.id                    AS UserId,
             var snapshot = await connection.QueryFirstOrDefaultAsync<AdminActorSnapshot>(sql, new
             {
                 UserId = userId,
-                EstabelecimentoId = estabelecimentoId
+                EstabelecimentoId = estabelecimentoId,
+                IncluirSuperAdmins = incluirSuperAdmins
             });
 
             if (snapshot != null && isSuperAdmin)
@@ -129,7 +130,7 @@ SELECT id AS Id,
             return rows.ToArray();
         }
 
-        public async Task<IReadOnlyCollection<AdminUsuarioListRow>> ListarUsuariosAsync(Guid empresaId, Guid estabelecimentoId)
+        public async Task<IReadOnlyCollection<AdminUsuarioListRow>> ListarUsuariosAsync(Guid empresaId, Guid estabelecimentoId, bool incluirSuperAdmins = false)
         {
             const string sql = @"
 SELECT  u.id                    AS Id,
@@ -158,6 +159,7 @@ SELECT  u.id                    AS Id,
    AND ue.ativo = TRUE
    AND ue.status = 'ativo'
    AND u.deleted_at IS NULL
+   AND (@IncluirSuperAdmins OR NOT COALESCE(u.is_super_admin, FALSE))
  ORDER BY u.nome, u.email";
 
             await using var connection = new NpgsqlConnection(_connectionString);
