@@ -591,7 +591,8 @@ SELECT DISTINCT
        u.created_at           AS CreatedAt,
        u.deleted_at           AS DeletedAt
   FROM usuario u
- WHERE (@IncluirSuperAdminsGlobais = TRUE AND COALESCE(u.is_super_admin, FALSE) = TRUE)
+ WHERE (@IncluirSuperAdminsGlobais OR NOT COALESCE(u.is_super_admin, FALSE))
+   AND ((@IncluirSuperAdminsGlobais = TRUE AND COALESCE(u.is_super_admin, FALSE) = TRUE)
     OR EXISTS (
         SELECT 1
           FROM usuario_empresas uemp
@@ -620,7 +621,7 @@ SELECT DISTINCT
            AND COALESCE(ue.status, 'ativo') = 'ativo'
            AND (@EmpresaId IS NULL OR e.id_empresa = @EmpresaId)
            AND (@EstabelecimentoId IS NULL OR ue.id_estabelecimento = @EstabelecimentoId)
-    )
+    ))
  ORDER BY Nome, Email;";
 
             await using var connection = new NpgsqlConnection(_connectionString);
