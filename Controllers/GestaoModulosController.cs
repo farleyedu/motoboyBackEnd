@@ -48,7 +48,7 @@ namespace APIBack.Controllers
         private async Task<IActionResult> Gestao<T>(Func<Task<T>> acao)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             Response.Headers.CacheControl = "no-store";
             try
             {
