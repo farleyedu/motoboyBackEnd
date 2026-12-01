@@ -57,6 +57,9 @@ namespace APIBack.Model.Auth
         [JsonPropertyName("id")]
         public Guid Id { get; set; }
 
+        [JsonPropertyName("isCentralAdministrativa")]
+        public bool IsCentralAdministrativa => APIBack.Security.PlatformAdministration.IsCentral(Id);
+
         [JsonPropertyName("nome")]
         public string Nome { get; set; } = string.Empty;
 
