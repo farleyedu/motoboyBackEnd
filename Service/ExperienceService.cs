@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
-using System.Globalization;
-using System.Text;
+using APIBack.Security;
 using APIBack.DTOs.Experience;
 using APIBack.Repository.Interface;
 
@@ -12,10 +11,10 @@ public sealed class ExperienceService(IExperienceRepository repository)
         repository.GetLocationAsync(cancellationToken);
 
     public Task<ExperienceLocationDto> SaveLocationAsync(ExperienceLocationDto location, int userId,
-        bool isSuperAdmin, string establishmentName, IEnumerable<string> modules, bool canViewManagement,
+        bool isSuperAdmin, Guid? establishmentId,
         CancellationToken cancellationToken)
     {
-        if (userId <= 0 || !CanConfigure(isSuperAdmin, establishmentName, modules, canViewManagement))
+        if (userId <= 0 || !CanConfigure(isSuperAdmin, establishmentId))
             throw new UnauthorizedAccessException("Somente quem tem acesso à Gestão pode alterar a localização do Zippy Experience.");
 
         if (!location.Latitude.HasValue || !double.IsFinite(location.Latitude.Value) ||
@@ -28,18 +27,6 @@ public sealed class ExperienceService(IExperienceRepository repository)
         return repository.SaveLocationAsync(location, userId, cancellationToken);
     }
 
-    public static bool CanConfigure(bool isSuperAdmin, string establishmentName, IEnumerable<string> modules, bool canViewManagement)
-    {
-        if (isSuperAdmin) return true;
-        if (!canViewManagement) return false;
-        var name = Normalize(establishmentName);
-        var active = modules.Select(Normalize).ToHashSet();
-        return name.Contains("zippygo centro") || name.Contains("zippy go centro") ||
-            (active.Contains("empresas") && active.Contains("estabelecimentos") && active.Contains("usuarios"));
-    }
-
-    private static string Normalize(string value) => string.Concat(value.Trim().ToLowerInvariant()
-        .Normalize(NormalizationForm.FormD)
-        .Where(character => CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark))
-        .Normalize(NormalizationForm.FormC);
+    public static bool CanConfigure(bool isSuperAdmin, Guid? establishmentId) =>
+        PlatformAdministration.IsAuthorized(establishmentId, isSuperAdmin);
 }
