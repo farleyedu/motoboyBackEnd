@@ -31,7 +31,7 @@ namespace APIBack.Controllers
         private async Task<IActionResult> Run<T>(bool gestao, Func<int, Guid?, CancellationToken, Task<T>> action)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (gestao && !CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (gestao && !CurrentIsPlatformAdmin) return ForbiddenResponse();
             var loja = gestao ? null : CurrentEstabelecimentoId;
             if (!gestao && !loja.HasValue) return BadRequest(ApiResponse<object>.Fail("Selecione a loja."));
             Response.Headers.CacheControl = "no-store";
