@@ -24,13 +24,12 @@ namespace APIBack.Service
         private readonly IGestaoRepository _repository;
         private readonly ILogger<GestaoService> _logger;
         private readonly IWabaPhoneRepository? _wabaPhoneRepository;
-        private readonly IAgenteRepository? _agenteRepository;
         private readonly IAcessoService? _acessoService;
         private readonly ICanaisWhatsappService? _canaisWhatsapp;
         private readonly ICanalCentralService? _canalCentral;
         private readonly IIdentidadeWhatsappService? _identidadeWhatsapp;
 
-        public GestaoService(IGestaoRepository repository, ILogger<GestaoService> logger, IWabaPhoneRepository? wabaPhoneRepository = null, IAgenteRepository? agenteRepository = null, IAcessoService? acessoService = null, ICanaisWhatsappService? canaisWhatsapp = null, ICanalCentralService? canalCentral = null, IIdentidadeWhatsappService? identidadeWhatsapp = null)
+        public GestaoService(IGestaoRepository repository, ILogger<GestaoService> logger, IWabaPhoneRepository? wabaPhoneRepository = null, IAcessoService? acessoService = null, ICanaisWhatsappService? canaisWhatsapp = null, ICanalCentralService? canalCentral = null, IIdentidadeWhatsappService? identidadeWhatsapp = null)
         {
             _identidadeWhatsapp = identidadeWhatsapp;
             _canaisWhatsapp = canaisWhatsapp;
@@ -38,7 +37,6 @@ namespace APIBack.Service
             _repository = repository;
             _logger = logger;
             _wabaPhoneRepository = wabaPhoneRepository;
-            _agenteRepository = agenteRepository;
             _acessoService = acessoService;
         }
 
@@ -138,10 +136,6 @@ namespace APIBack.Service
         private async Task<(AcessoLinkDto? Link, string? Erro)> GerarLinkDoGerenteAsync(
             int actorUserId, Guid estabelecimentoId, int gerenteUserId, GestaoGerentePadraoCommand gerente)
         {
-            await TryEnsureAgenteAsync(
-                new GestaoPersistenciaUsuarioCommand { EstablishmentRole = "gerente_estabelecimento", PermissoesCustomizadasJson = gerente.PermissoesJson },
-                gerenteUserId);
-
             if (_acessoService == null) return (null, "O gerente foi criado, mas o servico de acesso esta indisponivel. Gere o link em Acesso ao painel, no modal da loja.");
 
             try
@@ -252,7 +246,6 @@ namespace APIBack.Service
             var command = await BuildSaveUsuarioCommandAsync(scope, actorUserId, input, null);
             command.SenhaPendente = true;
             var createdUserId = await _repository.SalvarUsuarioAsync(command);
-            await TryEnsureAgenteAsync(command, createdUserId);
             return await _acessoService.GerarLinkAsync(estabelecimentoIds[0], createdUserId, actorUserId);
         }
 
@@ -514,7 +507,6 @@ namespace APIBack.Service
 
             var command = await BuildSaveUsuarioCommandAsync(scope, userId, request, null, permissoesDoAtor);
             var createdUserId = await _repository.SalvarUsuarioAsync(command);
-            await TryEnsureAgenteAsync(command, createdUserId);
             var created = (await ListarUsuariosInternalAsync(scope, createdUserId)).FirstOrDefault();
             return created ?? throw new InvalidOperationException("Usuario criado mas nao encontrado no retorno.");
         }
@@ -537,7 +529,6 @@ namespace APIBack.Service
 
             var command = await BuildSaveUsuarioCommandAsync(scope, userId, request, targetUserId, permissoesDoAtor);
             await _repository.SalvarUsuarioAsync(command);
-            await TryEnsureAgenteAsync(command, targetUserId);
             if (command.TelefoneInformado && !string.Equals(telefoneAnterior, command.TelefoneE164, StringComparison.Ordinal))
             {
                 await TryRevogarWhatsappAsync(targetUserId, userId, MotivoRevogacaoWhatsapp.TelefoneAlterado);
@@ -822,39 +813,6 @@ namespace APIBack.Service
         }
 
         private static string? TrimOrNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-        private async Task TryEnsureAgenteAsync(GestaoPersistenciaUsuarioCommand command, int userId)
-        {
-            if (_agenteRepository == null) return;
-
-            bool customHas = false;
-            if (!string.IsNullOrWhiteSpace(command.PermissoesCustomizadasJson))
-            {
-                try
-                {
-                    var parsed = JsonSerializer.Deserialize<Dictionary<string, List<string>>>(command.PermissoesCustomizadasJson);
-                    customHas = parsed != null
-                        && parsed.TryGetValue("WhatsApp", out var actions)
-                        && actions.Any(a => string.Equals(a, "assumir_conversa", StringComparison.OrdinalIgnoreCase));
-                }
-                catch { /* JSON inválido — ignora */ }
-            }
-
-            bool roleHas = false;
-            if (!string.IsNullOrWhiteSpace(command.EstablishmentRole))
-            {
-                var role = RoleCatalog.Normalize(command.EstablishmentRole);
-                var defaults = await _repository.ListarPermissoesPadraoPorTipoAsync(new[] { role });
-                roleHas = defaults.TryGetValue(role, out var rolePerms)
-                    && rolePerms.TryGetValue("WhatsApp", out var roleActions)
-                    && roleActions.Any(a => string.Equals(a, "assumir_conversa", StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (!customHas && !roleHas) return;
-
-            try { await _agenteRepository.EnsureAgenteAsync(userId); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Falha ao garantir agente para usuario {Id}", userId); }
-        }
 
         private async Task<IReadOnlyCollection<GestaoUsuarioDto>> ListarUsuariosInternalAsync(GestaoEmpresaScope scope, int? specificUserId)
         {

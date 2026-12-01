@@ -20,16 +20,13 @@ namespace APIBack.Controllers
     public class VinculoPermissoesController : ControllerBase
     {
         private readonly IEstabelecimentoSelectionRepository _repository;
-        private readonly IAgenteRepository _agenteRepository;
         private readonly ILogger<VinculoPermissoesController> _logger;
 
         public VinculoPermissoesController(
             IEstabelecimentoSelectionRepository repository,
-            IAgenteRepository agenteRepository,
             ILogger<VinculoPermissoesController> logger)
         {
             _repository = repository;
-            _agenteRepository = agenteRepository;
             _logger = logger;
         }
 
@@ -116,14 +113,6 @@ namespace APIBack.Controllers
                 request.Permissoes.TryAdd(module, new List<string>());
             var payload = JsonSerializer.Serialize(request.Permissoes);
             await _repository.AtualizarPermissoesCustomizadasAsync(vinculoId, payload);
-
-            if (request.Permissoes.TryGetValue("WhatsApp", out var whatsAppAcoes)
-                && whatsAppAcoes != null
-                && whatsAppAcoes.Contains("assumir_conversa", StringComparer.OrdinalIgnoreCase))
-            {
-                try { await _agenteRepository.EnsureAgenteAsync(vinculo.UsuarioId); }
-                catch (Exception ex) { _logger.LogWarning(ex, "Falha ao garantir agente para usuario {Id}", vinculo.UsuarioId); }
-            }
 
             _logger.LogInformation("Permissoes customizadas atualizadas. Vinculo={VinculoId} UsuarioAlvo={UsuarioAlvo} UsuarioSolicitante={UsuarioSolicitante}",
                 vinculoId, vinculo.UsuarioId, HttpContext.GetUserId());

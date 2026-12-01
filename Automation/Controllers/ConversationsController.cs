@@ -56,7 +56,8 @@ namespace APIBack.Automation.Controllers
                 return BadRequest(new { success = false, error = "Selecione um estabelecimento para listar agentes." });
             }
 
-            var agentes = await _managementService.ListarAgentesAsync(estabelecimentoId.Value);
+            var agentes = await _managementService.ListarAgentesAsync(estabelecimentoId.Value, HttpContext.GetUserId(),
+                HttpContext.IsSuperAdmin() || HttpContext.TemPermissao("WhatsApp", "assumir_conversa"));
             return Ok(agentes);
         }
 

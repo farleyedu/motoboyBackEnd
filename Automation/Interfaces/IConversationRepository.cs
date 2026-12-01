@@ -35,7 +35,6 @@ namespace APIBack.Automation.Interfaces
         Task<ConversationControlDto?> ObterControleConversaAsync(Guid idConversa, Guid? idEstabelecimento = null);
         Task RegistrarEventoAsync(Guid idConversa, ConversationEventDto evento, Guid? idEstabelecimento = null);
         Task<IReadOnlyList<ConversationEventDto>> ListarEventosConversaAsync(Guid idConversa, Guid? idEstabelecimento = null);
-        Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesAsync(Guid? idEstabelecimento = null);
         Task SalvarContextoAsync(Guid idConversa, ConversationContext contexto);
         Task<ConversationContext?> ObterContextoAsync(Guid idConversa);
         Task LimparContextoAsync(Guid idConversa);

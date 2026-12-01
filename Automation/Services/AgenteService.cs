@@ -27,11 +27,14 @@ namespace APIBack.Automation.Services
         public Task<HandoverAgentDto?> ObterAgentePorUsuarioIdAsync(int usuarioId)
             => _repo.ObterAgentePorUsuarioIdAsync(usuarioId);
 
-        public Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesAsync()
-            => _repo.ListarAgentesAsync();
+        public Task<HandoverAgentDto?> ObterAgenteDaLojaAsync(int agenteId, Guid idEstabelecimento)
+            => _repo.ObterAgenteDaLojaAsync(agenteId, idEstabelecimento);
 
-        public Task EnsureAgenteAsync(int usuarioId)
-            => _repo.EnsureAgenteAsync(usuarioId);
+        public Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesDaLojaAsync(Guid idEstabelecimento, int? usuarioLogadoId)
+            => _repo.ListarAgentesDaLojaAsync(idEstabelecimento, usuarioLogadoId);
+
+        public Task<HandoverAgentDto?> GarantirAgenteAsync(int usuarioId)
+            => _repo.GarantirAgenteAsync(usuarioId);
 
         public async Task<HandoverAgentDto?> ObterAgenteSuporteAsync()
         {

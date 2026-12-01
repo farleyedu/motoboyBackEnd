@@ -27,7 +27,6 @@ namespace APIBack.Automation.Services
         private readonly IAuthService _authService;
         private readonly ILogger<EstabelecimentoSelectionService> _logger;
         private readonly int _jwtExpirationSeconds;
-        private readonly IAgenteRepository? _agenteRepository;
 
         public EstabelecimentoSelectionService(
             IEstabelecimentoSelectionRepository repository,
@@ -35,7 +34,7 @@ namespace APIBack.Automation.Services
             IJwtService jwtService,
             IAuthService authService,
             ILogger<EstabelecimentoSelectionService> logger)
-            : this(repository, validator, jwtService, authService, null, logger, null)
+            : this(repository, validator, jwtService, authService, null, logger)
         {
         }
 
@@ -45,8 +44,7 @@ namespace APIBack.Automation.Services
             IJwtService jwtService,
             IAuthService authService,
             IConfiguration? configuration,
-            ILogger<EstabelecimentoSelectionService> logger,
-            IAgenteRepository? agenteRepository = null)
+            ILogger<EstabelecimentoSelectionService> logger)
         {
             _repository = repository ?? throw new ArgumentNullException(nameof(repository));
             _validator = validator ?? throw new ArgumentNullException(nameof(validator));
@@ -57,7 +55,6 @@ namespace APIBack.Automation.Services
                 : 60;
             _jwtExpirationSeconds = expirationMinutes * 60;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-            _agenteRepository = agenteRepository;
         }
 
         public async Task<IReadOnlyCollection<UsuarioEstabelecimentoDto>> ListarEstabelecimentosAsync(int userId)
@@ -106,7 +103,6 @@ namespace APIBack.Automation.Services
             var permissoes = APIBack.Security.EstablishmentPermissions.ResolveForAccess(
                 vinculo?.PermissoesCustomizadas, estabelecimento.ModulosAtivosRaw,
                 tipoAcessoEmpresa, tipoAcesso, estabelecimento.FuncoesDesligadas);
-            await TryEnsureAgenteSeNecessarioAsync(usuario.Id, permissoes);
 
             var payload = new JwtPayload
             {
@@ -163,15 +159,6 @@ namespace APIBack.Automation.Services
 
             var role = RoleCatalog.Normalize(vinculo.TipoAcesso);
             return role is "dono" or "gerente_empresa";
-        }
-
-        private async Task TryEnsureAgenteSeNecessarioAsync(int userId, Dictionary<string, List<string>> permissoes)
-        {
-            if (_agenteRepository == null) return;
-            if (!permissoes.TryGetValue("WhatsApp", out var actions)) return;
-            if (!actions.Any(a => string.Equals(a, "assumir_conversa", StringComparison.OrdinalIgnoreCase))) return;
-            try { await _agenteRepository.EnsureAgenteAsync(userId); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Falha ao garantir agente no login para usuario {Id}", userId); }
         }
 
         private static void MergePermissoes(

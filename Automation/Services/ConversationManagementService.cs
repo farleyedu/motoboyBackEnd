@@ -79,9 +79,15 @@ namespace APIBack.Automation.Services
             _logger = logger;
         }
 
-        public Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesAsync(Guid idEstabelecimento)
+        public async Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesAsync(Guid idEstabelecimento, int? usuarioLogadoId, bool podeAssumir)
         {
-            return _conversationRepository.ListarAgentesAsync(idEstabelecimento);
+            // Paineis abertos antes da atualizacao ainda procuram o proprio usuario nesta lista antes de assumir.
+            if (podeAssumir && usuarioLogadoId is > 0)
+            {
+                await _agenteService.GarantirAgenteAsync(usuarioLogadoId.Value);
+            }
+
+            return await _agenteService.ListarAgentesDaLojaAsync(idEstabelecimento, usuarioLogadoId);
         }
 
         public async Task<ConversationActionResponseDto> AssignAsync(
@@ -97,7 +103,8 @@ namespace APIBack.Automation.Services
             var agente = await ResolveAgentAsync(
                 request?.IdAgente > 0 ? request.IdAgente : null,
                 actorUserId,
-                request?.NomeAgente);
+                idEstabelecimento,
+                request?.NomeAgente ?? actorName);
 
             if (agente == null)
             {
@@ -200,7 +207,7 @@ namespace APIBack.Automation.Services
 
                 if (!agenteId.HasValue && requerAgenteAtribuido)
                 {
-                    var agente = await ResolveAgentAsync(null, actorUserId, null);
+                    var agente = await ResolveAgentAsync(null, actorUserId, idEstabelecimento, actorName);
                     agenteId = agente?.Id;
                 }
 
@@ -255,10 +262,13 @@ namespace APIBack.Automation.Services
             var controleAtual = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
             EnsureNotClosed(controleAtual);
 
-            int? agenteId = request?.IdAgente > 0 ? request.IdAgente : controleAtual.AssignedAgentId;
+            int? agenteId = request?.IdAgente > 0
+                ? (await ResolveAgentAsync(request.IdAgente, actorUserId, idEstabelecimento, null))?.Id
+                : controleAtual.AssignedAgentId;
             if (!agenteId.HasValue && string.Equals(tipoFechamento, "manual", StringComparison.OrdinalIgnoreCase))
             {
-                agenteId = (await ResolveAgentAsync(null, actorUserId, null))?.Id;
+                // Encerrar nao exige assumir: usa o agente de quem encerra, se existir, sem criar.
+                agenteId = actorUserId is > 0 ? (await _agenteService.ObterAgentePorUsuarioIdAsync(actorUserId.Value))?.Id : null;
             }
 
             var updated = await _conversationRepository.FecharConversaAsync(
@@ -717,18 +727,32 @@ namespace APIBack.Automation.Services
             throw new ConversationManagementException(409, "Conversa encerrada. Reabra antes de continuar.");
         }
 
-        private async Task<HandoverAgentDto?> ResolveAgentAsync(int? idAgente, int? actorUserId, string? fallbackName)
+        /// <summary>
+        /// Agente que fica com a conversa. Sem id, e o usuario logado: o registro nasce aqui na primeira vez, porque quem decide se ele
+        /// pode assumir e a permissao WhatsApp.assumir_conversa, ja conferida na rota. Com id, so vale agente da propria loja.
+        /// </summary>
+        private async Task<HandoverAgentDto?> ResolveAgentAsync(int? idAgente, int? actorUserId, Guid idEstabelecimento, string? fallbackName)
         {
             HandoverAgentDto? agente = null;
 
-            if (idAgente.HasValue && idAgente.Value > 0)
+            if (idAgente is > 0)
             {
-                agente = await _agenteService.ObterAgentePorIdAsync(idAgente.Value);
-            }
+                agente = await _agenteService.ObterAgenteDaLojaAsync(idAgente.Value, idEstabelecimento);
+                if (agente == null && actorUserId is > 0)
+                {
+                    // Super admin nao tem vinculo com a loja, mas pode usar o proprio agente.
+                    var proprio = await _agenteService.ObterAgentePorUsuarioIdAsync(actorUserId.Value);
+                    if (proprio?.Id == idAgente.Value) agente = proprio;
+                }
 
-            if (agente == null && actorUserId.HasValue && actorUserId.Value > 0)
+                if (agente == null)
+                {
+                    throw new ConversationManagementException(422, "Esse atendente nao pertence a esta loja.");
+                }
+            }
+            else if (actorUserId is > 0)
             {
-                agente = await _agenteService.ObterAgentePorUsuarioIdAsync(actorUserId.Value);
+                agente = await _agenteService.GarantirAgenteAsync(actorUserId.Value);
             }
 
             if (agente != null && string.IsNullOrWhiteSpace(agente.Nome) && !string.IsNullOrWhiteSpace(fallbackName))

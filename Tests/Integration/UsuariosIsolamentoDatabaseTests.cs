@@ -364,7 +364,6 @@ SELECT concat_ws('|', u.nome, u.email, u.senha, u.deleted_at,
             builder.Services.AddScoped<IIdentidadeWhatsappEscopo>(sp => (GestaoService)sp.GetRequiredService<IGestaoService>());
             builder.Services.AddScoped<IAdminUsuariosService, AdminUsuariosService>();
             builder.Services.AddScoped<IUsuarioService, UsuarioService>();
-            builder.Services.AddSingleton(Mock.Of<IAgenteRepository>());
             builder.Services.AddSingleton(Mock.Of<IIdentidadeWhatsappService>());
             builder.Services.AddControllers(o => o.Filters.Add(new APIBack.Attributes.AuthorizeAttribute()))
                 .AddApplicationPart(typeof(UsuarioController).Assembly);

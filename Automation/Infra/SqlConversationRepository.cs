@@ -960,19 +960,6 @@ VALUES (
                 : await ListarEventosInternalAsync(cx, alvo.IdConversaGrupo);
         }
 
-        public async Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesAsync(Guid? idEstabelecimento = null)
-        {
-            const string sql = @"SELECT a.id,
-                                        a.usuarioid AS UsuarioId,
-                                        COALESCE(u.nome, CONCAT('Agente ', a.id::text)) AS Nome
-                                   FROM agentes a
-                                   LEFT JOIN usuario u ON u.id = a.usuarioid
-                               ORDER BY COALESCE(u.nome, CONCAT('Agente ', a.id::text));";
-            await using var cx = new NpgsqlConnection(_connectionString);
-            var rows = await cx.QueryAsync<ConversationAgentDto>(sql);
-            return rows.AsList();
-        }
-
         public async Task SalvarContextoAsync(Guid idConversa, ConversationContext contexto)
         {
             await using var cx = new NpgsqlConnection(_connectionString);

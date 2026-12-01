@@ -207,7 +207,7 @@ namespace APIBack.Tests.Unit
                 .ReturnsAsync((Guid _, int usuario, int? _, CancellationToken _) =>
                     new AcessoLinkDto(usuario, "Gerente", "gerente@zippy.com", "primeiro_acesso", "token", DateTimeOffset.UtcNow.AddDays(7)));
 
-            var service = new GestaoService(repo.Object, NullLogger<GestaoService>.Instance, null, null, acesso.Object);
+            var service = new GestaoService(repo.Object, NullLogger<GestaoService>.Instance, null, acesso.Object);
             return (service, repo, acesso);
         }
 
