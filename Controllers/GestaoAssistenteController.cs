@@ -175,7 +175,7 @@ public sealed class GestaoAssistenteController(
     private async Task<IActionResult> Run<T>(Func<int, CancellationToken, Task<T>> acao)
     {
         if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-        if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+        if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
         Response.Headers.CacheControl = "no-store";
         try
         {
