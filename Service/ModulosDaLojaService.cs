@@ -29,10 +29,10 @@ namespace APIBack.Service
     /// <summary>"Teste" e "Plano": verdadeiro = ligada naquela lista.</summary>
     public sealed record FuncaoDaLojaDto(string Chave, string Nome, string Modulo, bool Teste, bool Plano);
 
-    /// <summary>O que a propria loja ve.</summary>
+    /// <summary>O que a propria loja ve. "TesteConfirmado" marca o passo "Modulos do teste" no caminho.</summary>
     public sealed record ModulosDaMinhaLojaDto(string Fase, DateTimeOffset? FaseDesde, DateTimeOffset? FaseAte, string? ProximaFase,
         string? PlanoNome, string ListaVigente, IReadOnlyList<string> Vigentes, IReadOnlyList<string> Entra, IReadOnlyList<string> Sai,
-        IReadOnlyList<string> FuncoesDesligadas);
+        IReadOnlyList<string> FuncoesDesligadas, bool TesteConfirmado);
 
     public sealed class ConfirmarTesteRequest
     {
@@ -137,11 +137,11 @@ namespace APIBack.Service
             var l = await LerComFaseAsync(cx, null, loja, ct);
             var dto = Montar(l);
             var emTeste = dto.ListaVigente == ListaTeste;
-            var vigentes = !emTeste ? l.Ativos
-                : AguardandoConfirmacao(l) ? Array.Empty<string>() : l.Teste ?? l.Todos;
+            var vigentes = emTeste ? l.Teste ?? l.Todos : l.Ativos;
             return new ModulosDaMinhaLojaDto(dto.Fase, dto.FaseDesde, dto.FaseAte, dto.ProximaFase, dto.PlanoNome, dto.ListaVigente,
                 Comerciais(vigentes), dto.Entra, dto.Sai,
-                dto.Funcoes.Where(f => !(emTeste ? f.Teste : f.Plano)).Select(f => f.Chave).ToList());
+                dto.Funcoes.Where(f => !(emTeste ? f.Teste : f.Plano)).Select(f => f.Chave).ToList(),
+                dto.TesteConfirmadoEm.HasValue);
         }
 
         public async Task<ModulosDaLojaDto> ConfirmarTesteAsync(Guid loja, ConfirmarTesteRequest pedido, int? usuarioId, CancellationToken ct = default)
@@ -405,9 +405,6 @@ SELECT v.dados->>'plano' FROM acompanhamento a JOIN acompanhamento_proposta_vers
             return l;
         }
 
-        private static bool AguardandoConfirmacao(Linha l) =>
-            l.Situacao == SituacoesComerciais.Implantacao && l.TesteConfirmadoEm == null;
-
         private static DateTimeOffset? Utc(DateTime? data) =>
             data.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(data.Value, DateTimeKind.Utc)) : null;
 
@@ -430,7 +427,7 @@ SELECT v.dados->>'plano' FROM acompanhamento a JOIN acompanhamento_proposta_vers
             // O que muda do teste para o plano: so com o teste valendo e um plano com modulos definidos.
             var plano = Comerciais(l.Ativos);
             var teste = Comerciais(l.Teste ?? l.Todos);
-            var compara = ModulosVigentes.UsaListaDoTeste(l.Situacao) && !AguardandoConfirmacao(l) && plano.Count > 0;
+            var compara = ModulosVigentes.UsaListaDoTeste(l.Situacao) && plano.Count > 0;
 
             return new(l.Situacao == SituacoesComerciais.Teste, Nomes(l.Ativos), Nomes(l.DoPlano), Nomes(l.Ligados), Nomes(l.Desligados),
                 l.Situacao, Vigente(l.Situacao), Nomes(l.Teste ?? l.Todos), l.Teste != null,

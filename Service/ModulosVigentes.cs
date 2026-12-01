@@ -6,8 +6,9 @@ namespace APIBack.Service;
 /// <summary>
 /// UNICO lugar que decide quais modulos e funcoes valem para a loja agora. A loja tem duas listas: a do teste
 /// (<c>modulos_teste</c>, vale na implantacao e no teste) e a do plano (<c>modulos_ativos</c>, vale quando opera).
-/// Na implantacao, antes de confirmar os "Modulos do teste", a loja tem so o basico (nenhum modulo). Sem lista do teste
-/// definida, o teste libera tudo.
+/// Sem lista do teste definida, a implantacao e o teste liberam tudo: a loja precisa ver o modulo para configura-lo.
+/// Confirmar os "Modulos do teste" so escolhe a lista (e libera o "Comecar a operar"); nunca esconde nem mostra sozinho.
+/// A operacao (pedidos, delivery) segue travada ate comecar a operar (SituacaoComercialRules.OperacaoExigeInicio).
 /// </summary>
 public static class ModulosVigentes
 {
@@ -23,9 +24,7 @@ public static class ModulosVigentes
         if (string.IsNullOrWhiteSpace(alias) || !alias.All(c => char.IsLetterOrDigit(c) || c == '_'))
             throw new ArgumentException("Apelido SQL invalido.", nameof(alias));
 
-        return $@"(CASE WHEN {alias}.situacao_comercial = 'implantacao' AND (to_jsonb({alias}) ->> 'modulos_teste_confirmado_em') IS NULL
- THEN ARRAY[]::modulo_enum[]
- WHEN {alias}.situacao_comercial IN ('implantacao', 'teste')
+        return $@"(CASE WHEN {alias}.situacao_comercial IN ('implantacao', 'teste')
  THEN COALESCE(CASE WHEN jsonb_typeof(to_jsonb({alias}) -> 'modulos_teste') = 'array'
                     THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb({alias}) -> 'modulos_teste'))::modulo_enum[] END,
                enum_range(NULL::modulo_enum))

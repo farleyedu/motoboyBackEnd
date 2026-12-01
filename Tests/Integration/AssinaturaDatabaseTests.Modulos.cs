@@ -134,7 +134,7 @@ public sealed partial class AssinaturaDatabaseTests
     }
 
     [DeliveryDatabaseFact]
-    public async Task NaImplantacaoALojaSoTemModulosDepoisDeConfirmarOsDoTeste()
+    public async Task NaImplantacaoALojaVeOsModulosAntesDeConfirmarEAConfirmacaoEscolheALista()
     {
         await using var db = await Banco.Criar(situacao: "implantacao");
         var svc = Modulos(db);
@@ -142,14 +142,17 @@ public sealed partial class AssinaturaDatabaseTests
 
         // Loja nova: nunca operou.
         await db.Execute("UPDATE estabelecimentos SET operacao_iniciada_em = NULL");
-        Assert.False(await situacoes.TemModuloAsync(db.Loja, "PEDIDOS"));
+        Assert.True(await situacoes.TemModuloAsync(db.Loja, "PEDIDOS"));
+        Assert.True(await situacoes.TemModuloAsync(db.Loja, "DELIVERY"));
         var antes = await svc.ObterDaLojaAsync(db.Loja);
-        Assert.Empty(antes.Vigentes);
+        Assert.Contains("Pedidos", antes.Vigentes);
+        Assert.False(antes.TesteConfirmado);
         Assert.Equal("teste", antes.ProximaFase);
 
         var dto = await svc.ConfirmarTesteAsync(db.Loja, new ConfirmarTesteRequest { Conjunto = "rota" }, 1);
 
         Assert.NotNull(dto.TesteConfirmadoEm);
+        Assert.True((await svc.ObterDaLojaAsync(db.Loja)).TesteConfirmado);
         Assert.NotNull(dto.FaseDesde);
         Assert.Equal("partida", dto.ConjuntoSugerido);
         Assert.True(await situacoes.TemModuloAsync(db.Loja, "MAPA"));
