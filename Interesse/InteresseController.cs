@@ -41,7 +41,7 @@ public sealed class InteresseController : GestaoControllerBase
     public async Task<IActionResult> Listar([FromQuery] int? dias, [FromQuery] Guid? estabelecimentoId, CancellationToken ct)
     {
         if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-        if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+        if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
         Response.Headers.CacheControl = "no-store";
         var lista = await _interesse.ListarMotoboysAsync(dias ?? 30, estabelecimentoId, ct);
         return Ok(ApiResponse<IReadOnlyList<InteresseMotoboyDto>>.Ok(lista));
