@@ -17,7 +17,7 @@ public sealed class CozinhaTempoReal(IHubContext<DeliveryHub> hub, ILogger<Cozin
     {
         try
         {
-            await hub.Clients.Group(DeliveryRealtimeEvents.EstablishmentGroup(loja))
+            await hub.Clients.Groups(DeliveryRealtimeEvents.MesasGroups(loja))
                 .SendAsync(Evento, new { estacaoIds = estacaoIds.Distinct().ToArray(), pedidoId });
         }
         catch (Exception ex)

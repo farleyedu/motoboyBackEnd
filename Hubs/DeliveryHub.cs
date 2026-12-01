@@ -38,6 +38,10 @@ namespace APIBack.Hubs
 
         public const string ChamadosDaGestaoGroup = "chamados:gestao";
         public static string ChamadosGroup(Guid estabelecimentoId) => $"chamados:{estabelecimentoId:N}";
+        /// <summary>Equipe do salão sem acesso ao Delivery (garçom, cozinha, bar): recebe só os eventos do Mesas e do ponto.</summary>
+        public static string MesasGroup(Guid estabelecimentoId) => $"mesas:{estabelecimentoId:N}";
+        /// <summary>Quem ouve os eventos do Mesas: o painel da loja e a equipe do salão. Cada conexão está em só um dos dois.</summary>
+        public static string[] MesasGroups(Guid estabelecimentoId) => new[] { EstablishmentGroup(estabelecimentoId), MesasGroup(estabelecimentoId) };
         public static string EstablishmentGroup(Guid estabelecimentoId) => $"establishment:{estabelecimentoId:N}";
         public static string SessionGroup(Guid sessionId) => $"delivery-session:{sessionId:N}";
     }
@@ -207,6 +211,10 @@ namespace APIBack.Hubs
             {
                 await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryRealtimeEvents.EstablishmentGroup(estabelecimentoId.Value));
             }
+            else if (await DaEquipeDoSalaoAsync(httpContext, estabelecimentoId.Value, userId.Value))
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, DeliveryRealtimeEvents.MesasGroup(estabelecimentoId.Value));
+            }
 
             if (canViewChat)
             {
@@ -225,6 +233,21 @@ namespace APIBack.Hubs
 
             _connections.Add(Context.ConnectionId, estabelecimentoId.Value, Context);
             await base.OnConnectedAsync();
+        }
+
+        /// <summary>Garçom, cozinha, bar e caixa do salão (P12). Nunca derruba a conexão: sem resposta, o app relê a cada 15 s.</summary>
+        private static async Task<bool> DaEquipeDoSalaoAsync(Microsoft.AspNetCore.Http.HttpContext http, Guid loja, int usuario)
+        {
+            try
+            {
+                if (http.TemPermissao(APIBack.Mesas.Nucleo.MesasPermissoes.Modulo, APIBack.Mesas.Nucleo.MesasPermissoes.Ver)) return true;
+                var nucleo = http.RequestServices.GetService<APIBack.Mesas.Nucleo.IMesasNucleoService>();
+                return nucleo is not null && await nucleo.FuncaoDoUsuarioAsync(loja, usuario, http.RequestAborted) is not null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return false;
+            }
         }
 
         public override async Task OnDisconnectedAsync(Exception? exception)

@@ -49,7 +49,7 @@ public sealed class PontoTempoReal(IHubContext<DeliveryHub> hub, ILogger<PontoTe
     {
         try
         {
-            await hub.Clients.Group(DeliveryRealtimeEvents.EstablishmentGroup(loja)).SendAsync(Evento, new { pessoaId });
+            await hub.Clients.Groups(DeliveryRealtimeEvents.MesasGroups(loja)).SendAsync(Evento, new { pessoaId });
         }
         catch (Exception ex)
         {

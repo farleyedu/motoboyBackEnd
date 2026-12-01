@@ -150,6 +150,12 @@ public class MesasConfigRegrasTests
     [InlineData("taxas", "[{\"id\":\"tx-servico\",\"tipo\":\"servico\",\"rotulo\":\"Serviço\",\"percentual\":12,\"ativa\":true,\"quemLibera\":\"garcom\"}]")]
     [InlineData("autonomiaGarcom.regras.desconto", "\"motivo\"")]
     [InlineData("entrega", "{\"fechaSozinho\":false,\"minutos\":30}")]
+    [InlineData("retirada.modo", "\"cliente\"")]
+    [InlineData("retirada.modo", "\"depende\"")]
+    [InlineData("preparo.bar.existe", "false")]
+    [InlineData("rotas.inativas.chapa", "false")]
+    [InlineData("cozinha.umPorItem.bar", "true")]
+    [InlineData("painelTv.modo", "\"so_ver\"")]
     [InlineData("ativo", "true")]
     public void Valores_validos(string chave, string json) => Assert.Null(MesasConfigRegras.Validar(chave, JsonNode.Parse(json)));
 

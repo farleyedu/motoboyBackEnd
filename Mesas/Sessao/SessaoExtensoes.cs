@@ -20,21 +20,25 @@ public interface IMesasTempoReal
     Task SolicitacaoMudou(Guid loja, Guid id, string estado);
 }
 
-public sealed class MesasTempoReal(IHubContext<DeliveryHub> hub, ILogger<MesasTempoReal> log) : IMesasTempoReal
+public sealed class MesasTempoReal(IHubContext<DeliveryHub> hub, ILogger<MesasTempoReal> log, APIBack.Mesas.Garcom.GarcomPushFila push) : IMesasTempoReal
 {
     public const string MesaEvento = "mesas.mesa.mudou", PendenciasEvento = "mesas.pendencias.mudou", AvisoEvento = "mesas.aviso",
         SolicitacaoEvento = "mesas.solicitacao.mudou";
 
     public Task MesaMudou(Guid loja, Guid mesaId, int versao) => Enviar(loja, MesaEvento, new { mesaId, versao });
     public Task PendenciasMudou(Guid loja, string tipo, Guid? garcomId) => Enviar(loja, PendenciasEvento, new { tipo, garcomId });
-    public Task Aviso(Guid loja, string tipo, Guid id, Guid? mesaId, Guid? garcomId) => Enviar(loja, AvisoEvento, new { tipo, id, mesaId, garcomId });
+    public Task Aviso(Guid loja, string tipo, Guid id, Guid? mesaId, Guid? garcomId)
+    {
+        push.Pedir(new APIBack.Mesas.Garcom.GarcomAvisoPush(loja, tipo, id, mesaId, garcomId));
+        return Enviar(loja, AvisoEvento, new { tipo, id, mesaId, garcomId });
+    }
     public Task SolicitacaoMudou(Guid loja, Guid id, string estado) => Enviar(loja, SolicitacaoEvento, new { id, estado });
 
     private async Task Enviar(Guid loja, string evento, object payload)
     {
         try
         {
-            await hub.Clients.Group(DeliveryRealtimeEvents.EstablishmentGroup(loja)).SendAsync(evento, payload);
+            await hub.Clients.Groups(DeliveryRealtimeEvents.MesasGroups(loja)).SendAsync(evento, payload);
         }
         catch (Exception ex)
         {

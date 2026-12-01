@@ -119,7 +119,8 @@ public static class MesasConfigRegras
         ["gorjeta.tipo"] = new[] { "valor", "percentual" },
         ["gorjeta.repasse.fundo.divisao"] = new[] { "igual", "pontos" },
         ["gorjeta.repasse.fundo.funcoes"] = new[] { "garcom", "cozinha", "bar", "caixa", "gerente_salao" },
-        ["retirada.modo"] = new[] { "garcom", "balcao" },
+        // "cliente" e "depende" são os modos do protótipo (P11, capítulo 7); "balcao" segue aceito (P01).
+        ["retirada.modo"] = new[] { "garcom", "balcao", "cliente", "depende" },
         ["maquininha.provedor"] = new[] { "infinitepay", "mercadopago" },
         ["reservas.quemAtribui"] = new[] { "casa", "cliente" },
         ["remuneracaoGarcom.padrao.atendimento.por"] = new[] { "mesa", "pessoa" },

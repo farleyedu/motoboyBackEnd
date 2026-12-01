@@ -243,6 +243,11 @@ builder.Services.AddScoped<APIBack.Mesas.Pedidos.PedidosSistema>();
 builder.Services.AddScoped<APIBack.Mesas.Sessao.IMesasSessaoGancho, APIBack.Mesas.Pedidos.PedidosSessaoGancho>();
 builder.Services.AddScoped<APIBack.Mesas.Sessao.IMesasAlertaFonte, APIBack.Mesas.Pedidos.PedidosAlertaFonte>();
 builder.Services.AddHostedService<APIBack.Mesas.Pedidos.PedidosWorker>();
+// Mesas P12: resumo do app do garcom e avisos (push) no celular dele (/api/v2/mesas/garcom).
+builder.Services.AddSingleton<APIBack.Mesas.Garcom.GarcomPushFila>();
+builder.Services.AddSingleton<APIBack.Mesas.Garcom.GarcomPushService>();
+builder.Services.AddScoped<APIBack.Mesas.Garcom.GarcomService>();
+builder.Services.AddHostedService<APIBack.Mesas.Garcom.GarcomPushWorker>();
 builder.Services.AddScoped<APIBack.GestaoLogica.Caixa.ICaixaService, APIBack.GestaoLogica.Caixa.CaixaService>();
 // 6C6: presenca do motoboy no Caixa pela posicao que o rastreio ja recebe (so destaque; nunca confirma acerto).
 builder.Services.AddScoped<APIBack.GestaoLogica.Caixa.IChegadaService, APIBack.GestaoLogica.Caixa.ChegadaService>();

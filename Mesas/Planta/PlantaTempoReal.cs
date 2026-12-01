@@ -26,7 +26,7 @@ public sealed class PlantaTempoReal(IHubContext<DeliveryHub> hub, ILogger<Planta
     {
         try
         {
-            await hub.Clients.Group(DeliveryRealtimeEvents.EstablishmentGroup(loja)).SendAsync(evento, payload);
+            await hub.Clients.Groups(DeliveryRealtimeEvents.MesasGroups(loja)).SendAsync(evento, payload);
         }
         catch (Exception ex)
         {
