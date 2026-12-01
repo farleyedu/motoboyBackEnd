@@ -78,7 +78,7 @@ namespace APIBack.Atendimento.Motor
             if (salva?.Concluida == true) return;
             var estado = await _estados.ObterAsync(mensagem.ConversaId);
             var (entrada, aberto) = await MontarEntradaAsync(
-                mensagem.ConversaId, loja, canal.Id, canal.ModoAtendimento, canal.Servicos, mensagem.Texto, mensagem.Interpretado,
+                mensagem.ConversaId, loja, canal.Id, canal.ModoAtendimento, canal.ServicosAtendidos, mensagem.Texto, mensagem.Interpretado,
                 mensagem.PrimeiraMensagem, mensagem.QuandoUtc);
 
             entrada = entrada with { TipoMensagem = mensagem.TipoMensagem };
@@ -113,7 +113,7 @@ namespace APIBack.Atendimento.Motor
             _logger.LogInformation(
                 "[atend] ev=decisao conversa={Conversa} canal={Canal} loja={Loja} modo={Modo} servicos={Servicos} primeira={Primeira} aberto={Aberto} " +
                 "fluxo={Fluxo} passo={Passo} regra={Regra} acoes={Acoes} enviadas={Enviadas} ms={Ms}",
-                mensagem.ConversaId, canal.Id, loja, canal.ModoAtendimento, string.Join(",", canal.Servicos), mensagem.PrimeiraMensagem, aberto,
+                mensagem.ConversaId, canal.Id, loja, canal.ModoAtendimento, string.Join(",", canal.ServicosAtendidos), mensagem.PrimeiraMensagem, aberto,
                 decisao.Fluxo, decisao.Passo, decisao.Regra, string.Join(",", decisao.Acoes.Select(NomeDaAcao)), enviadas, relogio.ElapsedMilliseconds);
         }
 

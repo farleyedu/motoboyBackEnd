@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace APIBack.Atendimento
 {
@@ -134,6 +135,15 @@ namespace APIBack.Atendimento
         public string? UltimoErro { get; set; }
         public DateTime? UltimoErroEm { get; set; }
         public List<string> Servicos { get; set; } = new();
+        /// <summary>
+        /// O que o numero atende de fato. Numero de teste nunca barra o pedido: atende delivery e cardapio web mesmo que o
+        /// vinculo nao tenha sido gravado (loja que recebeu o numero antes de ter os servicos ligados).
+        /// </summary>
+        public IReadOnlyList<string> ServicosAtendidos =>
+            SemBarreiraDeServico ? Servicos.Union(ServicosDoNumeroDeTeste, StringComparer.OrdinalIgnoreCase).ToList() : Servicos;
+        /// <summary>Tudo o que a tela mostra como "Teste", inclusive o legado que so tem a origem central.</summary>
+        public bool SemBarreiraDeServico => DeTeste || Origem == OrigemCanal.Central;
+        private static readonly string[] ServicosDoNumeroDeTeste = { "delivery", "cardapio_web" };
         public string Origem { get; set; } = OrigemCanal.Zippy;
         /// <summary>Conta do WhatsApp Business (WABA) na Meta. So no numero proprio.</summary>
         public string? WabaId { get; set; }

@@ -78,6 +78,48 @@ namespace APIBack.Tests.Unit
             Assert.Null(await repo.ObterDisplayPhoneParaServicoAsync(Loja, " "));
         }
 
+        [Theory]
+        [InlineData(StatusCanal.Configurando)]
+        [InlineData(StatusCanal.Erro)]
+        public async Task Numero_de_teste_da_loja_sem_servico_vinculado_nao_barra_o_pedido(string status)
+        {
+            var f = new Fixture();
+            var canal = Canal();
+            canal.Teste = true;
+            canal.Status = status;
+            f.Canais.Setup(c => c.ListarPorLojaAsync(Loja)).ReturnsAsync(new[] { canal });
+            var repo = f.Build();
+
+            Assert.Equal("+5534991480112", await repo.ObterDisplayPhoneParaServicoAsync(Loja, "cardapio_web"));
+            Assert.Null(await repo.ObterDisplayPhoneParaServicoAsync(Loja, "agendamento"));
+            Assert.Contains("cardapio_web", canal.ServicosAtendidos);
+        }
+
+        [Fact]
+        public async Task Numero_legado_so_com_origem_central_tambem_nao_barra()
+        {
+            var f = new Fixture();
+            var canal = Canal();
+            canal.Origem = OrigemCanal.Central;
+            f.Canais.Setup(c => c.ListarPorLojaAsync(Loja)).ReturnsAsync(new[] { canal });
+
+            Assert.Equal("+5534991480112", await f.Build().ObterDisplayPhoneParaServicoAsync(Loja, "cardapio_web"));
+        }
+
+        [Fact]
+        public async Task Sem_servico_vinculado_so_o_numero_de_teste_em_uso_atende()
+        {
+            var f = new Fixture();
+            var proprio = Canal();
+            var testeInativo = Canal();
+            testeInativo.Central = true;
+            testeInativo.Status = StatusCanal.Inativo;
+            f.Canais.Setup(c => c.ListarPorLojaAsync(Loja)).ReturnsAsync(new[] { proprio, testeInativo });
+
+            Assert.Null(await f.Build().ObterDisplayPhoneParaServicoAsync(Loja, "cardapio_web"));
+            Assert.Empty(proprio.ServicosAtendidos);
+        }
+
         [Fact]
         public async Task Numero_inativo_nao_resolve_loja_pelo_telefone()
         {

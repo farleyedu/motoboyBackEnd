@@ -65,10 +65,16 @@ namespace APIBack.Automation.Infra
             var proprio = (await _canais.ObterParaServicoAsync(idEstabelecimento, servicoCodigo))?.NumeroE164;
             if (proprio != null) return proprio;
 
+            // Numero de teste da propria loja nao barra o pedido, mesmo sem o servico vinculado.
+            var daLoja = await _canais.ListarPorLojaAsync(idEstabelecimento);
+            var deTeste = daLoja?.FirstOrDefault(c => c.SemBarreiraDeServico && c.Status != StatusCanal.Inativo
+                && c.ServicosAtendidos.Contains(servicoCodigo, StringComparer.OrdinalIgnoreCase));
+            if (deTeste != null) return deTeste.NumeroE164;
+
             // Loja de teste (criada com "numero de teste") nao tem numero proprio: o link do cardapio abre o numero de teste principal
             // (ou, sem principal em uso, outro numero de teste em uso).
             // So vale para loja sem nenhum numero; uma loja com numero proprio que nao atende o servico continua sem link.
-            if ((await _canais.ListarPorLojaAsync(idEstabelecimento))?.Count > 0) return null;
+            if (daLoja?.Count > 0) return null;
             return (await _canais.ObterTesteUtilizavelAsync())?.NumeroE164;
         }
 

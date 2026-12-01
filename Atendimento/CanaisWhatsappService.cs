@@ -683,7 +683,7 @@ namespace APIBack.Atendimento
 
         /// <summary>O canal como a tela enxerga (sem token, app secret nem PIN). Usado tambem pela conexao pela Meta.</summary>
         internal static CanalView Montar(CanalWhatsapp c, CanalWebhookView webhook) => new(
-            c.Id, c.IdEstabelecimento, c.PhoneNumberId, c.NumeroE164, c.Nome, c.Status, c.ModoAtendimento, c.Servicos, c.TemToken,
+            c.Id, c.IdEstabelecimento, c.PhoneNumberId, c.NumeroE164, c.Nome, c.Status, c.ModoAtendimento, c.ServicosAtendidos, c.TemToken,
             c.VerificadoEm, c.UltimoRecebimentoEm, c.UltimoEnvioOkEm, c.UltimoErro, c.UltimoErroEm, c.DeTeste,
             c.Origem, c.WabaId, c.AppId, webhook,
             new ConexaoMeta.CanalConexaoView(c.AutorizacaoEstado, c.Coexistencia, c.RegistroEstado, c.EstadoMeta, c.InscricaoWabaEm, c.DesconectadoEm));
