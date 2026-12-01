@@ -193,12 +193,15 @@ public sealed class MesasOperacao
                 throw new MesasException("EXIGE_MOTIVO", "Diga o motivo.", 422);
             case SessaoRegras.Autonomia.PedeGerente:
                 var acao = JsonSerializer.Serialize(new { comando = Comando, corpo }, MesasComandos.Json);
+                // Já pendente = o mesmo pedido (mesmo item, mesma pessoa, mesma mesa destino). Motivo, versão e chave mudam a cada toque e não contam.
                 var ja = await C.QueryFirstOrDefaultAsync<Guid?>(Sql("""
                     SELECT id FROM mesa_solicitacao
                      WHERE estabelecimento_id = @loja AND estado = 'pendente' AND tipo = @regra AND pedido_por = @por
-                       AND mesa_id IS NOT DISTINCT FROM @mesaId AND acao->>'comando' = @comando
+                       AND mesa_id IS NOT DISTINCT FROM @mesaId AND sessao_id IS NOT DISTINCT FROM @sessaoId AND acao->>'comando' = @comando
+                       AND (acao->'corpo') - @soltos = (CAST(@acao AS jsonb)->'corpo') - @soltos
                      LIMIT 1
-                    """, new { loja = Ctx.Loja, regra, por = Ctx.Usuario.ToString(), mesaId, comando = Comando }));
+                    """, new { loja = Ctx.Loja, regra, por = Ctx.Usuario.ToString(), mesaId, sessaoId, comando = Comando, acao,
+                    soltos = new[] { "chave", "motivo", "versaoMesa", "versaoParaMesa", "versoes" } }));
                 if (ja is Guid existente) throw new PedeGerenteException(existente);
                 var id = Guid.NewGuid();
                 await C.ExecuteAsync(Sql("""

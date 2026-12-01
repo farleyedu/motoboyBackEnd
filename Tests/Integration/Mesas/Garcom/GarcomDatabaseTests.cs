@@ -119,6 +119,94 @@ public sealed class GarcomDatabaseTests
         public Task CozinhaMudou(Guid loja, IEnumerable<string> estacaoIds, Guid? pedidoId) => Task.CompletedTask;
     }
 
+    [DeliveryDatabaseFact]
+    public async Task Cardapio_do_garcom_e_itens_da_mesa_com_a_conta_de_cada_um()
+    {
+        await using var db = await Database.Create();
+        var (bebidas, chope, ponto) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await db.Execute("""
+            ALTER TABLE cardapio_categoria ADD COLUMN emoji text, ADD COLUMN imagem_url text, ADD COLUMN ordem int NOT NULL DEFAULT 0,
+              ADD COLUMN ativo boolean NOT NULL DEFAULT true, ADD COLUMN deleted_at timestamptz;
+            ALTER TABLE cardapio_produto ADD COLUMN descricao text, ADD COLUMN descricao_curta text, ADD COLUMN ordem int NOT NULL DEFAULT 0;
+            CREATE TABLE cardapio_grupo_adicional (id uuid PRIMARY KEY, id_estabelecimento uuid, nome text, min_selecionados int, max_selecionados int,
+              ordem int DEFAULT 0, ativo boolean DEFAULT true, deleted_at timestamptz);
+            CREATE TABLE cardapio_grupo_adicional_item (id uuid PRIMARY KEY, id_grupo uuid, nome text, preco numeric(10,2) DEFAULT 0, ordem int DEFAULT 0,
+              ativo boolean DEFAULT true);
+            CREATE TABLE cardapio_produto_grupo (id_produto uuid, id_grupo uuid, ordem int);
+            INSERT INTO cardapio_categoria (id, id_estabelecimento, nome, slug) VALUES (@bebidas, @A, 'Bebidas', 'bebidas');
+            INSERT INTO cardapio_produto (id, id_estabelecimento, categoria_id, nome, preco_base) VALUES (@chope, @A, @bebidas, 'Chope', 14.90);
+            INSERT INTO cardapio_grupo_adicional (id, id_estabelecimento, nome, min_selecionados, max_selecionados) VALUES (@ponto, @A, 'Ponto da carne', 1, 1);
+            INSERT INTO cardapio_grupo_adicional_item (id, id_grupo, nome, ordem) VALUES (gen_random_uuid(), @ponto, 'Ao ponto', 1),
+              (gen_random_uuid(), @ponto, 'Bem passada', 2);
+            INSERT INTO cardapio_produto_grupo VALUES (@picanha, @ponto, 1);
+            """, new { bebidas, db.A, chope, ponto, picanha = db.Picanha });
+        var m1 = db.Mesa("1");
+        await db.Abrir(db.Rafa, m1, db.RafaPessoa);
+        var lucas = await db.Sessao.IncluirPessoaAsync(db.Rafa, new(K(), m1, "Lucas", null, null, null, null, null), default);
+        var req = new LancarPedidoRequest(K(), m1, new[]
+        {
+            new ItemNovo(db.Picanha, 2, "Ao ponto", "castanha", null, new[] { lucas.ComandaId!.Value }, null, null),
+            new ItemNovo(chope, 2, null, null, null, null, null, null)
+        }, null, null, null, null);
+        var um = await db.Pedidos.LancarAsync(db.Rafa, req, default);
+        Assert.Equal(um.PedidoId, (await db.Pedidos.LancarAsync(db.Rafa, req, default)).PedidoId);   // a rede voltou e reenviou: não duplica
+
+        var servico = new GarcomCardapioService(db.Source);
+        var mesa = await servico.ItensAsync(db.Lia, m1, default);
+        Assert.Equal(2, mesa.Itens.Count);
+        var picanha = mesa.Itens.Single(i => i.ProdutoId == db.Picanha);
+        Assert.Equal(new[] { lucas.ComandaId!.Value }, picanha.ComandaIds);
+        Assert.Equal(("castanha", 89.90m, false), (picanha.Alergia, picanha.Preco, picanha.Bebida));
+        Assert.True(mesa.Itens.Single(i => i.ProdutoId == chope).Bebida);
+        Assert.Empty((await servico.ItensAsync(db.Rafa, db.Mesa("2"), default)).Itens);
+
+        var card = await servico.CardapioAsync(db.Rafa, default);
+        Assert.Equal(new[] { "outro:True", "principal:False" }, card.Categorias.Select(c => $"{c.Tipo}:{c.Bebida}").Order());
+        var p = card.Produtos.Single(x => x.Id == db.Picanha);
+        Assert.Equal((2m, false, "Ponto da carne", 1), (p.PedidosHoje, p.Acabou, p.Grupos.Single().Nome, p.Grupos.Single().Min));
+        Assert.Equal(("gerente", "motivo", "sozinho"),
+            (card.Autonomia.Regras["cortesia"], card.Autonomia.Regras["cancelarAntes"], card.Autonomia.Regras["itemPessoa"]));
+        await db.Execute("UPDATE cardapio_produto SET disponivel = false WHERE id = @chope", new { chope });
+        Assert.True((await servico.CardapioAsync(db.Rafa, default)).Produtos.Single(x => x.Id == chope).Acabou);
+
+        // Cortesia do garçom: pede o gerente, marca o item e não muda nada.
+        var versao = await db.Versao(m1);
+        Assert.Equal("AGUARDANDO_GERENTE", (await Assert.ThrowsAsync<MesasException>(
+            () => db.Pedidos.CortesiaAsync(db.Rafa, new(K(), picanha.Id, versao, "Demorou"), default))).Codigo);
+        picanha = (await servico.ItensAsync(db.Rafa, m1, default)).Itens.Single(i => i.ProdutoId == db.Picanha);
+        Assert.Equal((true, false), (picanha.EsperandoGerente, picanha.Cortesia));
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Cada_item_vai_ao_gerente_e_repetir_o_mesmo_nao_duplica()
+    {
+        await using var db = await Database.Create();
+        var m1 = db.Mesa("1");
+        await db.Abrir(db.Rafa, m1, db.RafaPessoa);
+        var um = new ItemNovo(db.Picanha, 1, null, null, null, null, null, null);
+        var itens = (await db.Pedidos.LancarAsync(db.Rafa, new(K(), m1, new[] { um, um }, null, null, null, null), default)).ItemIds;
+        var versao = await db.Versao(m1);
+        async Task<int> Pedir(Guid item, string motivo)
+        {
+            Assert.Equal("AGUARDANDO_GERENTE", (await Assert.ThrowsAsync<MesasException>(
+                () => db.Pedidos.CortesiaAsync(db.Rafa, new(K(), item, versao, motivo), default))).Codigo);
+            return await db.Escalar<int>("SELECT count(*)::int FROM mesa_solicitacao WHERE estado = 'pendente'");
+        }
+
+        Assert.Equal(1, await Pedir(itens[0], "Demorou"));
+        Assert.Equal(2, await Pedir(itens[1], "Demorou"));           // outro item = outro pedido ao gerente
+        Assert.Equal(2, await Pedir(itens[0], "Outro motivo"));      // o mesmo item de novo = o mesmo pedido
+        Assert.Equal(2, await db.Escalar<int>("SELECT count(DISTINCT item_id)::int FROM mesa_solicitacao WHERE estado = 'pendente'"));
+        Assert.All((await new GarcomCardapioService(db.Source).ItensAsync(db.Rafa, m1, default)).Itens, i => Assert.True(i.EsperandoGerente));
+
+        // Cancelar depois que a cozinha começou segue a mesma regra.
+        foreach (var i in itens) await db.Pedidos.AvancarEtapaAsync(db.Gerente, new(K(), i, null), default);
+        foreach (var i in itens)
+            Assert.Equal("AGUARDANDO_GERENTE", (await Assert.ThrowsAsync<MesasException>(
+                () => db.Pedidos.CancelarItemAsync(db.Rafa, new(K(), i, "Cliente desistiu"), default))).Codigo);
+        Assert.Equal(4, await db.Escalar<int>("SELECT count(*)::int FROM mesa_solicitacao WHERE estado = 'pendente'"));
+    }
+
     private sealed class Database : IAsyncDisposable
     {
         public NpgsqlDataSource Source { get; private set; } = null!;
