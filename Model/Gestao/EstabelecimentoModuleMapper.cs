@@ -193,13 +193,6 @@ namespace APIBack.Model.Gestao
                 }
             }
 
-            if (NormalizeToken(establishmentName).Contains("zippygo centro", StringComparison.Ordinal))
-            {
-                modules.Add("Usuarios");
-                modules.Add("Empresas");
-                modules.Add("Estabelecimentos");
-                modules.Add("Configuracoes");
-            }
 
             return modules.ToList();
         }
