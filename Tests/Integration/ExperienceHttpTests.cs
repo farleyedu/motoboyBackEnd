@@ -36,6 +36,8 @@ public sealed class ExperienceHttpTests
             {
                 context.Items["UserId"] = 7;
                 context.Items["EstabelecimentoNome"] = actor == "management" ? "ZippyGo Centro" : "Pizzaria";
+                context.Items["EstabelecimentoId"] = actor == "management" ? APIBack.Security.PlatformAdministration.EstablishmentId : Guid.Empty;
+                context.Items["IsSuperAdmin"] = actor == "management";
                 context.Items["Permissoes"] = new Dictionary<string, List<string>> { ["Configuracoes"] = new() { "visualizar" } };
             }
             await next();
