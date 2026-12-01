@@ -46,12 +46,12 @@ public sealed class ExperienceTests
     }
 
     [Theory]
-    [InlineData(false, "ZippyGo Centro", true, true)]
-    [InlineData(false, "ZippyGo Centro", false, false)]
-    [InlineData(false, "Pizzaria", true, false)]
-    [InlineData(true, "Pizzaria", false, true)]
-    public void ConfigurationRequiresManagementAccess(bool superAdmin, string name, bool permission, bool expected) =>
-        Assert.Equal(expected, ExperienceService.CanConfigure(superAdmin, name, Array.Empty<string>(), permission));
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void ConfigurationRequiresManagementAccess(bool superAdmin, bool central, bool expected) =>
+        Assert.Equal(expected, ExperienceService.CanConfigure(superAdmin, central ? APIBack.Security.PlatformAdministration.EstablishmentId : Guid.Empty));
 
     [Fact]
     public async Task ManagementModulesCanSaveAndNormalizeLocation()
@@ -60,8 +60,7 @@ public sealed class ExperienceTests
         repository.Setup(r => r.SaveLocationAsync(It.IsAny<ExperienceLocationDto>(), 7, default))
             .ReturnsAsync((ExperienceLocationDto location, int _, CancellationToken _) => location);
         var service = new ExperienceService(repository.Object);
-        var saved = await service.SaveLocationAsync(Location(), 7, false, "Gestão",
-            new[] { "Empresas", "Estabelecimentos", "Usuarios" }, true, default);
+        var saved = await service.SaveLocationAsync(Location(), 7, true, APIBack.Security.PlatformAdministration.EstablishmentId, default);
         Assert.Equal("Uberlândia", saved.Cidade);
         Assert.Equal("MG", saved.Uf);
         repository.Verify(r => r.SaveLocationAsync(It.IsAny<ExperienceLocationDto>(), 7, default), Times.Once);
@@ -81,7 +80,7 @@ public sealed class ExperienceTests
         var repository = new Mock<IExperienceRepository>(MockBehavior.Strict);
         var service = new ExperienceService(repository.Object);
         await Assert.ThrowsAsync<ValidationException>(() => service.SaveLocationAsync(
-            new() { Latitude = latitude, Longitude = longitude }, 7, true, "", Array.Empty<string>(), false, default));
+            new() { Latitude = latitude, Longitude = longitude }, 7, true, APIBack.Security.PlatformAdministration.EstablishmentId, default));
         repository.VerifyNoOtherCalls();
     }
 
