@@ -172,7 +172,7 @@ WHERE e.estabelecimento_id=@store AND e.revogada_em IS NULL
 UPDATE impressao_pareamento SET usado_em=now() WHERE codigo_hash=@hash AND usado_em IS NULL AND expira_em>now()
 RETURNING estabelecimento_id AS EstabelecimentoId,estacao_id AS Id
 """,new{hash=Hash(input.Codigo)},tx) ?? throw Error("Código inválido ou expirado.",401);
-  var disponivel=await db.ExecuteScalarAsync<bool>("SELECT situacao_comercial IN ('teste','ativo') AND " + ModulosVigentes.Tem("estabelecimentos", "IMPRESSAO") + " FROM estabelecimentos WHERE id=@Id",new{Id=pair.EstabelecimentoId},tx);
+  var disponivel=await db.ExecuteScalarAsync<bool>("SELECT situacao_comercial IN ('implantacao','teste','ativo') AND " + ModulosVigentes.Tem("estabelecimentos", "IMPRESSAO") + " FROM estabelecimentos WHERE id=@Id",new{Id=pair.EstabelecimentoId},tx);
   if(!disponivel)throw Error("Impressão indisponível para esta loja.",403);
   var token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
   if(await db.ExecuteAsync("UPDATE impressao_estacao SET token_hash=@hash,computador=@Computador WHERE id=@Id AND estabelecimento_id=@EstabelecimentoId AND revogada_em IS NULL AND token_hash IS NULL",new{pair.Id,pair.EstabelecimentoId,hash=Hash(token),input.Computador},tx)==0) throw Error("Estação revogada ou já pareada.",409);
@@ -185,7 +185,7 @@ RETURNING estabelecimento_id AS EstabelecimentoId,estacao_id AS Id
 SELECT s.estabelecimento_id AS EstabelecimentoId,s.id
 FROM impressao_estacao s JOIN estabelecimentos e ON e.id=s.estabelecimento_id
 WHERE s.token_hash=@hash AND s.tipo='agente' AND s.ativa AND s.revogada_em IS NULL
-AND e.situacao_comercial IN ('teste','ativo')
+AND e.situacao_comercial IN ('implantacao','teste','ativo')
 AND " + ModulosVigentes.Tem("e", "IMPRESSAO"),new{hash=Hash(token)});
  }
  public async Task<bool> Signal(Guid store,Guid station,int user,Heartbeat beat,bool agent=false)

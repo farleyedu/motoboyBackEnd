@@ -1611,10 +1611,11 @@ SELECT id
                 }
             }
 
+            // Sem tipo informado a loja nasce restaurante (o negocio da Zippy), nunca o primeiro tipo por ordem alfabetica.
             var fallback = await connection.ExecuteScalarAsync<Guid?>(@"
 SELECT id
   FROM tipo_estabelecimento
- ORDER BY ativo DESC NULLS LAST, nome
+ ORDER BY (lower(slug) = 'restaurante') DESC NULLS LAST, (lower(nome) LIKE 'restaurante%') DESC NULLS LAST, ativo DESC NULLS LAST, nome
  LIMIT 1;",
                 transaction: transaction);
 

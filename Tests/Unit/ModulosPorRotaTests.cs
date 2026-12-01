@@ -73,6 +73,8 @@ public class ModulosPorRotaTests
         // conexao Mercado Pago fica acessivel antes de contratar modulos; chamados = suporte sempre acessivel
         "api/v2/integracoes/mercadopago", "api/integracoes/mercadopago", "api/v2/integracoes/infinitepay",
         "api/v2/integracoes/pagamentos", "api/v2/chamados",
+        // nota fiscal vale para toda loja, sem modulo (dono e gerentes configuram)
+        "api/v2/nota-fiscal",
         // acompanhamento das lojas = area da equipe Zippy (super admin), fora dos modulos da loja
         "api/acompanhamento",
         // conta da pessoa (funcoes por loja do app da equipe, Mesas P01): vale antes de escolher a loja

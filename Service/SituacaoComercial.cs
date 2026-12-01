@@ -86,31 +86,34 @@ namespace APIBack.Service
             return false;
         }
 
-        /// <summary>Antes de iniciar a operacao, a loja configura o painel mas nao cria pedidos nem opera delivery.</summary>
+        /// <summary>
+        /// Regra do dono: em qualquer fase a loja consegue CONFIGURAR tudo; antes de comecar ela so nao OPERA. Por isso a lista e a do
+        /// que opera (pedidos, rotas, entregas, acertos, simulador) e o resto passa. Rota nova sob esses prefixos precisa ser
+        /// classificada em ConfiguracaoNaImplantacaoTests.
+        /// </summary>
         public static bool OperacaoExigeInicio(string? path, string? method)
         {
             var p = (path ?? string.Empty).TrimEnd('/').ToLowerInvariant();
             if (RotaSempreLiberada(p)) return false;
-            // A implantacao pode montar o endereco, as regras do delivery, a remuneracao padrao e preparar a impressao.
-            if (p == "/api/v2/delivery/configuracoes" ||
-                p == "/api/v2/delivery/configuracoes/restaurante" ||
-                p == "/api/v2/delivery/rider-work/default" ||
-                p == "/api/v2/delivery/zonas" || p.StartsWith("/api/v2/delivery/zonas/", StringComparison.Ordinal) ||
-                p == "/api/v2/delivery/horarios-especiais" || p.StartsWith("/api/v2/delivery/horarios-especiais/", StringComparison.Ordinal) ||
-                p == "/api/v2/delivery/impressao/configuracao" ||
-                p == "/api/v2/delivery/impressao/loja" ||
-                p == "/api/v2/delivery/impressao/estacoes" ||
-                p == "/api/v2/delivery/impressao/permissao" ||
-                p == "/api/v2/delivery/impressao/rascunho") return false;
-            if (p == "/api/v2/delivery" || p.StartsWith("/api/v2/delivery/", StringComparison.Ordinal) ||
-                p == "/api/delivery" || p.StartsWith("/api/delivery/", StringComparison.Ordinal) ||
-                p == "/api/v2/simulador" || p.StartsWith("/api/v2/simulador/", StringComparison.Ordinal) ||
-                p == "/api/v2/ifood/store" || p.StartsWith("/api/v2/ifood/store/", StringComparison.Ordinal)) return true;
-            if (p == "/api/pedido" || p.StartsWith("/api/pedido/", StringComparison.Ordinal))
-                return !HttpMethods.IsGet(method ?? string.Empty);
-            if (p == "/api/checkout" || p.StartsWith("/api/checkout/", StringComparison.Ordinal)) return true;
-            return p == SessaoMotoboy || p.StartsWith(SessaoMotoboy + "/", StringComparison.Ordinal);
+            if (Sob(p, "/api/v2/delivery/rider-work")) return AcertoDeMotoboy(p);
+            if (OperacaoDaLoja.Any(prefixo => Sob(p, prefixo))) return true;
+            if (Sob(p, "/api/pedido")) return !HttpMethods.IsGet(method ?? string.Empty);
+            return Sob(p, SessaoMotoboy);
         }
+
+        private static readonly string[] OperacaoDaLoja =
+        {
+            "/api/v2/delivery/pedidos", "/api/v2/delivery/rotas", "/api/v2/delivery/transferencias", "/api/v2/delivery/motoboys",
+            "/api/v2/delivery/atencao-motoboy", "/api/v2/delivery/cardapio-pedidos", "/api/v2/delivery/ifood",
+            "/api/v2/delivery/turno-entrega", "/api/v2/delivery/tracking-snapshot", "/api/v2/delivery/impacto-operacional",
+            "/api/v2/delivery/simulator", "/api/v2/delivery/impressao/pedidos", "/api/delivery", "/api/v2/simulador", "/api/checkout"
+        };
+
+        /// <summary>Remuneracao: a regra (padrao e excecao por motoboy) e configuracao; ponto, reprocessamento e acerto sao operacao.</summary>
+        private static bool AcertoDeMotoboy(string p) =>
+            p.Split('/').Any(parte => parte is "periods" or "backfill" or "settlements");
+
+        private static bool Sob(string p, string prefixo) => p == prefixo || p.StartsWith(prefixo + "/", StringComparison.Ordinal);
 
         public static DateTimeOffset FimDoTeste(DateTimeOffset inicio) => inicio.AddDays(DiasTeste);
 

@@ -143,7 +143,8 @@ namespace APIBack.Security
 
             return AllowedRolesByEstablishmentType.TryGetValue(NormalizeToken(establishmentType), out var roles)
                 ? roles
-                : Array.Empty<string>();
+                // Tipo fora da tabela ("Administrativo", "Outros"...) nao pode deixar a loja sem montar a equipe.
+                : AllowedRolesByEstablishmentType["restaurante"];
         }
 
         public static IReadOnlyCollection<string> GetAllowedManagerTypes(bool isSuperAdmin)

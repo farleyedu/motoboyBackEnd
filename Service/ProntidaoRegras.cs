@@ -146,6 +146,7 @@ namespace APIBack.Service
             var delivery = TemModulo(d, "DELIVERY");
             var pedidos = TemModulo(d, "PEDIDOS");
             var cardapio = cardapioWeb || TemModulo(d, "CARDAPIO");
+            var temWhatsapp = TemModulo(d, "WHATSAPP");
             var whatsappRecebendo = WhatsappEstaRecebendo(d.Canais);
 
             // ---- Obrigatorios ----
@@ -188,9 +189,11 @@ namespace APIBack.Service
             Add(itens, WhatsappRecebendo, "atendimento", "WhatsApp recebendo mensagens", whatsappRecebendo,
                 "O WhatsApp da loja está recebendo mensagens.",
                 d.Canais.Count == 0 ? "A loja ainda não tem um número de WhatsApp conectado." : "O WhatsApp da loja ainda não recebeu nenhuma mensagem.",
-                "Conecte o número de WhatsApp e mande uma mensagem de teste em Configurações > Atendimento > Números.",
-                QuemResolve.Loja, CorrecaoDto.Config("atendimento", "numeros"),
-                naoSeAplica: !(cardapioWeb || TemModulo(d, "WHATSAPP")), bloqueia: cardapioWeb);
+                temWhatsapp ? "Conecte o número de WhatsApp e mande uma mensagem de teste em Configurações > Atendimento > Números."
+                    : "O cardápio web precisa do Atendimento, que não está ligado nesta loja: a Zippy precisa ligar.",
+                // Sem o modulo a loja nao tem a tela: quem resolve e a Zippy, nunca um botao que nao abre.
+                temWhatsapp ? QuemResolve.Loja : QuemResolve.Zippy, temWhatsapp ? CorrecaoDto.Config("atendimento", "numeros") : new CorrecaoDto(),
+                naoSeAplica: !(cardapioWeb || temWhatsapp), bloqueia: cardapioWeb);
 
             // ---- Infraestrutura ----
             AddInfra(itens, d, cardapioWeb || TemModulo(d, "WHATSAPP"), visaoGestao);
