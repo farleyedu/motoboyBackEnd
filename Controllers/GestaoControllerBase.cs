@@ -12,6 +12,7 @@ namespace APIBack.Controllers
         protected string CurrentCompanyRole => HttpContext.GetTipoAcessoEmpresa();
         protected string CurrentEstablishmentRole => HttpContext.GetTipoAcesso();
         protected bool CurrentIsSuperAdmin => HttpContext.IsSuperAdmin();
+        protected bool CurrentIsPlatformAdmin => APIBack.Security.PlatformAdministration.IsAuthorized(CurrentEstabelecimentoId, CurrentIsSuperAdmin);
 
         protected bool HasAnyPermission(params (string Modulo, string Acao)[] checks)
         {
