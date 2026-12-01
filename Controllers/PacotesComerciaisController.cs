@@ -14,7 +14,7 @@ public sealed class PacotesComerciaisController(IPacotesComerciaisService servic
     private async Task<IActionResult> Run<T>(Func<int, Task<T>> action)
     {
         if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-        if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+        if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
         try { return Ok(ApiResponse<T>.Ok(await action(CurrentUserId.Value))); }
         catch (SituacaoComercialException ex) { return StatusCode(ex.Status, ApiResponse<object>.Fail(ex.Message, ex.Code)); }
     }
