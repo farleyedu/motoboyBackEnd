@@ -43,7 +43,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Listar(Guid id)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             var lista = await _acesso.ListarAsync(id, HttpContext.RequestAborted);
             return Ok(ApiResponse<IReadOnlyList<AcessoUsuarioDto>>.Ok(lista));
         }
@@ -53,7 +53,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> CriarResponsavel(Guid id, [FromBody] ResponsavelRequest request)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             try
             {
                 var link = await _gestao.CriarResponsavelAsync(
@@ -80,7 +80,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Completar(Guid id)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             try
             {
                 var resultado = await _gestao.CompletarCadastroAsync(
@@ -103,7 +103,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> GerarLink(Guid id, int usuarioId)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             try
             {
                 var link = await _acesso.GerarLinkAsync(id, usuarioId, CurrentUserId, HttpContext.RequestAborted);
