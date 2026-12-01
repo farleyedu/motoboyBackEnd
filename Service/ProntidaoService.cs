@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Payments.InfinitePay.Cardapio;
+using APIBack.Payments.MercadoPago;
 using Dapper;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -22,11 +24,34 @@ namespace APIBack.Service
         private readonly IConfiguration _configuration;
         private readonly TimeProvider _clock;
 
-        public ProntidaoService(NpgsqlDataSource dataSource, IConfiguration configuration, TimeProvider? clock = null)
+        private readonly IServiceProvider? _servicos;
+
+        // Os servicos de pagamento sao buscados so na hora do uso: pelo construtor eles fechariam um ciclo com a prontidao.
+        public ProntidaoService(NpgsqlDataSource dataSource, IConfiguration configuration, TimeProvider? clock = null,
+            IServiceProvider? servicos = null)
         {
             _dataSource = dataSource;
             _configuration = configuration;
             _clock = clock ?? TimeProvider.System;
+            _servicos = servicos;
+        }
+
+        /// <summary>A mesma conta que o checkout do cardapio faz para oferecer Pix, cartao ou link. Nulo = nao deu para saber.</summary>
+        private async Task<bool?> PagamentoOnlineAsync(Guid loja, CancellationToken ct)
+        {
+            try
+            {
+                if (_servicos?.GetService(typeof(ICardPaymentService)) is not ICardPaymentService meios) return null;
+                var config = await meios.ConfiguracaoAsync(loja, ct);
+                if (_servicos.GetService(typeof(ICardapioCheckoutHospedadoService)) is ICardapioCheckoutHospedadoService hospedado)
+                    config = await hospedado.AjustarConfiguracaoAsync(loja, config, ct);
+                return config.PixAtivo || config.CartaoAtivo || config.CheckoutHospedado;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Um aviso opcional nunca derruba a lista de prontidao.
+                return null;
+            }
         }
 
         public async Task<ProntidaoDto?> ObterAsync(Guid estabelecimentoId, bool visaoGestao, CancellationToken ct = default)
@@ -156,6 +181,7 @@ SELECT COALESCE(publicado, FALSE) AS Publicado, nome_publico AS NomePublico FROM
             dados.NomePublico = web?.NomePublico;
 
             dados.Canais = await LerCanaisAsync(c, tx, id, ct);
+            dados.PagamentoOnline = await PagamentoOnlineAsync(id, ct);
 
             dados.IfoodAutorizado = await Contar(c, tx, ct,
                 "SELECT COUNT(*)::int FROM ifood_connections WHERE estabelecimento_id = @Id AND status = 'authorized';", id) > 0;

@@ -201,6 +201,22 @@ namespace APIBack.Tests.Unit
             Assert.Equal("ok", Item(ProntidaoRegras.Avaliar(Pronta(d => { d.RemuneracaoPadraoDefinida = true; d.MotoboysVinculados = 0; }), false, Agora), "remuneracao_padrao").Status);
         }
 
+        [Fact]
+        public void Pagamento_online_e_so_recomendacao_e_aparece_com_o_cardapio_web()
+        {
+            var sem = ProntidaoRegras.Avaliar(Pronta(d => d.PagamentoOnline = false), false, Agora);
+            var item = Item(sem, "pagamento_online");
+            Assert.Equal("aviso", item.Status);
+            Assert.False(item.Bloqueia);
+            Assert.Equal("integracoes", item.Correcao.Area);
+            Assert.True(sem.PodeComecarAOperar);
+
+            Assert.Equal("ok", Item(ProntidaoRegras.Avaliar(Pronta(d => d.PagamentoOnline = true), false, Agora), "pagamento_online").Status);
+            Assert.Equal("nao_se_aplica", Item(ProntidaoRegras.Avaliar(Pronta(d => d.PagamentoOnline = null), false, Agora), "pagamento_online").Status);
+            Assert.Equal("nao_se_aplica",
+                Item(ProntidaoRegras.Avaliar(Pronta(d => { d.PagamentoOnline = false; d.Modulos = new[] { "DELIVERY" }; }), false, Agora), "pagamento_online").Status);
+        }
+
         // ---- estado do WhatsApp (leitura) -------------------------------------------------------------------------------
 
         [Fact]
@@ -323,7 +339,7 @@ namespace APIBack.Tests.Unit
         [Fact]
         public void Todo_item_aponta_para_onde_corrigir_com_as_chaves_das_configuracoes()
         {
-            var validas = new HashSet<string> { "negocio", "endereco", "horarios", "delivery", "atendimento", "numeros", "ifood", "impressao", "equipe", "remuneracao" };
+            var validas = new HashSet<string> { "negocio", "endereco", "horarios", "delivery", "atendimento", "numeros", "ifood", "impressao", "equipe", "remuneracao", "integracoes" };
             var p = ProntidaoRegras.Avaliar(Pronta(d =>
             {
                 d.DiasAbertos = 0; d.Cep = null; d.TaxaEntregaFixa = 0; d.Atendentes = 0; d.IfoodAutorizado = false; d.ImpressaoOnline = false;

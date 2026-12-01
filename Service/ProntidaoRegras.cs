@@ -50,6 +50,8 @@ namespace APIBack.Service
         public bool CardapioWebPublicado { get; set; }
         public IReadOnlyList<CanalEstadoLeitura> Canais { get; set; } = Array.Empty<CanalEstadoLeitura>();
         // Avisos.
+        /// <summary>O cliente consegue pagar online no cardapio web. Nulo = nao deu para saber (o item nao aparece).</summary>
+        public bool? PagamentoOnline { get; set; }
         public decimal? TaxaEntregaFixa { get; set; }
         public decimal? TaxaEntregaPorKm { get; set; }
         public int ZonasAtivas { get; set; }
@@ -221,6 +223,12 @@ namespace APIBack.Service
             Add(itens, "nome_publico", "cardapio", "Nome público do cardápio web", Preenchido(d.NomePublico),
                 "O nome público do cardápio web está definido.", "O cardápio web ainda não tem nome público.",
                 "Defina o nome público no cardápio web.", QuemResolve.Loja, CorrecaoDto.Pagina("/apps/cardapioweb"), naoSeAplica: !cardapioWeb);
+            // Recomendado, nunca obrigatorio: sem conta conectada a loja opera, mas so recebe na entrega ou na retirada.
+            Add(itens, "pagamento_online", "integracoes", "Receber pagamento online", d.PagamentoOnline == true,
+                "Os clientes já podem pagar online pelo cardápio web.",
+                "Sem conta de pagamento conectada, os clientes não conseguem pagar pedidos online: só na entrega ou na retirada.",
+                "Conecte o Mercado Pago ou a InfinitePay em Configurações > Integrações.",
+                QuemResolve.Loja, CorrecaoDto.Config("integracoes"), naoSeAplica: !cardapioWeb || d.PagamentoOnline == null);
             Add(itens, "marca", "negocio", "Logo e cores", Preenchido(d.UrlLogo) && Preenchido(d.CorPrimaria),
                 "A logo e as cores da loja estão definidas.", "Falta a logo ou a cor principal da loja.",
                 "Envie a logo e escolha as cores em Configurações > Negócio.", QuemResolve.Loja, CorrecaoDto.Config("negocio"));
@@ -287,6 +295,7 @@ namespace APIBack.Service
                 ["pedido_minimo"] = new[] { ("Delivery", "configurar") },
                 ["categorias_imagens"] = new[] { ("Cardapio", "criar"), ("Cardapio", "editar") },
                 ["nome_publico"] = new[] { ("CardapioWeb", "configurar") },
+                ["pagamento_online"] = new[] { ("Configuracoes", "editar") },
                 ["marca"] = new[] { ("Configuracoes", "editar") },
                 ["contato"] = new[] { ("Configuracoes", "editar") },
                 ["ifood"] = new[] { ("Delivery", "integracao_ifood") },
