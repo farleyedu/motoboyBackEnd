@@ -12,6 +12,44 @@ public sealed class AgentesDatabaseTests
     private const int GerenteA = 1, GerenteB = 2, Dono1 = 3, Desligado = 4, Zippy = 5, Excluido = 6;
 
     [DeliveryDatabaseFact]
+    public Task MigracaoPermiteAgenteSemTelegramEPreservaAgenteExistente() => Com(async (repo, cx) =>
+    {
+        // Reproduz a restricao de Telegram observada em producao e cobre tambem
+        // bancos legados que exigem uma funcao especializada.
+        await cx.ExecuteAsync(@"ALTER TABLE agentes ALTER COLUMN telegramchatid SET NOT NULL,
+            ALTER COLUMN funcao SET NOT NULL;
+            INSERT INTO agentes (usuarioid, funcao, telegramchatid) VALUES (3, 'Suporte', '123456');");
+        var suporte = await repo.ObterAgenteSuporteAsync();
+        Assert.NotNull(suporte);
+        var erro = await Assert.ThrowsAsync<PostgresException>(() => repo.GarantirAgenteAsync(GerenteA));
+        Assert.Equal("23502", erro.SqlState);
+
+        var subir = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery",
+            "20261221_01_agentes_integracoes_opcionais.sql"));
+        await cx.ExecuteAsync(subir);
+        await cx.ExecuteAsync(subir);
+        Assert.Equal(1, await cx.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*)::int FROM delivery_tracking_schema_versions WHERE version = '20261221_01_agentes_integracoes_opcionais'"));
+        Assert.Equal(0, await cx.ExecuteScalarAsync<int>(@"SELECT COUNT(*)::int FROM pg_attribute
+            WHERE attrelid = 'agentes'::regclass AND attname IN ('telegramchatid', 'funcao') AND attnotnull"));
+
+        var agentes = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => repo.GarantirAgenteAsync(GerenteA)));
+        Assert.All(agentes, a => { Assert.NotNull(a); Assert.Null(a!.TelegramChatId); });
+        var agente = agentes[0]!;
+        Assert.Single(agentes.Select(a => a!.Id).Distinct());
+        Assert.Equal(1, await cx.ExecuteScalarAsync<int>("SELECT COUNT(*)::int FROM agentes WHERE usuarioid = 1"));
+        Assert.Null(await repo.ObterTelegramChatIdPorAgenteIdAsync(agente.Id));
+        Assert.NotNull(await repo.ObterAgenteDaLojaAsync(agente.Id, LojaA));
+        Assert.Null(await repo.ObterAgenteDaLojaAsync(agente.Id, LojaB));
+        Assert.Contains(await repo.ListarAgentesDaLojaAsync(LojaA, GerenteA), a => a.Id == agente.Id);
+        Assert.DoesNotContain(await repo.ListarAgentesDaLojaAsync(LojaB, GerenteB), a => a.Id == agente.Id);
+
+        Assert.Equal(suporte!.Id, (await repo.GarantirAgenteAsync(Dono1))!.Id);
+        Assert.Equal<long?>(123456L, await repo.ObterTelegramChatIdPorAgenteIdAsync(suporte.Id));
+        Assert.Equal(suporte.Id, (await repo.ObterAgenteSuporteAsync())!.Id);
+    });
+
+    [DeliveryDatabaseFact]
     public Task DezCliquesJuntosCriamUmSoAgente() => Com(async (repo, cx) =>
     {
         var agentes = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => repo.GarantirAgenteAsync(GerenteA)));
