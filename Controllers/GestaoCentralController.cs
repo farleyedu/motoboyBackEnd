@@ -12,7 +12,7 @@ namespace APIBack.Controllers
         private async Task<IActionResult> Run<T>(Func<int, CancellationToken, Task<T>> action)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             Response.Headers.CacheControl = "no-store";
             try
             {
