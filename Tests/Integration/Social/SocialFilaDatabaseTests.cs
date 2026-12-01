@@ -108,9 +108,9 @@ public sealed class SocialFilaDatabaseTests
         Assert.True((await db.Worker.ProgressoAsync(m, t.Id, new(100, 1200, 1200, 95), Ct)).Continuar);
         Assert.Equal(99m, (await db.Render(db.LojaA, corte, render.Id)).Progresso);
 
-        var fim = new ConcluirRequest(new(1234, 40m, 66m, 1200, 18m, "cpu", "zippy (2).mp4", @"C:\Videos\Zippy\zippy (2).mp4"));
+        var fim = new ConcluirRequest(new ResultadoRequest(1234, 40m, 66m, 1200, 18m, "cpu", "zippy (2).mp4", @"C:\Videos\Zippy\zippy (2).mp4"));
         await db.Worker.ConcluirAsync(m, t.Id, fim, Ct);
-        await db.Worker.ConcluirAsync(m, t.Id, new(new(9, 1m, 1m, 1, 1m, "cpu", "outro.mp4", null)), Ct);
+        await db.Worker.ConcluirAsync(m, t.Id, new(new ResultadoRequest(9, 1m, 1m, 1, 1m, "cpu", "outro.mp4", null)), Ct);
         var pronto = await db.Render(db.LojaA, corte, render.Id);
         Assert.Equal(("pronto", 100m, 1234L, "zippy (2).mp4"), (pronto.Status, pronto.Progresso, pronto.Bytes!.Value, pronto.NomeArquivo));
         Assert.False((await db.Worker.ProgressoAsync(m, t.Id, new(50, null, null, null), Ct)).Continuar);
@@ -132,7 +132,7 @@ public sealed class SocialFilaDatabaseTests
         foreach (var intrusa in new[] { deOutraLoja, doColega })
         {
             await Status(404, () => db.Worker.ProgressoAsync(intrusa, t.Id, new(10, null, null, null), Ct));
-            await Status(404, () => db.Worker.ConcluirAsync(intrusa, t.Id, new(new(1, 1, 1, 1, 1, "cpu", null, null)), Ct));
+            await Status(404, () => db.Worker.ConcluirAsync(intrusa, t.Id, new(new ResultadoRequest(1, 1, 1, 1, 1, "cpu", null, null)), Ct));
             await Status(404, () => db.Worker.FalharAsync(intrusa, t.Id, new("x", false), Ct));
         }
         Assert.Equal("gerando", (await db.Render(db.LojaA, corte, render.Id)).Status);
@@ -226,7 +226,7 @@ public sealed class SocialFilaDatabaseTests
 
         Assert.Equal(new[] { t.Id }, (await db.Worker.SinalAsync(m, Sinal(t.Id), Ct)).Cancelar);
         Assert.False((await db.Worker.ProgressoAsync(m, t.Id, new(60, null, null, null), Ct)).Continuar);
-        await db.Worker.ConcluirAsync(m, t.Id, new(new(5, 1, 1, 1, 1, "cpu", null, null)), Ct);
+        await db.Worker.ConcluirAsync(m, t.Id, new(new ResultadoRequest(5, 1, 1, 1, 1, "cpu", null, null)), Ct);
         Assert.Equal("cancelado", (await db.Render(db.LojaA, corte, render.Id)).Status);
 
         // outra qualidade depois: render e trabalho novos
@@ -265,6 +265,9 @@ public sealed class SocialFilaDatabaseTests
         var erro = await Assert.ThrowsAsync<PostgresException>(() => db.Rodar("rollback/20261208_05_social_fila_maquinas.down.sql"));
         Assert.Contains("Rollback bloqueado", erro.MessageText);
         await db.Sistema("UPDATE social_maquinas SET removida_em = NOW(), token_hash = NULL");
+        // as migrations posteriores dependem de social_maquinas: voltam antes, da mais nova para a mais antiga
+        await db.Rodar("rollback/20261208_08_social_worker_config.down.sql");
+        await db.Rodar("rollback/20261208_07_social_processamento.down.sql");
         await db.Rodar("rollback/20261208_05_social_fila_maquinas.down.sql");
         await db.Rodar("20261208_05_social_fila_maquinas.sql");
     }
@@ -330,6 +333,8 @@ public sealed class SocialFilaDatabaseTests
             await db.Rodar("20261208_01_social_editor_base.sql");
             await db.Rodar("20261208_04_social_renders.sql");
             await db.Rodar("20261208_05_social_fila_maquinas.sql");
+            await db.Rodar("20261208_07_social_processamento.sql");
+            await db.Rodar("20261208_08_social_worker_config.sql");
             var opcoes = Opcoes.Create(new SocialMaquinasOptions { LimitePorLoja = limite });
             db.Editor = new SocialEditorService(db.Source, db.Storage);
             db.Renders = new SocialRendersService(db.Source, db.Storage);

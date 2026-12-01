@@ -90,7 +90,8 @@ public sealed class SocialEditorDatabaseTests
         async Task NaoAcha(Func<Task> f) => Assert.Equal(404, (await Assert.ThrowsAsync<SocialException>(f)).Status);
         await NaoAcha(() => db.Editor.ReceitaAsync(db.LojaB, corte, Ct));
         await NaoAcha(() => db.Editor.SalvarReceitaAsync(db.LojaB, 2, corte, new(1, Receita(corte)), Ct));
-        await NaoAcha(() => db.Editor.SalvarDadosAsync(db.LojaB, corte, Json("{}"), Ct));
+        await NaoAcha(() => db.Editor.SalvarDadosAsync(db.LojaB, corte,
+            Json("""{"id":"1","dur":10,"ext":{"antes":0,"depois":0},"marks":[],"falas":[]}"""), Ct));
         await NaoAcha(() => db.Editor.HistoricoAsync(db.LojaB, corte, Ct));
         await NaoAcha(() => db.Editor.VersaoAsync(db.LojaB, corte, 1, Ct));
         var video = (await db.Editor.CortesAsync(db.LojaA, 1, new[] { corte }, Ct))[0].VideoId;
@@ -188,7 +189,7 @@ public sealed class SocialEditorDatabaseTests
     {
         await using var db = await Database.Create();
         var corte = (await db.Editor.CriarExemploAsync(db.LojaA, 1, Ct)).CorteIds[0];
-        await db.Editor.SalvarDadosAsync(db.LojaA, corte, Json("""{"falas":[{"quem":"Lucas","t":1.5,"txt":"olha isso"}]}"""), Ct);
+        await db.Editor.SalvarDadosAsync(db.LojaA, corte, Json("""{"id":"1","dur":10,"ext":{"antes":0,"depois":0},"marks":[],"falas":[{"quem":"Lucas","s0":1,"s1":2,"txt":"olha isso"}]}"""), Ct);
         Assert.Contains("Lucas", (await db.Editor.CortesAsync(db.LojaA, 1, new[] { corte }, Ct))[0].Dados.GetRawText());
 
         var grande = Json($$"""{"x":"{{new string('a', EditorRegras.LimiteDadosBytes)}}"}""");
@@ -245,7 +246,8 @@ public sealed class SocialEditorDatabaseTests
                 INSERT INTO usuario VALUES (1, 'Maria'), (2, 'João');
                 """, new { A = db.LojaA, B = db.LojaB });
             // o GET /cortes lê a máquina do vídeo: entram também as migrations dos renders e das máquinas
-            foreach (var m in new[] { "20261208_01_social_editor_base.sql", "20261208_04_social_renders.sql", "20261208_05_social_fila_maquinas.sql" })
+            foreach (var m in new[] { "20261208_01_social_editor_base.sql", "20261208_04_social_renders.sql", "20261208_05_social_fila_maquinas.sql",
+                         "20261208_07_social_processamento.sql", "20261208_08_social_worker_config.sql" })
                 await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", m)));
             db.Editor = new SocialEditorService(db.Source, db.Storage);
             db.Arquivos = new SocialArquivosService(db.Source, db.Storage);

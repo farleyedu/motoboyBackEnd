@@ -93,6 +93,7 @@ builder.Services.AddControllers(options =>
     // Global auth by default. Use [AllowAnonymous] explicitly on public endpoints.
     options.Filters.Add(new APIBack.Attributes.AuthorizeAttribute());
 });
+builder.Services.AddRequestDecompression();
 builder.Services.AddSignalR();
 builder.Services.AddHttpClient();
 builder.Services.AddIfoodIntegration(builder.Configuration);
@@ -201,6 +202,7 @@ builder.Services.AddSingleton<APIBack.Social.Fila.ISocialTempoReal, APIBack.Soci
 builder.Services.AddScoped<APIBack.Social.Fila.ISocialMaquinasService, APIBack.Social.Fila.SocialMaquinasService>();
 builder.Services.AddScoped<APIBack.Social.Fila.ISocialLojaLiberada, APIBack.Social.Fila.SocialLojaPelaSituacao>();
 builder.Services.AddScoped<APIBack.Social.Fila.ISocialWorkerService, APIBack.Social.Fila.SocialWorkerService>();
+builder.Services.AddScoped<APIBack.Social.Processamento.ISocialProcessamentoService, APIBack.Social.Processamento.SocialProcessamentoService>();
 builder.Services.AddHostedService<APIBack.Social.Arquivos.ArquivosLimpezaWorker>();
 // Zippy Social R10: camada de IA (créditos, cota da Zippy ou chave própria) e serviço de voz. Chaves em Social__Ia__Chaves__<provedor>.
 // Em desenvolvimento, sem chave, usa o provedor falso (áudio em silêncio) para o editor funcionar.
@@ -583,6 +585,7 @@ if (app.Environment.IsDevelopment() || app.Environment.IsProduction())
 
 // Usar o middleware de CORS
 app.UseRouting();
+app.UseRequestDecompression();
 app.UseCors("AllowAll");
 app.UseMiddleware<DeliverySyncMetricsMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
