@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Security.Cryptography;
 using APIBack.Options;
 using APIBack.Social.Editor;
 using APIBack.Social.Nucleo;
@@ -10,11 +12,14 @@ namespace APIBack.Social.Fila;
 public sealed record CodigoPareamentoDto(string Codigo, DateTime ExpiraEm);
 
 public sealed record MaquinaDto(long Id, string Nome, bool Minha, bool CompartilhadaEquipe, bool PausadaPorPlano, bool Ativa, bool Online,
-    bool UsaGpu, string? Gpu, long? EspacoLivre, string? Versao, DateTime? UltimoSinalEm);
+    bool UsaGpu, string? Gpu, long? EspacoLivre, string? Versao, DateTime? UltimoSinalEm, bool VigiaDownloads,
+    IReadOnlyList<string> Pastas);
 
 public sealed record MaquinasDto(int Limite, int Usadas, IReadOnlyList<MaquinaDto> Itens);
+public sealed record TokenLocalDto(string Token, DateTime ExpiraEm);
 
-public sealed record MudarMaquinaRequest(string? Nome, bool? CompartilhadaEquipe, bool? Ativa);
+public sealed record MudarMaquinaRequest(string? Nome, bool? CompartilhadaEquipe, bool? Ativa, bool? VigiaDownloads = null,
+    IReadOnlyList<string>? Pastas = null);
 
 public interface ISocialMaquinasService
 {
@@ -22,6 +27,7 @@ public interface ISocialMaquinasService
     Task<MaquinasDto> ListarAsync(Guid loja, int usuario, CancellationToken ct);
     Task<MaquinaDto> MudarAsync(Guid loja, int usuario, long id, MudarMaquinaRequest req, CancellationToken ct);
     Task RemoverAsync(Guid loja, int usuario, long id, CancellationToken ct);
+    Task<TokenLocalDto> TokenLocalAsync(Guid loja, int usuario, long id, CancellationToken ct);
 }
 
 /// <summary>
@@ -43,15 +49,18 @@ public sealed class SocialMaquinasService(NpgsqlDataSource fonte, IOptions<Socia
         public long? EspacoLivre { get; set; }
         public string? Versao { get; set; }
         public DateTime? UltimoSinalEm { get; set; }
+        public bool VigiaDownloads { get; set; }
+        public string Pastas { get; set; } = "[]";
 
         public MaquinaDto Dto(int usuario) => new(Id, Nome, UsuarioId == usuario, Compartilhada, Pausada, Ativa,
-            FilaRegras.EstaOnline(UltimoSinalEm, DateTime.UtcNow), UsaGpu, Gpu, EspacoLivre, Versao, UltimoSinalEm);
+            FilaRegras.EstaOnline(UltimoSinalEm, DateTime.UtcNow), UsaGpu, Gpu, EspacoLivre, Versao, UltimoSinalEm,
+            VigiaDownloads, JsonSerializer.Deserialize<string[]>(Pastas) ?? []);
     }
 
     private const string Colunas = """
         id AS "Id", usuario_id AS "UsuarioId", nome AS "Nome", compartilhada_equipe AS "Compartilhada", ativa AS "Ativa",
         pausada_por_plano AS "Pausada", usa_gpu AS "UsaGpu", gpu AS "Gpu", espaco_livre AS "EspacoLivre", versao AS "Versao",
-        ultimo_sinal_em AS "UltimoSinalEm"
+        ultimo_sinal_em AS "UltimoSinalEm", vigia_downloads AS "VigiaDownloads", pastas::text AS "Pastas"
         """;
 
     private int Limite => Math.Max(0, opcoes.Value.LimitePorLoja);
@@ -107,16 +116,20 @@ public sealed class SocialMaquinasService(NpgsqlDataSource fonte, IOptions<Socia
     public async Task<MaquinaDto> MudarAsync(Guid loja, int usuario, long id, MudarMaquinaRequest req, CancellationToken ct)
     {
         var nome = req.Nome is null ? null : FilaRegras.Curto(req.Nome, 60) ?? throw SocialException.Validacao("Dê um nome à máquina.");
+        var pastas = req.Pastas is null ? null : JsonSerializer.Serialize(req.Pastas.Select(p => FilaRegras.Curto(p, 500))
+            .Where(p => p is not null).Distinct().Take(20));
         var (dto, falhados) = await SocialBanco.NaLoja(fonte, loja, ct, async (c, tx) =>
         {
             await Dona(c, tx, loja, usuario, id, ct);
             var linha = await c.QuerySingleAsync<Linha>(new CommandDefinition($"""
                 UPDATE social_maquinas
                    SET nome = COALESCE(@nome, nome), compartilhada_equipe = COALESCE(@compartilhada, compartilhada_equipe),
-                       ativa = COALESCE(@ativa, ativa)
+                       ativa = COALESCE(@ativa, ativa), vigia_downloads = COALESCE(@vigia, vigia_downloads),
+                       pastas = CASE WHEN @pastas IS NULL THEN pastas ELSE CAST(@pastas AS jsonb) END
                  WHERE id = @id AND estabelecimento_id = @loja
                 RETURNING {Colunas}
-                """, new { nome, compartilhada = req.CompartilhadaEquipe, ativa = req.Ativa, id, loja }, tx, cancellationToken: ct));
+                """, new { nome, compartilhada = req.CompartilhadaEquipe, ativa = req.Ativa, vigia = req.VigiaDownloads, pastas, id, loja }, tx,
+                cancellationToken: ct));
             // Deixou de compartilhar: o que já começou termina; o que os outros pediram e não começou sai da fila.
             IReadOnlyList<RenderDto> sairam = linha.Compartilhada ? [] : await EncerrarTrabalhos(c, tx, loja, id,
                 "A máquina deixou de ser compartilhada.", soPendentesDeOutros: linha.UsuarioId, ct);
@@ -139,6 +152,23 @@ public sealed class SocialMaquinasService(NpgsqlDataSource fonte, IOptions<Socia
         });
         await Avisar(loja, id, falhados, ct);
     }
+
+    public Task<TokenLocalDto> TokenLocalAsync(Guid loja, int usuario, long id, CancellationToken ct) =>
+        SocialBanco.NaLoja(fonte, loja, ct, async (c, tx) =>
+        {
+            var acesso = await c.ExecuteScalarAsync<bool>(new CommandDefinition("""
+                SELECT EXISTS(SELECT 1 FROM social_maquinas WHERE id=@id AND estabelecimento_id=@loja AND removida_em IS NULL
+                  AND (usuario_id=@usuario OR compartilhada_equipe))
+                """, new { id, loja, usuario }, tx, cancellationToken: ct));
+            if (!acesso) throw SocialException.SemPermissao("Máquina indisponível ou sem acesso.");
+            var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(18)).ToLowerInvariant();
+            var expira = DateTime.UtcNow.AddMinutes(10);
+            await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE social_maquinas SET local_token=@token, local_token_expira_em=@expira
+                 WHERE id=@id AND estabelecimento_id=@loja
+                """, new { token, expira, id, loja }, tx, cancellationToken: ct));
+            return new TokenLocalDto(token, expira);
+        });
 
     private async Task Avisar(Guid loja, long maquinaId, IReadOnlyList<RenderDto> renders, CancellationToken ct)
     {

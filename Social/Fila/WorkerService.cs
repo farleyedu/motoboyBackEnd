@@ -5,6 +5,7 @@ using APIBack.Service;
 using APIBack.Social.Arquivos;
 using APIBack.Social.Editor;
 using APIBack.Social.Nucleo;
+using APIBack.Social.Processamento;
 using Dapper;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -18,9 +19,10 @@ public sealed record PareadaDto(string Token, long MaquinaId, string Nome);
 
 public sealed record SinalRequest(string? Versao, bool UsaGpu, string? Gpu, long? EspacoLivre, Guid? TrabalhoId);
 
-public sealed record SinalDto(bool Pausada, IReadOnlyList<Guid> Cancelar);
+public sealed record SinalDto(bool Pausada, IReadOnlyList<Guid> Cancelar, bool VigiaDownloads, IReadOnlyList<string> Pastas,
+    string? LocalToken, string PainelOrigem);
 
-public sealed record TrabalhoDto(Guid Id, string Tipo, Guid RenderId, int Tentativa, JsonObject Payload);
+public sealed record TrabalhoDto(Guid Id, string Tipo, Guid? RenderId, int Tentativa, JsonObject Payload);
 
 public sealed record ProgressoRequest(decimal Progresso, int? Quadro, int? Total, decimal? Qps);
 
@@ -29,7 +31,11 @@ public sealed record ContinuarDto(bool Continuar);
 public sealed record ResultadoRequest(long Bytes, decimal Duracao, decimal GastoS, int? Quadros, decimal? Qps, string? Aceleracao,
     string? NomeArquivo, string? CaminhoLocal);
 
-public sealed record ConcluirRequest(ResultadoRequest? Resultado);
+public sealed record ConcluirRequest(JsonElement Resultado)
+{
+    public ConcluirRequest(ResultadoRequest resultado) : this(JsonSerializer.SerializeToElement(resultado,
+        new JsonSerializerOptions(JsonSerializerDefaults.Web))) { }
+}
 
 public sealed record FalharRequest(string? Erro, bool PodeRepetir);
 
@@ -66,12 +72,14 @@ public interface ISocialWorkerService
 /// O lado da máquina (R14). Toda consulta é presa à loja e ao id da máquina do token: trabalho de outra é 404.
 /// </summary>
 public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento armazenamento, IOptions<SocialMaquinasOptions> opcoes,
-    ISocialLojaLiberada loja, ISocialTempoReal? tempoReal = null) : ISocialWorkerService
+    ISocialLojaLiberada loja, ISocialProcessamentoService? processamento = null, ISocialTempoReal? tempoReal = null) : ISocialWorkerService
 {
     private sealed class TrabalhoLinha
     {
         public Guid Id { get; set; }
-        public Guid RenderId { get; set; }
+        public Guid? RenderId { get; set; }
+        public long? VideoId { get; set; }
+        public string Tipo { get; set; } = "";
         public string Status { get; set; } = "";
         public int Tentativas { get; set; }
         public int PedidoPor { get; set; }
@@ -79,7 +87,7 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
     }
 
     private const string Colunas = """
-        id AS "Id", alvo_id AS "RenderId", status AS "Status", tentativas AS "Tentativas", pedido_por_usuario_id AS "PedidoPor",
+        id AS "Id", tipo AS "Tipo", alvo_id AS "RenderId", video_id AS "VideoId", status AS "Status", tentativas AS "Tentativas", pedido_por_usuario_id AS "PedidoPor",
         payload::text AS "Payload"
         """;
 
@@ -149,10 +157,12 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
     public async Task<SinalDto> SinalAsync(Maquina m, SinalRequest req, CancellationToken ct)
     {
         var liberada = await loja.Liberada(m.Loja, ct);
-        var (pausada, ligou, cancelar) = await SocialBanco.NaLoja(fonte, m.Loja, ct, async (c, tx) =>
+        var (pausada, ligou, cancelar, vigiaDownloads, pastas, localToken) = await SocialBanco.NaLoja(fonte, m.Loja, ct, async (c, tx) =>
         {
-            var antes = await c.QuerySingleAsync<(DateTime? Sinal, bool Ativa, bool Pausada)>(new CommandDefinition("""
-                SELECT ultimo_sinal_em, ativa, pausada_por_plano FROM social_maquinas WHERE id = @id AND estabelecimento_id = @loja FOR UPDATE
+            var antes = await c.QuerySingleAsync<(DateTime? Sinal, bool Ativa, bool Pausada, bool VigiaDownloads, string Pastas, string? LocalToken)>(new CommandDefinition("""
+                SELECT ultimo_sinal_em, ativa, pausada_por_plano, vigia_downloads, pastas::text,
+                       CASE WHEN local_token_expira_em > NOW() THEN local_token END AS "LocalToken"
+                  FROM social_maquinas WHERE id = @id AND estabelecimento_id = @loja FOR UPDATE
                 """, new { id = m.Id, loja = m.Loja }, tx, cancellationToken: ct));
             await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE social_maquinas
@@ -174,10 +184,12 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
                     """, new { t, loja = m.Loja, id = m.Id }, tx, cancellationToken: ct));
                 if (vivo == 0) sair.Add(t);
             }
-            return (!antes.Ativa || antes.Pausada || !liberada, !FilaRegras.EstaOnline(antes.Sinal, DateTime.UtcNow), sair);
+            var pastas = JsonSerializer.Deserialize<string[]>(antes.Pastas) ?? [];
+            return (!antes.Ativa || antes.Pausada || !liberada, !FilaRegras.EstaOnline(antes.Sinal, DateTime.UtcNow), sair,
+                antes.VigiaDownloads, (IReadOnlyList<string>)pastas, antes.LocalToken);
         });
         if (ligou && tempoReal is not null) await tempoReal.MaquinaAtualizada(m.Loja, m.Id, ct);
-        return new SinalDto(pausada, cancelar);
+        return new SinalDto(pausada, cancelar, vigiaDownloads, pastas, localToken, opcoes.Value.PainelOrigem);
     }
 
     public async Task<TrabalhoDto?> PegarAsync(Maquina m, CancellationToken ct)
@@ -215,8 +227,12 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
                 INSERT INTO social_maquina_uso (estabelecimento_id, maquina_id, usuario_id, trabalho_id) VALUES (@loja, @id, @usuario, @t)
                 """, new { loja = m.Loja, id = m.Id, usuario = linha.PedidoPor, t = linha.Id }, tx, cancellationToken: ct));
 
-            using var receita = JsonDocument.Parse(JsonNode.Parse(linha.Payload)!["receita"]!.ToJsonString());
-            var ids = FilaRegras.ArquivosDaReceita(receita.RootElement);
+            IReadOnlyList<Guid> ids = [];
+            if (linha.Tipo == FilaRegras.TipoRenderizar && JsonNode.Parse(linha.Payload)?["receita"] is { } receitaNo)
+            {
+                using var receita = JsonDocument.Parse(receitaNo.ToJsonString());
+                ids = FilaRegras.ArquivosDaReceita(receita.RootElement);
+            }
             var lista = ids.Count == 0 || !armazenamento.Configurado ? new List<ArquivoLinha>()
                 : (await c.QueryAsync<ArquivoLinha>(new CommandDefinition("""
                     SELECT id AS "Id", nome AS "Nome", mime AS "Mime", bytes AS "Bytes", r2_key AS "R2Key" FROM social_arquivos
@@ -238,30 +254,44 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
                 ["urlLer"] = armazenamento.UrlParaLer(a.R2Key, FilaRegras.ValidadeArquivo)
             });
         payload["arquivos"] = enviados;
-        return new TrabalhoDto(pego.Id, FilaRegras.TipoRenderizar, pego.RenderId, pego.Tentativas, payload);
+        return new TrabalhoDto(pego.Id, pego.Tipo, pego.RenderId, pego.Tentativas, payload);
     }
 
     public async Task<ContinuarDto> ProgressoAsync(Maquina m, Guid trabalhoId, ProgressoRequest req, CancellationToken ct)
     {
         // 100 é só no concluir
         var progresso = Math.Min(99m, RendersRegras.Progresso(req.Progresso));
-        var render = await SocialBanco.NaLoja(fonte, m.Loja, ct, async (c, tx) =>
+        var (continuar, render) = await SocialBanco.NaLoja(fonte, m.Loja, ct, async (c, tx) =>
         {
             var t = await Ler(c, tx, m, trabalhoId, ct);
-            if (t.Status != "rodando") return null;
+            if (t.Status != "rodando") return (false, (RenderDto?)null);
             await c.ExecuteAsync(new CommandDefinition(
                 "UPDATE social_trabalhos SET progresso = @progresso, sinal_em = NOW() WHERE id = @id",
                 new { progresso, id = t.Id }, tx, cancellationToken: ct));
-            return await RenderDaFila.Progresso(c, tx, m.Loja, t.RenderId, progresso, ct);
+            return t.Tipo == FilaRegras.TipoRenderizar && t.RenderId is Guid renderId
+                ? (true, await RenderDaFila.Progresso(c, tx, m.Loja, renderId, progresso, ct))
+                : (true, (RenderDto?)null);
         });
-        if (render is null) return new ContinuarDto(false);
-        if (tempoReal is not null) await tempoReal.RenderAtualizado(m.Loja, render, ct);
+        if (!continuar) return new ContinuarDto(false);
+        if (tempoReal is not null && render is not null) await tempoReal.RenderAtualizado(m.Loja, render, ct);
+        else if (tempoReal is not null) await tempoReal.TrabalhoAtualizado(m.Loja, new { id = trabalhoId, progresso }, ct);
         return new ContinuarDto(true);
     }
 
     public async Task ConcluirAsync(Maquina m, Guid trabalhoId, ConcluirRequest req, CancellationToken ct)
     {
-        var r = req.Resultado ?? throw SocialException.Validacao("Informe o resultado.");
+        var tipo = await SocialBanco.NaLoja(fonte, m.Loja, ct, (c, tx) => c.ExecuteScalarAsync<string?>(new CommandDefinition(
+            "SELECT tipo FROM social_trabalhos WHERE id=@id AND maquina_id=@maquina AND estabelecimento_id=@loja",
+            new { id=trabalhoId, maquina=m.Id, loja=m.Loja }, tx, cancellationToken:ct)));
+        if (tipo is null) throw SocialException.NaoEncontrado("Esse trabalho não é desta máquina.");
+        if (tipo != FilaRegras.TipoRenderizar)
+        {
+            await (processamento ?? throw new InvalidOperationException("Processamento Social não registrado.")).Concluir(m, trabalhoId, req.Resultado, ct);
+            if (tempoReal is not null) await tempoReal.TrabalhoAtualizado(m.Loja, new { id = trabalhoId, progresso = 100, status = "concluido" }, ct);
+            return;
+        }
+        var r = req.Resultado.Deserialize<ResultadoRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            ?? throw SocialException.Validacao("Informe o resultado.");
         if (r.Bytes is <= 0 or > RendersRegras.LimiteBytes) throw SocialException.Validacao("Tamanho do vídeo inválido.");
         if (r.Duracao is < 0 or > 100_000 || r.GastoS is < 0 or > 10_000_000) throw SocialException.Validacao("Tempo inválido.");
         var nome = NomeOuNada(r.NomeArquivo);
@@ -278,7 +308,7 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
                        sinal_em = NOW()
                  WHERE id = @id
                 """, new { resultado, id = t.Id }, tx, cancellationToken: ct));
-            return await RenderDaFila.Concluir(c, tx, m.Loja, t.RenderId, r.Bytes, r.Duracao, r.GastoS, nome, ct);
+            return await RenderDaFila.Concluir(c, tx, m.Loja, t.RenderId!.Value, r.Bytes, r.Duracao, r.GastoS, nome, ct);
         });
         if (render is not null && tempoReal is not null) await tempoReal.RenderAtualizado(m.Loja, render, ct);
     }
@@ -297,12 +327,18 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
                        concluido_em = CASE WHEN @vai THEN NULL ELSE NOW() END
                  WHERE id = @id
                 """, new { vai, erro, id = t.Id }, tx, cancellationToken: ct));
-            if (!vai) return (vai, await RenderDaFila.Falhar(c, tx, m.Loja, [t.RenderId], erro, ct));
-            var voltou = await RenderDaFila.Progresso(c, tx, m.Loja, t.RenderId, 0, ct);
+            if (!vai) return t.Tipo == FilaRegras.TipoRenderizar && t.RenderId is Guid renderId
+                ? (vai, await RenderDaFila.Falhar(c, tx, m.Loja, [renderId], erro, ct))
+                : (vai, (IReadOnlyList<RenderDto>)[]);
+            var voltou = t.Tipo == FilaRegras.TipoRenderizar && t.RenderId is Guid voltarId
+                ? await RenderDaFila.Progresso(c, tx, m.Loja, voltarId, 0, ct) : null;
             return (vai, voltou is null ? [] : new[] { voltou });
         });
         if (tempoReal is not null)
             foreach (var r in renders) await tempoReal.RenderAtualizado(m.Loja, r, ct);
+        if (!repetir && processamento is not null) await processamento.Falhar(m, trabalhoId, erro, ct);
+        if (tempoReal is not null && renders.Count == 0)
+            await tempoReal.TrabalhoAtualizado(m.Loja, new { id = trabalhoId, progresso = 0, status = repetir ? "pendente" : "falhou", erro }, ct);
         return new VaiRepetirDto(repetir);
     }
 
@@ -311,7 +347,7 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
         CancellationToken ct)
     {
         const string motivo = "A máquina parou no meio do vídeo.";
-        var parados = (await c.QueryAsync<(Guid Render, string Status)>(new CommandDefinition("""
+        var parados = (await c.QueryAsync<(Guid? Render, string Status)>(new CommandDefinition("""
             UPDATE social_trabalhos
                SET status = CASE WHEN tentativas < @max THEN 'pendente' ELSE 'falhou' END, erro = @motivo, progresso = 0,
                    concluido_em = CASE WHEN tentativas < @max THEN NULL ELSE NOW() END
@@ -323,10 +359,10 @@ public sealed class SocialWorkerService(NpgsqlDataSource fonte, IArmazenamento a
             loja = m.Loja, id = m.Id, motivo, max = FilaRegras.MaxTentativas, prazo = FilaRegras.SemSinal.TotalSeconds
         }, tx, cancellationToken: ct))).ToList();
         var avisos = new List<RenderDto>();
-        avisos.AddRange(await RenderDaFila.Falhar(c, tx, m.Loja, parados.Where(p => p.Status == "falhou").Select(p => p.Render).ToArray(),
+        avisos.AddRange(await RenderDaFila.Falhar(c, tx, m.Loja, parados.Where(p => p.Status == "falhou" && p.Render.HasValue).Select(p => p.Render!.Value).ToArray(),
             motivo, ct));
-        foreach (var p in parados.Where(p => p.Status == "pendente"))
-            if (await RenderDaFila.Progresso(c, tx, m.Loja, p.Render, 0, ct) is { } r) avisos.Add(r);
+        foreach (var p in parados.Where(p => p.Status == "pendente" && p.Render.HasValue))
+            if (await RenderDaFila.Progresso(c, tx, m.Loja, p.Render!.Value, 0, ct) is { } r) avisos.Add(r);
         return avisos;
     }
 

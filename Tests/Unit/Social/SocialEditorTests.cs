@@ -42,9 +42,9 @@ public sealed class SocialEditorTests
         Assert.Equal(413, receita.Status);
         Assert.Equal("MUITO_GRANDE", receita.Codigo);
 
-        Assert.NotNull(EditorRegras.Dados(Json($$"""{"x":"{{grande}}"}""")));
+        Assert.NotNull(EditorRegras.Dados(Json("{\"id\":\"1\",\"dur\":1,\"ext\":{\"antes\":0,\"depois\":0},\"marks\":[],\"falas\":[],\"sugestoes\":{\"capa\":\"" + grande + "\"}}")));
         var muito = new string('a', EditorRegras.LimiteDadosBytes);
-        Assert.Equal(413, Falha(() => EditorRegras.Dados(Json($$"""{"x":"{{muito}}"}"""))).Status);
+        Assert.Equal(413, Falha(() => EditorRegras.Dados(Json("{\"id\":\"1\",\"dur\":1,\"ext\":{\"antes\":0,\"depois\":0},\"marks\":[],\"falas\":[],\"sugestoes\":{\"capa\":\"" + muito + "\"}}"))).Status);
         Assert.Equal(400, Falha(() => EditorRegras.Dados(Json("\"texto\""))).Status);
     }
 

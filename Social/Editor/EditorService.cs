@@ -3,6 +3,7 @@ using System.Text.Json;
 using APIBack.Social.Arquivos;
 using APIBack.Social.Fila;
 using APIBack.Social.Nucleo;
+using APIBack.Social.Processamento;
 using Dapper;
 using Npgsql;
 
@@ -50,6 +51,7 @@ public static class EditorRegras
         if (dados.ValueKind != JsonValueKind.Object) throw SocialException.Validacao("Os dados do corte precisam ser um objeto.");
         var texto = dados.GetRawText();
         if (Encoding.UTF8.GetByteCount(texto) > LimiteDadosBytes) throw SocialException.MuitoGrande("Os dados do corte passam de 1 MB.");
+        DadosCorteValidador.Validar(dados);
         return texto;
     }
 
@@ -307,9 +309,20 @@ public sealed class SocialEditorService(NpgsqlDataSource fonte, IArmazenamento a
 
     public async Task ApagarVideoAsync(Guid loja, long videoId, CancellationToken ct)
     {
-        var n = await SocialBanco.NaLoja(fonte, loja, ct, (c, tx) => c.ExecuteAsync(new CommandDefinition(
-            "DELETE FROM social_videos WHERE id = @videoId AND estabelecimento_id = @loja", new { videoId, loja }, tx, cancellationToken: ct)));
-        if (n == 0) throw SocialException.NaoEncontrado("Vídeo não encontrado.");
+        var chaves = await SocialBanco.NaLoja(fonte, loja, ct, async (c, tx) =>
+        {
+            var lista = (await c.QueryAsync<string>(new CommandDefinition("""
+                SELECT x FROM social_videos v CROSS JOIN LATERAL unnest(ARRAY[v.previa_key,v.miniatura_key]) x
+                 WHERE v.id=@videoId AND v.estabelecimento_id=@loja AND x IS NOT NULL
+                UNION SELECT previa_key FROM social_cortes WHERE video_id=@videoId AND estabelecimento_id=@loja AND previa_key IS NOT NULL
+                """, new { videoId, loja }, tx, cancellationToken: ct))).ToList();
+            var n = await c.ExecuteAsync(new CommandDefinition(
+                "DELETE FROM social_videos WHERE id = @videoId AND estabelecimento_id = @loja", new { videoId, loja }, tx, cancellationToken: ct));
+            if (n == 0) throw SocialException.NaoEncontrado("Vídeo não encontrado.");
+            return lista;
+        });
+        if (armazenamento.Configurado)
+            foreach (var chave in chaves.Where(k => ArmazenamentoChaves.DaLoja(loja, k))) await armazenamento.ApagarAsync(chave, ct);
     }
 
     private async Task GarantirCorte(Guid loja, long corteId, CancellationToken ct)

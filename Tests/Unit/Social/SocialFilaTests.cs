@@ -117,8 +117,8 @@ public sealed class SocialFilaTests
         var worker = typeof(SocialWorkerController);
         Assert.Equal("api/social/worker", worker.GetCustomAttribute<RouteAttribute>()!.Template);
         Assert.NotNull(worker.GetCustomAttribute<AllowAnonymousAttribute>());
-        Assert.Equal(new[] { "pareamento", "sinal", "trabalhos/proximo", "trabalhos/{id:guid}/concluir", "trabalhos/{id:guid}/falhar",
-                "trabalhos/{id:guid}/progresso" },
+        Assert.Equal(new[] { "pareamento", "regras", "sinal", "trabalhos/proximo", "trabalhos/{id:guid}/concluir", "trabalhos/{id:guid}/falhar",
+                "trabalhos/{id:guid}/progresso", "uploads", "versao", "videos/encontrado" },
             Rotas(worker).Select(m => m.GetCustomAttribute<HttpMethodAttribute>()!.Template!).OrderBy(t => t, StringComparer.Ordinal));
         // só o pareamento chega sem token: é a única com limite por minuto
         var limitada = Assert.Single(Rotas(worker), m => m.GetCustomAttribute<EnableRateLimitingAttribute>() is not null);

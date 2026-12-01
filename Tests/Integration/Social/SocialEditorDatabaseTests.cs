@@ -188,7 +188,7 @@ public sealed class SocialEditorDatabaseTests
     {
         await using var db = await Database.Create();
         var corte = (await db.Editor.CriarExemploAsync(db.LojaA, 1, Ct)).CorteIds[0];
-        await db.Editor.SalvarDadosAsync(db.LojaA, corte, Json("""{"falas":[{"quem":"Lucas","t":1.5,"txt":"olha isso"}]}"""), Ct);
+        await db.Editor.SalvarDadosAsync(db.LojaA, corte, Json("""{"id":"1","dur":10,"ext":{"antes":0,"depois":0},"marks":[],"falas":[{"quem":"Lucas","s0":1,"s1":2,"txt":"olha isso"}]}"""), Ct);
         Assert.Contains("Lucas", (await db.Editor.CortesAsync(db.LojaA, 1, new[] { corte }, Ct))[0].Dados.GetRawText());
 
         var grande = Json($$"""{"x":"{{new string('a', EditorRegras.LimiteDadosBytes)}}"}""");

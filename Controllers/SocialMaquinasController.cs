@@ -37,6 +37,10 @@ public sealed class SocialMaquinasController(ISocialMaquinasService maquinas) : 
         return new { };
     });
 
+    [HttpPost("{id:long}/local-token")]
+    [RequirePermission(SocialPermissoes.Modulo, SocialPermissoes.Visualizar)]
+    public Task<IActionResult> TokenLocal(long id) => Run((loja, usuario, ct) => maquinas.TokenLocalAsync(loja, usuario, id, ct));
+
     private async Task<IActionResult> Run<T>(Func<Guid, int, CancellationToken, Task<T>> executar)
     {
         Response.Headers.CacheControl = "no-store";
