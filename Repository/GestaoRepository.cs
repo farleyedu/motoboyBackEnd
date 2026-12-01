@@ -1307,7 +1307,15 @@ RETURNING id;";
                 Slug = slug
             }, transaction);
 
-            await LigarServicosPadraoAsync(connection, transaction, novoId, tipoEstabelecimentoId, modulos);
+            var modoTeste = ModosDoTeste.Normalizar(request.PlanoTeste)
+                ?? throw new InvalidOperationException("Opcao de plano de teste invalida.");
+            var escolhidos = modoTeste == ModosDoTeste.Personalizado
+                ? EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosTeste, null)
+                : null;
+            var teste = await PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, novoId, modoTeste, escolhidos);
+
+            // Os servicos seguem o que a loja pode usar desde ja: o plano e o teste.
+            await LigarServicosPadraoAsync(connection, transaction, novoId, tipoEstabelecimentoId, modulos.Union(teste).ToArray());
             return novoId;
         }
 

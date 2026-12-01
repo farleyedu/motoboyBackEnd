@@ -33,8 +33,6 @@ namespace APIBack.Service
         public string? PlanoComercial { get; set; }
         /// <summary>Modulos da lista em vigor (<see cref="ModulosVigentes"/>).</summary>
         public IReadOnlyCollection<string> Modulos { get; set; } = Array.Empty<string>();
-        /// <summary>A confirmacao "Modulos do teste" da implantacao.</summary>
-        public bool TesteConfirmado { get; set; }
         public int ResponsaveisAtivos { get; set; }
         public int ResponsaveisComSenha { get; set; }
         public string? Logradouro { get; set; }
@@ -88,7 +86,6 @@ namespace APIBack.Service
     public static class ProntidaoRegras
     {
         public const string TipoEstabelecimento = "tipo_estabelecimento";
-        public const string PlanoModulos = "plano_modulos";
         public const string GerenteSenha = "gerente_senha";
         public const string Endereco = "endereco";
         public const string Coordenada = "coordenada";
@@ -102,7 +99,7 @@ namespace APIBack.Service
         /// <summary>Itens obrigatorios para "Comecar a operar" (os de infra sao sempre obrigatorios).</summary>
         public static readonly IReadOnlySet<string> Bloqueantes = new HashSet<string>(StringComparer.Ordinal)
         {
-            TipoEstabelecimento, PlanoModulos, GerenteSenha, Endereco, Coordenada, HorarioSemanal, RaioEntrega, ProdutoVendavel,
+            TipoEstabelecimento, GerenteSenha, Endereco, Coordenada, HorarioSemanal, RaioEntrega, ProdutoVendavel,
             CardapioWeb, WhatsappRecebendo, Infra
         };
 
@@ -155,10 +152,6 @@ namespace APIBack.Service
             Add(itens, TipoEstabelecimento, "negocio", "Tipo de estabelecimento", d.TipoEstabelecimentoId.HasValue && d.TipoEstabelecimentoId != Guid.Empty,
                 "O tipo de estabelecimento está definido.", "O tipo de estabelecimento (restaurante, loja…) ainda não foi definido.",
                 "Peça à Zippy para definir o tipo de estabelecimento da loja.", QuemResolve.Zippy, new CorrecaoDto());
-            Add(itens, PlanoModulos, "negocio", "Módulos do teste confirmados",
-                d.Situacao != SituacoesComerciais.Implantacao || d.TesteConfirmado,
-                "Os módulos do teste estão confirmados.", "Os módulos do teste da loja ainda não foram confirmados.",
-                "Peça à Zippy para confirmar os módulos do teste.", QuemResolve.Zippy, new CorrecaoDto());
             Add(itens, GerenteSenha, "equipe", "Gerente com senha", d.ResponsaveisAtivos > 0 && d.ResponsaveisComSenha > 0,
                 "O gerente já definiu a própria senha.",
                 d.ResponsaveisAtivos == 0 ? "A loja ainda não tem um gerente cadastrado." : "O gerente ainda não definiu a senha de acesso.",

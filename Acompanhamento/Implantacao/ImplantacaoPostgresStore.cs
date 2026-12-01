@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Acompanhamento.Fases;
+using APIBack.Service;
 using Dapper;
 using Npgsql;
 using I = APIBack.Acompanhamento.Implantacao.ItensImplantacao;
@@ -139,9 +140,31 @@ ON CONFLICT (acompanhamento_id, chave) DO UPDATE SET esperando_desde = EXCLUDED.
 UPDATE acompanhamento SET caminho = @Caminho, teste_quando_pronta = teste_quando_pronta AND @Caminho = 'teste', versao = versao + 1, atualizado_em = NOW()
  WHERE id = @Id AND fase = 'implantacao';", new { Id = acompanhamentoId, Caminho = caminho }, tx, cancellationToken: ct));
                 if (n == 0) return false;
+                await SeguirCaminhoNosModulosAsync(cx, tx, acompanhamentoId, caminho, ct);
                 await InserirEventoAsync(cx, tx, acompanhamentoId, evento, ct);
                 return true;
             }, ct);
+
+        /// <summary>
+        /// Caminho direto = sem plano de teste, quando a loja ja tem um plano (sem plano ela ficaria sem modulo para configurar).
+        /// Voltar ao teste volta a seguir a fase, com a lista do plano de teste se a loja nunca teve uma.
+        /// </summary>
+        private static async Task SeguirCaminhoNosModulosAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid acompanhamentoId,
+            string caminho, CancellationToken ct)
+        {
+            var padrao = await PlanoDeTeste.LerAsync(cx, tx, ct);
+            if (padrao == null) return;
+            var sql = caminho == Caminhos.Direto
+                ? @"
+UPDATE estabelecimentos SET plano_teste_uso = 'sem', data_atualizacao = NOW()
+ WHERE id = (SELECT estabelecimento_id FROM acompanhamento WHERE id = @Id) AND COALESCE(plano_comercial, '') <> ''"
+                : @"
+UPDATE estabelecimentos
+   SET plano_teste_uso = NULL, modulos_teste = COALESCE(modulos_teste, CAST(@Teste AS text[])::modulo_enum[]), data_atualizacao = NOW()
+ WHERE id = (SELECT estabelecimento_id FROM acompanhamento WHERE id = @Id) AND plano_teste_uso = 'sem'";
+            await cx.ExecuteAsync(new CommandDefinition(sql,
+                new { Id = acompanhamentoId, Teste = PlanoDeTeste.Completar(padrao) }, tx, cancellationToken: ct));
+        }
 
         public Task<bool> PausarAsync(Guid acompanhamentoId, DateOnly? ate, string? motivo, EventoNovo evento, CancellationToken ct) =>
             EmTransacao(async (cx, tx) =>

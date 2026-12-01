@@ -198,6 +198,9 @@ namespace APIBack.DTOs.Gestao
         public string? Slug { get; set; }
         public List<string> ModulosAtivos { get; set; } = new();
         public string? PlanoComercial { get; set; }
+        /// <summary>So na criacao, e so a Gestao: "padrao" (vazio), "personalizado" (ModulosTeste) ou "nenhum" (usa o plano).</summary>
+        public string? PlanoTeste { get; set; }
+        public List<string> ModulosTeste { get; set; } = new();
         /// <summary>ID do numero na Meta (WhatsApp Business Manager), usado para enviar mensagens.</summary>
         public string? WabaPhoneNumberId { get; set; }
         /// <summary>Telefone da loja no WhatsApp (o que o cliente ve); o cardapio web monta o link wa.me com ele.</summary>

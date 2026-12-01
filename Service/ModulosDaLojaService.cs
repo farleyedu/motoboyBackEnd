@@ -14,15 +14,15 @@ using Npgsql;
 namespace APIBack.Service
 {
     /// <summary>
-    /// As duas listas da loja. "Ligados" é a lista do plano (vale quando opera): "DoPlano" é o que vem do plano e dos extras
-    /// valendo, e as listas "PelaGestao" são os ajustes só desta loja. "DoTeste" é a lista da implantação e do teste;
-    /// sem ajuste (<c>TestePersonalizado</c> falso) o teste libera todos.
+    /// As duas listas da loja. "Ligados" é a lista do plano: "DoPlano" é o que vem do plano e dos extras valendo, e as listas
+    /// "PelaGestao" são os ajustes só desta loja. "DoTeste" é a lista do plano de teste (<c>TestePersonalizado</c> falso = loja
+    /// antiga, o teste libera todos). "UsoDoTeste": null segue a fase, "sem" nunca usa o teste, "fixo" usa até a Gestão tirar.
     /// </summary>
     public sealed record ModulosDaLojaDto(bool EmTeste, IReadOnlyList<string> Ligados, IReadOnlyList<string> DoPlano,
         IReadOnlyList<string> LigadosPelaGestao, IReadOnlyList<string> DesligadosPelaGestao, string Fase, string ListaVigente,
         IReadOnlyList<string> DoTeste, bool TestePersonalizado, DateTimeOffset? FaseDesde, DateTimeOffset? FaseAte, string? ProximaFase,
         string? PlanoNome, DateTimeOffset? TesteConfirmadoEm, string ConjuntoSugerido, IReadOnlyList<ConjuntoDeModulos> Conjuntos,
-        IReadOnlyList<string> Entra, IReadOnlyList<string> Sai, IReadOnlyList<FuncaoDaLojaDto> Funcoes);
+        IReadOnlyList<string> Entra, IReadOnlyList<string> Sai, IReadOnlyList<FuncaoDaLojaDto> Funcoes, string? UsoDoTeste);
 
     public sealed record ConjuntoDeModulos(string Chave, string Nome, IReadOnlyList<string> Modulos);
 
@@ -33,6 +33,14 @@ namespace APIBack.Service
     public sealed record ModulosDaMinhaLojaDto(string Fase, DateTimeOffset? FaseDesde, DateTimeOffset? FaseAte, string? ProximaFase,
         string? PlanoNome, string ListaVigente, IReadOnlyList<string> Vigentes, IReadOnlyList<string> Entra, IReadOnlyList<string> Sai,
         IReadOnlyList<string> FuncoesDesligadas, bool TesteConfirmado);
+
+    /// <summary>O plano de teste padrão: só módulos, sem preço. Nunca entra no catálogo à venda.</summary>
+    public sealed record PlanoDeTesteDto(IReadOnlyList<string> Modulos, DateTimeOffset? AtualizadoEm);
+
+    public sealed class SalvarPlanoDeTesteRequest
+    {
+        public List<string> Modulos { get; set; } = new();
+    }
 
     public sealed class ConfirmarTesteRequest
     {
@@ -96,6 +104,10 @@ namespace APIBack.Service
         Task<ModulosDaLojaDto> ConfirmarTesteAsync(Guid loja, ConfirmarTesteRequest pedido, int? usuarioId, CancellationToken ct = default);
         Task<ModulosDaLojaDto> AlterarFuncaoAsync(Guid loja, string chave, AlterarModuloRequest pedido, int? usuarioId, CancellationToken ct = default);
         Task<ModulosDaMinhaLojaDto> ObterDaLojaAsync(Guid loja, CancellationToken ct = default);
+        Task<ModulosDaLojaDto> ColocarNoPlanoDeTesteAsync(Guid loja, int? usuarioId, CancellationToken ct = default);
+        Task<ModulosDaLojaDto> TirarDoPlanoDeTesteAsync(Guid loja, int? usuarioId, CancellationToken ct = default);
+        Task<PlanoDeTesteDto> ObterPlanoDeTesteAsync(CancellationToken ct = default);
+        Task<PlanoDeTesteDto> SalvarPlanoDeTesteAsync(SalvarPlanoDeTesteRequest pedido, int? usuarioId, CancellationToken ct = default);
     }
 
     /// <summary>
@@ -110,6 +122,9 @@ namespace APIBack.Service
         public const string CodigoFuncaoInvalida = "FUNCAO_INVALIDA";
         public const string CodigoConjuntoInvalido = "CONJUNTO_INVALIDO";
         public const string CodigoFaseInvalida = "FASE_INVALIDA";
+        public const string CodigoSemPlano = "PLANO_NAO_DEFINIDO";
+        public const string CodigoLojaOperando = "PLANO_TESTE_LOJA_OPERANDO";
+        public const string CodigoSemMigracao = "PLANO_TESTE_INDISPONIVEL";
         public const string ListaTeste = "teste";
         public const string ListaPlano = "plano";
         private const string Geral = "GERAL";
@@ -156,7 +171,7 @@ namespace APIBack.Service
 
             return await MudarAsync(loja, usuarioId, "modulos_teste_confirmados", async (cx, tx, atual) =>
             {
-                if (!ModulosVigentes.UsaListaDoTeste(atual.Situacao))
+                if (!ModulosVigentes.UsaListaDoTeste(atual.Situacao, atual.Uso))
                     throw new ModuloDaLojaException(409, CodigoFaseInvalida, "Os módulos do teste só são confirmados na implantação ou no teste.");
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE estabelecimentos
@@ -175,7 +190,7 @@ UPDATE estabelecimentos
 
             return await MudarAsync(loja, usuarioId, pedido.Ligado ? "funcao_ligada" : "funcao_desligada", async (cx, tx, atual) =>
             {
-                var lista = pedida.Length > 0 ? pedida : Vigente(atual.Situacao);
+                var lista = pedida.Length > 0 ? pedida : Vigente(atual);
                 await AplicarFuncaoAsync(cx, tx, loja, funcao, lista, pedido.Ligado, ct);
                 return Detalhe(funcao, lista, pedido.Motivo);
             }, ct);
@@ -248,13 +263,103 @@ UPDATE estabelecimentos
 
             return await MudarAsync(loja, usuarioId, pedido.Ligado ? "modulo_ligado" : "modulo_desligado", async (cx, tx, atual) =>
             {
-                var lista = pedida.Length > 0 ? pedida : Vigente(atual.Situacao);
+                var lista = pedida.Length > 0 ? pedida : Vigente(atual);
                 if (lista == ListaTeste)
                     await AlterarTesteAsync(cx, tx, loja, atual, chave, pedido.Ligado, ct);
                 else
                     await AlterarPlanoAsync(cx, tx, loja, atual, chave, pedido.Ligado, ct);
                 return Detalhe(Nomes(new[] { chave }).FirstOrDefault() ?? chave, lista, pedido.Motivo);
             }, ct);
+        }
+
+        public async Task<PlanoDeTesteDto> ObterPlanoDeTesteAsync(CancellationToken ct = default)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            return await LerPlanoDeTesteAsync(cx, null, ct);
+        }
+
+        /// <summary>Vale para quem receber o plano de teste dali em diante: nenhuma loja existente muda.</summary>
+        public async Task<PlanoDeTesteDto> SalvarPlanoDeTesteAsync(SalvarPlanoDeTesteRequest pedido, int? usuarioId, CancellationToken ct = default)
+        {
+            var nomes = pedido.Modulos ?? new List<string>();
+            if (nomes.Count == 0)
+                throw new ModuloDaLojaException(422, CodigoInvalido, "Escolha ao menos um módulo.");
+            var chaves = nomes.Select(n => Chave(n) ?? throw new ModuloDaLojaException(422, CodigoInvalido, $"Módulo desconhecido: {n}.")).ToList();
+            var modulos = PlanoDeTeste.Completar(chaves);
+
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            await using var tx = await cx.BeginTransactionAsync(ct);
+            if (!await PlanoDeTeste.DisponivelAsync(cx, tx, ct)) throw SemMigracao();
+            await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE plano_teste_padrao SET modulos_ativos = CAST(@Modulos AS text[])::modulo_enum[], atualizado_em = NOW(), atualizado_por = @U",
+                new { Modulos = modulos, U = usuarioId }, tx, cancellationToken: ct));
+            await cx.ExecuteAsync(new CommandDefinition(
+                "INSERT INTO gestao_acao_log (usuario_id, acao, detalhe) VALUES (@U, 'plano_teste_editado', @Detalhe)",
+                new { U = usuarioId, Detalhe = string.Join(", ", Comerciais(modulos)) }, tx, cancellationToken: ct));
+            var depois = await LerPlanoDeTesteAsync(cx, tx, ct);
+            await tx.CommitAsync(ct);
+            return depois;
+        }
+
+        private static async Task<PlanoDeTesteDto> LerPlanoDeTesteAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, CancellationToken ct)
+        {
+            if (!await PlanoDeTeste.DisponivelAsync(cx, tx, ct)) throw SemMigracao();
+            var linha = await cx.QuerySingleAsync<(string[] Modulos, DateTime AtualizadoEm)>(new CommandDefinition(
+                "SELECT modulos_ativos::text[], atualizado_em FROM plano_teste_padrao", transaction: tx, cancellationToken: ct));
+            return new PlanoDeTesteDto(Comerciais(linha.Modulos), Utc(linha.AtualizadoEm));
+        }
+
+        /// <summary>
+        /// A loja recebe uma cópia da lista atual do plano de teste. Na implantação e no teste ela segue a fase (o plano real entra
+        /// ao operar); bloqueada, fica no teste até a Gestão tirar. Não desbloqueia e não muda plano nem cobrança.
+        /// </summary>
+        public Task<ModulosDaLojaDto> ColocarNoPlanoDeTesteAsync(Guid loja, int? usuarioId, CancellationToken ct = default) =>
+            MudarAsync(loja, usuarioId, "plano_teste_colocado", async (cx, tx, atual) =>
+            {
+                // Loja operando: o que acontece com a cobranca ainda depende de decisao do dono.
+                if (atual.Situacao == SituacoesComerciais.Ativo)
+                    throw new ModuloDaLojaException(409, CodigoLojaOperando, "Loja operando ainda não pode voltar ao plano de teste.");
+                var padrao = await PlanoDeTeste.LerAsync(cx, tx, ct) ?? throw SemMigracao();
+                var teste = PlanoDeTeste.Completar(padrao);
+                var uso = atual.Situacao == SituacoesComerciais.Bloqueado ? UsoDoPlanoDeTeste.Fixo : null;
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE estabelecimentos
+   SET modulos_teste = CAST(@Teste AS text[])::modulo_enum[], plano_teste_uso = @Uso, modulos_teste_conjunto = @Conjunto,
+       modulos_teste_confirmado_em = NOW(), data_atualizacao = NOW()
+ WHERE id = @Loja", new { Loja = loja, Teste = teste, Uso = uso, Conjunto = ModosDoTeste.Padrao }, tx, cancellationToken: ct));
+                await MudarCaminhoAsync(cx, tx, loja, atual.Situacao, Caminhos.Teste, ct);
+                return string.Join(", ", Nomes(teste));
+            }, ct);
+
+        /// <summary>A loja passa a usar só os módulos do plano. Na implantação isso é o caminho direto (sem plano de teste).</summary>
+        public Task<ModulosDaLojaDto> TirarDoPlanoDeTesteAsync(Guid loja, int? usuarioId, CancellationToken ct = default) =>
+            MudarAsync(loja, usuarioId, "plano_teste_retirado", async (cx, tx, atual) =>
+            {
+                if (!await PlanoDeTeste.DisponivelAsync(cx, tx, ct)) throw SemMigracao();
+                if (string.IsNullOrWhiteSpace(atual.Plano))
+                    throw new ModuloDaLojaException(409, CodigoSemPlano, "Escolha antes o plano da loja.");
+                await cx.ExecuteAsync(new CommandDefinition(
+                    "UPDATE estabelecimentos SET plano_teste_uso = 'sem', data_atualizacao = NOW() WHERE id = @Loja",
+                    new { Loja = loja }, tx, cancellationToken: ct));
+                await MudarCaminhoAsync(cx, tx, loja, atual.Situacao, Caminhos.Direto, ct);
+                return string.Join(", ", Nomes(atual.Ativos));
+            }, ct);
+
+        private static ModuloDaLojaException SemMigracao() =>
+            new(503, CodigoSemMigracao, "O plano de teste ainda não está disponível.");
+
+        /// <summary>"Sem plano de teste" é o caminho direto do acompanhamento; só muda na implantação de quem nunca operou.</summary>
+        private static async Task MudarCaminhoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, string situacao, string caminho,
+            CancellationToken ct)
+        {
+            if (situacao != SituacoesComerciais.Implantacao ||
+                !await AcompanhamentoSql.TabelaExisteAsync(cx, tx, "acompanhamento", ct)) return;
+            await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE acompanhamento a
+   SET caminho = @Caminho, teste_quando_pronta = a.teste_quando_pronta AND @Caminho = 'teste', versao = a.versao + 1, atualizado_em = NOW()
+  FROM estabelecimentos e
+ WHERE a.estabelecimento_id = @Loja AND e.id = a.estabelecimento_id AND a.fase = 'implantacao' AND e.operacao_iniciada_em IS NULL",
+                new { Loja = loja, Caminho = caminho }, tx, cancellationToken: ct));
         }
 
         /// <summary>A lista do teste é editada direto: a primeira mudança parte de "todos liberados".</summary>
@@ -330,6 +435,7 @@ UPDATE estabelecimentos
             public string[] Ligados { get; set; } = Array.Empty<string>();
             public string[] Desligados { get; set; } = Array.Empty<string>();
             public string[]? Teste { get; set; }
+            public string? Uso { get; set; }
             public string[] Todos { get; set; } = Array.Empty<string>();
             public DateTime? TesteConfirmadoEm { get; set; }
             public string[] FuncoesTeste { get; set; } = Array.Empty<string>();
@@ -357,6 +463,7 @@ SELECT e.situacao_comercial AS Situacao,
        e.modulos_desligados_gestao AS Desligados,
        CASE WHEN jsonb_typeof(to_jsonb(e) -> 'modulos_teste') = 'array'
             THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb(e) -> 'modulos_teste')) END AS Teste,
+       to_jsonb(e) ->> 'plano_teste_uso' AS Uso,
        enum_range(NULL::modulo_enum)::text[] AS Todos,
        e.modulos_teste_confirmado_em AS TesteConfirmadoEm,
        e.funcoes_desligadas_teste AS FuncoesTeste, e.funcoes_desligadas_plano AS FuncoesPlano,
@@ -412,7 +519,7 @@ SELECT v.dados->>'plano' FROM acompanhamento a JOIN acompanhamento_proposta_vers
         private static IReadOnlyList<string> Comerciais(IEnumerable<string> chaves) =>
             Nomes(chaves).Where(n => n is not ("Usuarios" or "Empresas" or "Estabelecimentos" or "Configuracoes")).ToList();
 
-        private static string Vigente(string situacao) => ModulosVigentes.UsaListaDoTeste(situacao) ? ListaTeste : ListaPlano;
+        private static string Vigente(Linha l) => ModulosVigentes.UsaListaDoTeste(l.Situacao, l.Uso) ? ListaTeste : ListaPlano;
 
         private static ModulosDaLojaDto Montar(Linha l)
         {
@@ -427,16 +534,16 @@ SELECT v.dados->>'plano' FROM acompanhamento a JOIN acompanhamento_proposta_vers
             // O que muda do teste para o plano: so com o teste valendo e um plano com modulos definidos.
             var plano = Comerciais(l.Ativos);
             var teste = Comerciais(l.Teste ?? l.Todos);
-            var compara = ModulosVigentes.UsaListaDoTeste(l.Situacao) && plano.Count > 0;
+            var compara = ModulosVigentes.UsaListaDoTeste(l.Situacao, l.Uso) && plano.Count > 0;
 
             return new(l.Situacao == SituacoesComerciais.Teste, Nomes(l.Ativos), Nomes(l.DoPlano), Nomes(l.Ligados), Nomes(l.Desligados),
-                l.Situacao, Vigente(l.Situacao), Nomes(l.Teste ?? l.Todos), l.Teste != null,
+                l.Situacao, Vigente(l), Nomes(l.Teste ?? l.Todos), l.Teste != null,
                 Utc(l.FaseDesde), l.Situacao == SituacoesComerciais.Teste ? Utc(l.TesteTerminaEm) : null, proxima, l.PlanoNome,
                 Utc(l.TesteConfirmadoEm), ConjuntosDeModulos.Sugerido(l.PlanoDaProposta), ConjuntosDeModulos.Todos,
                 compara ? plano.Except(teste).ToList() : new List<string>(),
                 compara ? teste.Except(plano).ToList() : new List<string>(),
                 FuncoesDaLoja.Catalogo.Select(f => new FuncaoDaLojaDto(f.Chave, f.Nome, f.Modulo,
-                    !l.FuncoesTeste.Contains(f.Chave), !l.FuncoesPlano.Contains(f.Chave))).ToList());
+                    !l.FuncoesTeste.Contains(f.Chave), !l.FuncoesPlano.Contains(f.Chave))).ToList(), l.Uso);
         }
 
         private static IReadOnlyList<string> Nomes(IEnumerable<string> chaves) =>

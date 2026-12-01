@@ -16,10 +16,12 @@ namespace APIBack.Acompanhamento.Implantacao
     public static class AtivacaoDireta
     {
         /// <summary>
-        /// teste | direto de um acompanhamento (alias "a"): o gravado na implantacao; sem isso, "teste sem compromisso" e teste; senao o
-        /// que a proposta (aceita, ou a mais nova enviada) previa; sem nada, teste.
+        /// teste | direto de um acompanhamento (alias "a"): o gravado na implantacao; sem isso, a loja cadastrada sem plano de teste vai
+        /// direto; "teste sem compromisso" e teste; senao o que a proposta (aceita, ou a mais nova enviada) previa; sem nada, teste.
         /// </summary>
-        public const string CaminhoSql = @"COALESCE(to_jsonb(a)->>'caminho', CASE WHEN a.teste_quando_pronta THEN 'teste' END,
+        public const string CaminhoSql = @"COALESCE(to_jsonb(a)->>'caminho',
+  (SELECT 'direto' FROM estabelecimentos el WHERE el.id = a.estabelecimento_id AND to_jsonb(el)->>'plano_teste_uso' = 'sem'),
+  CASE WHEN a.teste_quando_pronta THEN 'teste' END,
   (SELECT CASE WHEN v.dados->>'comTeste' = 'false' THEN 'direto' ELSE 'teste' END
      FROM acompanhamento_proposta_versao v
     WHERE v.oportunidade_id = a.oportunidade_id AND v.status IN ('aceita', 'enviada', 'em_negociacao')

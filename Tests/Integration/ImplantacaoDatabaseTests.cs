@@ -43,6 +43,32 @@ public sealed class ImplantacaoDatabaseTests
     }
 
     [DeliveryDatabaseFact]
+    public async Task Sem_plano_de_teste_e_o_caminho_direto_e_o_caminho_leva_os_modulos()
+    {
+        await using var db = await Banco.Criar();
+        await db.Execute("UPDATE estabelecimentos SET plano_teste_uso = 'sem'");
+        var servico = db.Implantacao();
+        var modulos = new ModulosDaLojaService(db.Source, new MemoryCache(new MemoryCacheOptions()));
+        Task<string?> Uso() => db.Scalar<string?>("SELECT plano_teste_uso FROM estabelecimentos");
+
+        Assert.Equal("direto", (await servico.ObterAsync(db.Loja)).Caminho.Atual);
+
+        var comTeste = await servico.DefinirCaminhoAsync(db.Loja, new CaminhoRequest { Caminho = "teste", Motivo = "vai testar" }, 7);
+        Assert.Equal("teste", comTeste.Caminho.Atual);
+        Assert.Null(await Uso());
+        Assert.True(await db.Scalar<bool>("SELECT 'FINANCEIRO'::modulo_enum = ANY (modulos_teste) FROM estabelecimentos"));
+
+        await db.Execute("UPDATE estabelecimentos SET plano_comercial = 'rota'");
+        await servico.DefinirCaminhoAsync(db.Loja, new CaminhoRequest { Caminho = "direto", Motivo = "ja conhece" }, 7);
+        Assert.Equal("sem", await Uso());
+
+        await modulos.ColocarNoPlanoDeTesteAsync(db.Loja, 7);
+        Assert.Equal("teste", (await servico.ObterAsync(db.Loja)).Caminho.Atual);
+        await modulos.TirarDoPlanoDeTesteAsync(db.Loja, 7);
+        Assert.Equal("direto", (await servico.ObterAsync(db.Loja)).Caminho.Atual);
+    }
+
+    [DeliveryDatabaseFact]
     public async Task Checklist_le_todos_os_itens_e_registra_cada_fato_uma_vez()
     {
         await using var db = await Banco.Criar();
@@ -256,7 +282,7 @@ INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade) SELECT 1, id, 
             db.Source = NpgsqlDataSource.Create(options.ConnectionString);
 
             await db.Execute(@"
-CREATE TYPE modulo_enum AS ENUM ('GERAL','CARDAPIO','CARDAPIOWEB','PEDIDOS','CLIENTES','IMPRESSAO','IFOOD','WHATSAPP','MAPA','DELIVERY','REMUNERACAO','INTELIGENCIA','FINANCEIRO');
+CREATE TYPE modulo_enum AS ENUM ('GERAL','CARDAPIO','CARDAPIOWEB','PEDIDOS','CLIENTES','IMPRESSAO','IFOOD','WHATSAPP','MAPA','DELIVERY','REMUNERACAO','INTELIGENCIA','FINANCEIRO','MESAS');
 CREATE TYPE crm_oportunidade_status AS ENUM ('ativo', 'perdido', 'fechado');
 CREATE TYPE crm_kanban_col AS ENUM ('conversa', 'reuniao', 'proposta', 'quase', 'aguardando');
 CREATE TABLE empresas (id uuid PRIMARY KEY, nome_fantasia text, cnpj text);
@@ -318,6 +344,7 @@ VALUES (@L, 'Loja', @S, CASE WHEN @S = 'implantacao' THEN NULL ELSE NOW() - INTE
                 new { L = db.Loja, S = situacao });
             await db.Migrar("20261031_01_mercadopago_nucleo.sql", "20261102_60_mercadopago_orders.sql", "20261101_40_assinaturas.sql",
                 "20261104_10_pagamentos_multigateway.sql", "20261210_01_assinatura_regras.sql", "20261213_01_modulos_da_gestao.sql", "20261215_01_modulos_do_teste.sql",
+                "20261216_01_fases_e_funcoes.sql", "20261219_01_plano_teste_padrao.sql",
                 "20261127_01_acompanhamento_fases.sql", "20261127_02_acompanhamento_saude.sql", "20261127_03_acompanhamento_incidentes.sql",
                 "20261127_04_crm_relacionamento.sql", "20261127_17_crm_jornada_comercial.sql", MigracaoAbertura, MigracaoImplantacao);
             return db;

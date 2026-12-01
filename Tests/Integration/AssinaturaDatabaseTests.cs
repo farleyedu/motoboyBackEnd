@@ -259,7 +259,7 @@ public sealed partial class AssinaturaDatabaseTests
             db._source = NpgsqlDataSource.Create(options.ConnectionString);
 
             await db.Execute(@"
-CREATE TYPE modulo_enum AS ENUM ('GERAL','CARDAPIO','CARDAPIOWEB','PEDIDOS','CLIENTES','IMPRESSAO','IFOOD','WHATSAPP','MAPA','DELIVERY','REMUNERACAO','INTELIGENCIA','FINANCEIRO');
+CREATE TYPE modulo_enum AS ENUM ('GERAL','CARDAPIO','CARDAPIOWEB','PEDIDOS','CLIENTES','IMPRESSAO','IFOOD','WHATSAPP','MAPA','DELIVERY','REMUNERACAO','INTELIGENCIA','FINANCEIRO','MESAS');
 CREATE TABLE estabelecimentos (id uuid PRIMARY KEY, nome_fantasia text, situacao_comercial text NOT NULL, plano_comercial text, motoboys_base int NOT NULL DEFAULT 0,
   modulos_ativos modulo_enum[] NOT NULL DEFAULT '{}', operacao_iniciada_em timestamptz, teste_termina_em timestamptz, bloqueado_em timestamptz, bloqueado_por int,
   bloqueado_motivo text, data_atualizacao timestamptz, data_criacao timestamptz DEFAULT NOW(), id_empresa uuid, url_logo text, status text);
@@ -294,7 +294,8 @@ VALUES (@L, 'Loja', @S, NOW() - INTERVAL '5 days', CASE WHEN @S = 'teste' THEN N
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261213_01_modulos_da_gestao.sql")));
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261215_01_modulos_do_teste.sql")));
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261216_01_fases_e_funcoes.sql")));
-            foreach (var arquivo in new[] { "20261028_03_chamados.sql", "20261028_04_chamado_anexos.sql", "20261217_01_liberacoes.sql", "20261217_03_cobranca_no_chat.sql" })
+            foreach (var arquivo in new[] { "20261028_03_chamados.sql", "20261028_04_chamado_anexos.sql", "20261217_01_liberacoes.sql", "20261217_03_cobranca_no_chat.sql",
+                         "20261219_01_plano_teste_padrao.sql" })
                 await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", arquivo)));
 
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

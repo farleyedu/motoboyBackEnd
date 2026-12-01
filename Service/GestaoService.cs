@@ -368,6 +368,9 @@ namespace APIBack.Service
                 request.EmpresaId = scope.EmpresaId;
                 if (!string.IsNullOrWhiteSpace(request.PlanoComercial))
                     throw new UnauthorizedAccessException("Somente a Gestão pode escolher um pacote comercial.");
+                var modoTeste = ModosDoTeste.Normalizar(request.PlanoTeste);
+                if (modoTeste is ModosDoTeste.Personalizado or ModosDoTeste.Nenhum)
+                    throw new UnauthorizedAccessException("Somente a Gestão pode escolher o plano de teste.");
             }
             ValidateSalvarEstabelecimentoRequest(request, requireEmpresaId: true);
 
@@ -1297,6 +1300,26 @@ namespace APIBack.Service
             }
         }
 
+        private static void ValidatePlanoDeTeste(SalvarEstabelecimentoRequest request, string fieldPrefix,
+            Dictionary<string, List<string>> errors)
+        {
+            var modo = ModosDoTeste.Normalizar(request.PlanoTeste);
+            if (modo == null)
+            {
+                AddError(errors, BuildFieldPath(fieldPrefix, "planoTeste"), "Opcao invalida: use padrao, personalizado ou nenhum.");
+            }
+            else if (modo == ModosDoTeste.Personalizado)
+            {
+                var escolhidos = request.ModulosTeste ?? new List<string>();
+                if (escolhidos.Count == 0 || escolhidos.Any(m => !PlanoDeTeste.ModuloConhecido(m)))
+                    AddError(errors, BuildFieldPath(fieldPrefix, "modulosTeste"), "Escolha modulos validos para o teste.");
+            }
+            else if (modo == ModosDoTeste.Nenhum && string.IsNullOrWhiteSpace(request.PlanoComercial))
+            {
+                AddError(errors, BuildFieldPath(fieldPrefix, "planoComercial"), "Escolha o plano da loja sem plano de teste.");
+            }
+        }
+
         private static void ValidateSalvarEmpresaRequest(SalvarEmpresaRequest request)
         {
             var errors = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -1394,6 +1417,7 @@ namespace APIBack.Service
                 "Tempo de preparo deve ser maior que zero.",
                 errors);
             ValidateWabaFields(request, fieldPrefix, errors);
+            ValidatePlanoDeTeste(request, fieldPrefix, errors);
 
             if (externalErrors == null)
             {

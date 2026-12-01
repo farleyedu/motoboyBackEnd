@@ -1677,7 +1677,7 @@ VALUES (
     'implantacao')
 RETURNING id;";
 
-            return await connection.ExecuteScalarAsync<Guid>(sql, new
+            var id = await connection.ExecuteScalarAsync<Guid>(sql, new
             {
                 EmpresaId = empresaId,
                 NomeFantasia = command.NomeEmpresa.Trim(),
@@ -1687,6 +1687,10 @@ RETURNING id;";
                 TipoEstabelecimentoId = tipoEstabelecimentoId,
                 Slug = slug
             }, transaction);
+
+            // Loja do fechamento entra com o plano de teste padrao.
+            await PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, id, ModosDoTeste.Padrao, null);
+            return id;
         }
 
         private async Task VincularUsuarioEmpresaAsync(
