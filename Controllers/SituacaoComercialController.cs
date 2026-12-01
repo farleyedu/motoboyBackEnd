@@ -68,7 +68,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> ProntidaoDaLoja(Guid id)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             Response.Headers.CacheControl = "no-store";
             var dto = await _prontidao.ObterAsync(id, visaoGestao: true, HttpContext.RequestAborted);
             return dto == null ? NotFound(ApiResponse<object>.Fail("Estabelecimento não encontrado."))
@@ -107,7 +107,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Painel()
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             Response.Headers.CacheControl = "no-store";
             return Ok(ApiResponse<PainelComercialDto>.Ok(await _service.ObterPainelAsync(HttpContext.RequestAborted)));
         }
@@ -136,7 +136,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> TestesVencidos()
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             var lista = await _service.ListarTestesVencidosAsync(HttpContext.RequestAborted);
             return Ok(ApiResponse<System.Collections.Generic.IReadOnlyList<TesteVencidoDto>>.Ok(lista));
         }
@@ -145,7 +145,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Obter(Guid id)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             var dto = await _service.ObterAsync(id, HttpContext.RequestAborted);
             return dto == null ? NotFound(ApiResponse<object>.Fail("Estabelecimento não encontrado.")) : Ok(ApiResponse<SituacaoComercialDto>.Ok(dto));
         }
@@ -154,7 +154,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Historico(Guid id)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             var lista = await _service.ListarHistoricoAsync(id, HttpContext.RequestAborted);
             return Ok(ApiResponse<System.Collections.Generic.IReadOnlyList<SituacaoComercialHistoricoDto>>.Ok(lista));
         }
@@ -164,7 +164,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> MotoboyPacotes(Guid id)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             var lista = await _service.ListarMotoboyPacotesAsync(id, HttpContext.RequestAborted);
             return Ok(ApiResponse<System.Collections.Generic.IReadOnlyList<MotoboyPacoteDto>>.Ok(lista));
         }
@@ -174,7 +174,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> LancarMotoboyPacote(Guid id, [FromBody] LancarMotoboyPacoteRequest request)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             try
             {
                 return Ok(ApiResponse<MotoboyPacoteDto>.Ok(await _service.LancarMotoboyPacoteAsync(id, request, CurrentUserId, HttpContext.RequestAborted)));
@@ -189,7 +189,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> CancelarMotoboyPacote(Guid id, long pacoteId)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             try
             {
                 await _service.CancelarMotoboyPacoteAsync(id, pacoteId, CurrentUserId, HttpContext.RequestAborted);
@@ -206,7 +206,7 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Aplicar(Guid id, [FromBody] AcaoSituacaoRequest request)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
+            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
             try
             {
                 var dto = await _service.AplicarAsync(id, request, CurrentUserId, HttpContext.RequestAborted);
