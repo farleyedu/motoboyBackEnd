@@ -34,9 +34,7 @@ public sealed class ExperienceController(ExperienceService service, ILogger<Expe
         try
         {
             var saved = await service.SaveLocationAsync(location, CurrentUserId.Value, CurrentIsSuperAdmin,
-                HttpContext.GetEstabelecimentoNome(), HttpContext.GetEstabelecimentoModulosAtivos(),
-                HasAnyPermission(("Usuarios", "visualizar"), ("Empresas", "visualizar"),
-                    ("Estabelecimentos", "visualizar"), ("Configuracoes", "visualizar")), cancellationToken);
+                CurrentEstabelecimentoId, cancellationToken);
             return Ok(ApiResponse<ExperienceLocationDto>.Ok(saved));
         }
         catch (UnauthorizedAccessException)
