@@ -35,7 +35,8 @@ public static class ModulosVigentes
         return $@"(CASE WHEN {CondicaoDoTeste(alias)}
  THEN COALESCE(CASE WHEN jsonb_typeof(to_jsonb({alias}) -> 'modulos_teste') = 'array'
                     THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb({alias}) -> 'modulos_teste'))::modulo_enum[] END,
-               enum_range(NULL::modulo_enum))
+               ARRAY(SELECT m FROM unnest(enum_range(NULL::modulo_enum)) AS m
+                     WHERE m::text NOT IN ('EMPRESAS', 'ESTABELECIMENTO', 'USUARIOS')))
  ELSE {alias}.modulos_ativos END)";
     }
 
