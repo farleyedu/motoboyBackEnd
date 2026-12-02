@@ -24,6 +24,10 @@ public interface IArmazenamento
     /// </summary>
     Task EnviarAsync(string key, byte[] bytes, string mime, CancellationToken ct) =>
         throw new NotSupportedException("Este armazenamento não recebe arquivos pelo backend.");
+
+    /// <summary>Lê o objeto pelo backend (atendimento: mídia de cliente nunca sai por URL pública). Nulo se não existe.</summary>
+    Task<byte[]?> LerAsync(string key, CancellationToken ct) =>
+        throw new NotSupportedException("Este armazenamento não lê arquivos pelo backend.");
 }
 
 public static class ArmazenamentoChaves

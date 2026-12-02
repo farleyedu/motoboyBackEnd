@@ -98,17 +98,17 @@ namespace APIBack.Automation.Infra
                 }
             }
 
-            const string insertMsg = @"
+            const string insertMsgBase = @"
 INSERT INTO mensagens
   (id, id_conversa, direcao, tipo, status, id_provedor, codigo_erro, mensagem_erro, tentativas, criada_por,
-   data_envio, data_entrega, data_leitura, data_criacao, conteudo)
+   data_envio, data_entrega, data_leitura, data_criacao, conteudo__EXTRA_COLS__)
 VALUES
   (@Id, @IdConversa,
    @Direcao::direcao_mensagem_enum,
    @Tipo::tipo_mensagem_enum,
    @Status::status_mensagem_enum,
    @IdProvedor, @CodigoErro, @MensagemErro, @Tentativas, @CriadaPor,
-   @DataEnvio, @DataEntrega, @DataLeitura, @DataCriacao, @Conteudo)
+   @DataEnvio, @DataEntrega, @DataLeitura, @DataCriacao, @Conteudo__EXTRA_VALS__)
 ON CONFLICT DO NOTHING;";
 
             const string updConv = @"
@@ -132,6 +132,11 @@ UPDATE conversas
 
             await using var cx = new NpgsqlConnection(_connectionString);
             await cx.OpenAsync();
+            var chatNovo = await APIBack.Atendimento.Chat.ChatSchema.ProntoAsync(cx);
+            var insertMsg = chatNovo
+                ? insertMsgBase.Replace("__EXTRA_COLS__", ", autor_tipo, resposta_a, resposta_provedor").Replace("__EXTRA_VALS__", ", @AutorTipo, @RespostaA, @RespostaProvedor")
+                : insertMsgBase.Replace("__EXTRA_COLS__", string.Empty).Replace("__EXTRA_VALS__", string.Empty);
+            mensagem.AutorTipo ??= APIBack.Atendimento.Chat.AutorDaMensagem.Inferir(mensagem.Direcao == DirecaoMensagem.Entrada, criadaPor);
             await using var tx = await cx.BeginTransactionAsync();
 
             // Garante que a conversa existe (id fornecido deve ser não vazio)
@@ -214,8 +219,27 @@ ON CONFLICT (id) DO UPDATE SET
                 DataEnvio = dataEnvio,
                 DataEntrega = dataEntrega,
                 DataLeitura = dataLeitura,
-                DataCriacao = quandoUtc
+                DataCriacao = quandoUtc,
+                mensagem.AutorTipo,
+                mensagem.RespostaA,
+                mensagem.RespostaProvedor
             }, transaction: tx);
+
+            if (chatNovo && mensagem.Midia is { } midia)
+            {
+                await cx.ExecuteAsync(@"
+INSERT INTO mensagem_midia (id_mensagem, id_estabelecimento, tipo, mime, nome, bytes, duracao_segundos, legenda, provedor_midia_id, phone_number_id,
+                            dados, id_arquivo, chave, situacao)
+SELECT m.id, c.id_estabelecimento, @Tipo, @Mime, @Nome, @Bytes, @DuracaoSegundos, @Legenda, @ProvedorMidiaId, @PhoneNumberId,
+       CAST(@Dados AS jsonb), @IdArquivo, @Chave, @Situacao
+  FROM mensagens m JOIN conversas c ON c.id = m.id_conversa
+ WHERE m.id = @IdMensagem
+ON CONFLICT (id_mensagem) DO NOTHING;", new
+                {
+                    IdMensagem = idMsg, midia.Tipo, midia.Mime, midia.Nome, midia.Bytes, midia.DuracaoSegundos, midia.Legenda, midia.ProvedorMidiaId,
+                    midia.PhoneNumberId, midia.Dados, midia.IdArquivo, midia.Chave, midia.Situacao
+                }, transaction: tx);
+            }
 
             await cx.ExecuteAsync(updConv, new
             {
@@ -318,7 +342,9 @@ UPDATE mensagens
  WHERE id_provedor = @IdProvedor
    AND direcao = 'saida'::direcao_mensagem_enum
    AND NOT (status::text = 'lida' AND @Status <> 'lida')
-   AND NOT (status::text = 'entregue' AND @Status IN ('enviada', 'fila'));";
+   AND NOT (status::text = 'entregue' AND @Status IN ('enviada', 'fila', 'falhou'));
+UPDATE conversas SET data_atualizacao = NOW()
+ WHERE @Status = 'falhou' AND id IN (SELECT id_conversa FROM mensagens WHERE id_provedor = @IdProvedor);";
 
             await using var cx = new NpgsqlConnection(_connectionString);
             var existe = await cx.ExecuteScalarAsync<bool>(
@@ -340,6 +366,18 @@ UPDATE mensagens
         {
             await using var cx = new NpgsqlConnection(_connectionString);
             return await cx.ExecuteScalarAsync<Guid?>("SELECT id_conversa FROM mensagens WHERE id_provedor = @IdProvedor LIMIT 1;", new { IdProvedor = idProvedor });
+        }
+
+        public async Task<string?> StatusAtualAsync(Guid idMensagem)
+        {
+            await using var cx = new NpgsqlConnection(_connectionString);
+            return await cx.ExecuteScalarAsync<string?>("SELECT status::text FROM mensagens WHERE id = @Id;", new { Id = idMensagem });
+        }
+
+        public async Task<string?> StatusAtualPorProvedorAsync(string idProvedor)
+        {
+            await using var cx = new NpgsqlConnection(_connectionString);
+            return await cx.ExecuteScalarAsync<string?>("SELECT status::text FROM mensagens WHERE id_provedor = @IdProvedor LIMIT 1;", new { IdProvedor = idProvedor });
         }
 
         public async Task VincularProvedorAsync(Guid idMensagem, string idProvedor)
@@ -372,7 +410,11 @@ UPDATE mensagens
                THEN COALESCE(data_leitura, NOW())
            ELSE data_leitura
        END
- WHERE id = @Id;";
+ WHERE id = @Id
+   AND NOT (status::text = 'lida' AND @Status <> 'lida')
+   AND NOT (status::text = 'entregue' AND @Status IN ('enviada', 'fila', 'falhou'));
+-- Falha de envio muda a fila (aviso de falha): a lista com ?desde= precisa enxergar.
+UPDATE conversas SET data_atualizacao = NOW() WHERE @Status = 'falhou' AND id = (SELECT id_conversa FROM mensagens WHERE id = @Id);";
 
             await using var cx = new NpgsqlConnection(_connectionString);
             await cx.ExecuteAsync(sql, new

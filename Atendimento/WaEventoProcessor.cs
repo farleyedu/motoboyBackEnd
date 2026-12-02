@@ -74,12 +74,16 @@ namespace APIBack.Atendimento
         private readonly ConexaoMeta.IConexaoMetaRepository? _conexoes;
         private readonly IIdentidadeWhatsappService? _identidade;
         private readonly GestaoMensagens.IGestaoMensagensRetorno? _gestaoMensagens;
+        private readonly Chat.IReacoesDoChat? _reacoes;
+        /// <summary>O objeto "message" do webhook, como veio (midia, localizacao, contato, citacao, reacao).</summary>
+        private JsonElement _bruta;
 
         public WaEventoProcessor(
             ICanalRepository canais, IMessageService mensagens, IPipelineDeMensagem pipeline, ILogger<WaEventoProcessor> logger,
             ConexaoMeta.IConexaoMetaRepository? conexoes = null, IIdentidadeWhatsappService? identidade = null,
-            GestaoMensagens.IGestaoMensagensRetorno? gestaoMensagens = null)
+            GestaoMensagens.IGestaoMensagensRetorno? gestaoMensagens = null, Chat.IReacoesDoChat? reacoes = null)
         {
+            _reacoes = reacoes;
             _gestaoMensagens = gestaoMensagens;
             _canais = canais;
             _mensagens = mensagens;
@@ -148,6 +152,7 @@ namespace APIBack.Atendimento
                 ? JsonSerializer.Deserialize<WebhookMetadataDto>(m.GetRawText())
                 : null;
             var mensagem = raiz.TryGetProperty("message", out var msg) ? JsonSerializer.Deserialize<WebhookMessageDto>(msg.GetRawText()) : null;
+            _bruta = mensagem == null ? default : msg.Clone();
             var contatos = raiz.TryGetProperty("contacts", out var c) && c.ValueKind == JsonValueKind.Array
                 ? JsonSerializer.Deserialize<System.Collections.Generic.List<WebhookContactDto>>(c.GetRawText())
                 : null;
@@ -201,6 +206,7 @@ namespace APIBack.Atendimento
             }
 
             await RegistrarRetornoGestaoAsync(canal, mensagem);
+            if (await ReacaoAsync(canal, canal.IdEstabelecimento, mensagem) is { } reacaoLegada) return reacaoLegada;
             var inputLegado = await PrepararAsync(evento, mensagem, valor, phoneNumberId, display, canal, canal.IdEstabelecimento, RotaEvento.Operacional);
             await _pipeline.ExecutarAsync(inputLegado, canal);
 
@@ -254,7 +260,8 @@ namespace APIBack.Atendimento
                 return await ProcessarGestaoAsync(evento, mensagem, valor, phoneNumberId, display, canal, lojaCapturada, relogio);
             }
 
-            // Restaurante: exatamente o fluxo de sempre.
+            // Restaurante: o fluxo de sempre. Reacao do cliente vira reacao na mensagem certa, nao uma mensagem de texto.
+            if (await ReacaoAsync(canal, lojaCapturada, mensagem) is { } reacao) return reacao;
             var input = await PrepararAsync(evento, mensagem, valor, phoneNumberId, display, canal, lojaCapturada, RotaEvento.Operacional);
             await _pipeline.ExecutarAsync(input, canal);
             _logger.LogInformation("[wa.in] ev=concluida wa={Wa} canal={Canal} ms={Ms}", evento.Chave, canal.Id, relogio.ElapsedMilliseconds);
@@ -312,9 +319,13 @@ namespace APIBack.Atendimento
                 try { dataUtc = DateTimeOffset.FromUnixTimeSeconds(unix).UtcDateTime; } catch (ArgumentOutOfRangeException) { }
             }
 
+            var midia = Chat.MidiaRecebida.Extrair(_bruta);
             return new ConversationProcessingInput(
                 Mensagem: mensagem,
                 Texto: texto,
+                TextoGravado: midia?.TextoGravado,
+                Midia: midia,
+                CitadaProvedor: Chat.ReacaoRecebida.Citada(_bruta),
                 PhoneNumberDisplay: display,
                 PhoneNumberId: phoneNumberId,
                 DataMensagemUtc: dataUtc,
@@ -344,6 +355,16 @@ namespace APIBack.Atendimento
             {
                 _logger.LogWarning(ex, "[wa.in] ev=gestao_retorno_falhou wa={Wa} canal={Canal}", mensagem.Id, canal.Id);
             }
+        }
+
+        /// <summary>Reacao do cliente: grava na mensagem reagida e nao chama o robo. Nulo = nao e reacao (ou o chat novo ainda nao esta ativo).</summary>
+        private async Task<ResultadoEvento?> ReacaoAsync(CanalWhatsapp canal, Guid loja, WebhookMessageDto mensagem)
+        {
+            if (_reacoes == null || Chat.ReacaoRecebida.Extrair(_bruta) is not { } reacao) return null;
+            var aplicada = await _reacoes.DoClienteAsync(loja, mensagem.De!, reacao);
+            if (aplicada == null) return null;
+            _logger.LogInformation("[wa.in] ev=reacao wa={Wa} canal={Canal} aplicada={Aplicada}", mensagem.Id, canal.Id, aplicada);
+            return aplicada.Value ? ResultadoEvento.Processado() : ResultadoEvento.Ignorado("reacao a mensagem que nao esta nesta loja");
         }
 
         private ResultadoEvento Bloquear(WaEvento evento, int codigo, string motivo, string detalhe, string? categoria = null)

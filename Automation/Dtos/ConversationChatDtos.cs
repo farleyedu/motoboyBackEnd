@@ -25,6 +25,18 @@ namespace APIBack.Automation.Dtos
         public string? UltimaMensagemConteudo { get; set; }
         public DateTime? UltimaMensagemData { get; set; }
         public string? UltimaMensagemCriadaPor { get; set; }
+
+        // ---- Chat novo (CONTRATO §4.1). Opcionais: servidor antigo nao manda, a tela esconde a peca. ----
+        /// <summary>Primeira mensagem do cliente ainda sem resposta humana (so em atendimento humano); null se a loja ja respondeu.</summary>
+        public DateTime? AguardandoDesde { get; set; }
+        public DateTime? JanelaExpiraEm { get; set; }
+        /// <summary>whatsapp_window_expired, sem_mensagem_do_cliente, whatsapp_desconectado ou null.</summary>
+        public string? MotivoBloqueio { get; set; }
+        public string? UltimaMensagemTipo { get; set; }
+        public bool TemFalha { get; set; }
+        public APIBack.Atendimento.Chat.PedidoAtivoDto? PedidoAtivo { get; set; }
+        public int PedidosAtivos { get; set; }
+        public int? AgenteUsuarioId { get; set; }
     }
 
     public class ConversationDetailsDto
@@ -57,6 +69,28 @@ namespace APIBack.Automation.Dtos
         public string Status { get; set; } = string.Empty;
         public DateTime? DataEnvio { get; set; }
         public DateTime DataCriacao { get; set; }
+
+        // ---- Chat novo (CONTRATO §4.2). Opcionais. ----
+        /// <summary>cliente, humano, robo, sistema ou motoboy.</summary>
+        public string? Autor { get; set; }
+        public APIBack.Atendimento.Chat.MidiaDto? Midia { get; set; }
+        public string? Legenda { get; set; }
+        public APIBack.Atendimento.Chat.LocalDto? Local { get; set; }
+        public APIBack.Atendimento.Chat.ContatoDto? Contato { get; set; }
+        public APIBack.Atendimento.Chat.CitadaDto? Citada { get; set; }
+        public IReadOnlyList<APIBack.Atendimento.Chat.ReacaoDto>? Reacoes { get; set; }
+        public DateTime? EntregueEm { get; set; }
+        public DateTime? LidaEm { get; set; }
+        /// <summary>Motivo da falha de envio.</summary>
+        public string? Erro { get; set; }
+
+        [JsonIgnore] public Guid IdConversa { get; set; }
+        [JsonIgnore] public string? Direcao { get; set; }
+        [JsonIgnore] public string? IdProvedor { get; set; }
+        [JsonIgnore] public string? CodigoErro { get; set; }
+        [JsonIgnore] public string? AutorTipo { get; set; }
+        [JsonIgnore] public Guid? RespostaA { get; set; }
+        [JsonIgnore] public string? RespostaProvedor { get; set; }
     }
 
     public class ConversationHistoryDto
@@ -67,6 +101,8 @@ namespace APIBack.Automation.Dtos
         public IReadOnlyList<ConversationMessageItemDto> Mensagens { get; set; } = Array.Empty<ConversationMessageItemDto>();
         public bool HasMore { get; set; }
         public string? Cursor { get; set; }
+        /// <summary>Acontecimentos da conversa e dos pedidos do cliente dentro da janela desta pagina (CONTRATO §4.2).</summary>
+        public IReadOnlyList<APIBack.Atendimento.Chat.MarcoDto>? Marcos { get; set; }
     }
 }
 // ================= ZIPPYGO AUTOMATION SECTION (END) ===================

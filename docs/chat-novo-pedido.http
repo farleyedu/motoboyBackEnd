@@ -1,0 +1,35 @@
+### Chat novo: pedido, cliente e assistente (zippy-admin/docs/chat-prototipo/prompts/CONTRATO.md §4.3)
+@base = http://localhost:5000
+@token = cole-o-token-do-painel
+@pedido = 123
+@cliente = 00000000-0000-0000-0000-000000000000
+
+### Marcar pronto (Delivery:editar_pedido). Repetir devolve semMudanca: true. Nunca avisa o cliente.
+POST {{base}}/api/v2/delivery/pedidos/{{pedido}}/pronto
+Authorization: Bearer {{token}}
+
+### Desmarcar pronto (enquanto não saiu). 409 PEDIDO_JA_SAIU depois da coleta.
+DELETE {{base}}/api/v2/delivery/pedidos/{{pedido}}/pronto
+Authorization: Bearer {{token}}
+
+### Trocar endereço: "versao" vem de GET /api/v2/delivery/pedidos/{id}.
+# 409 PEDIDO_MUDOU {versaoAtual} · 409 FORA_DA_AREA {distanciaKm, raioKm} · 409 TAXA_MUDA {taxaAntiga, taxaNova, pagoOuPix, totalAntigo, totalNovo}
+PATCH {{base}}/api/v2/delivery/pedidos/{{pedido}}/endereco
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "versao": "0123456789abcdef",
+  "rua": "Rua Nova", "numero": "42", "complemento": "ap 2", "bairro": "Jardim", "cidade": "Lavras", "estado": "MG", "cep": "37200-000",
+  "latitude": -21.2715, "longitude": -45.0,
+  "aceitarTaxa": false,
+  "aceitarForaDaArea": false
+}
+
+### Resumo do cliente (Delivery:visualizar): desde, totalPedidos, concluidos, gasto, media, favorito, ultimo.
+GET {{base}}/api/v2/clientes/{{cliente}}/resumo
+Authorization: Bearer {{token}}
+
+### Conversas do assistente da pessoa logada (30 dias). proximoCursor vai em ?cursor=.
+GET {{base}}/api/v2/assistente/conversas?limite=30
+Authorization: Bearer {{token}}

@@ -547,9 +547,16 @@ VALUES (
             await cx.ExecuteAsync("UPDATE conversas SET estado = @Estado::estado_conversa_enum, status_atendimento = @StatusAtendimento, data_atualizacao = NOW() WHERE id = @Id;", new { Id = idConversa, Estado = EstadoDb(novoEstado), StatusAtendimento = LegacyStatusToCanonical(EstadoDb(novoEstado)) });
         }
 
-        public async Task<IReadOnlyList<ConversationListItemDto>> ListarConversasAsync(string? estado, int? idAgente, bool incluirArquivadas, Guid? idEstabelecimento = null)
+        public Task<IReadOnlyList<ConversationListItemDto>> ListarConversasAsync(string? estado, int? idAgente, bool incluirArquivadas, Guid? idEstabelecimento = null)
+            => ListarAsync(estado, idAgente, incluirArquivadas, idEstabelecimento, null);
+
+        public Task<IReadOnlyList<ConversationListItemDto>> ListarFilaAsync(string? estado, int? idAgente, bool incluirArquivadas, Guid idEstabelecimento, DateTime? desde)
+            => ListarAsync(estado, idAgente, incluirArquivadas, idEstabelecimento, desde);
+
+        private async Task<IReadOnlyList<ConversationListItemDto>> ListarAsync(string? estado, int? idAgente, bool incluirArquivadas, Guid? idEstabelecimento, DateTime? desde)
         {
             await using var cx = new NpgsqlConnection(_connectionString);
+            await cx.OpenAsync();
             if (DateTime.UtcNow - _lastExpireRunAt >= ExpireThrottle)
             {
                 await ExpireExpiredConversationsForEstablishmentAsync(cx, idEstabelecimento);
@@ -560,7 +567,7 @@ VALUES (
 
             if (idEstabelecimento.HasValue && IsCentral(idEstabelecimento.Value))
             {
-                // Caminho central: mantem N+1 pois agrega por grupo (caso raro)
+                // Caminho central: mantem N+1 pois agrega por grupo (caso raro). Os campos novos da fila ficam nulos.
                 var sql = SelectConversation + " WHERE c.id_estabelecimento = @IdEstabelecimento";
                 var rows = (await cx.QueryAsync<ConversationRow>(sql, new { IdEstabelecimento = idEstabelecimento })).ToList();
                 itens = new List<ConversationListItemDto>();
@@ -569,30 +576,66 @@ VALUES (
             }
             else
             {
-                // Caminho padrao: query unica com LATERAL join - elimina N+1
-                var listSql = SelectConversationListWithLastMessage +
-                              (idEstabelecimento.HasValue ? " WHERE c.id_estabelecimento = @IdEstabelecimento" : string.Empty);
-                var listRows = (await cx.QueryAsync<ConversationListRow>(listSql, new { IdEstabelecimento = idEstabelecimento })).ToList();
-                itens = listRows.Select(row => new ConversationListItemDto
+                // Caminho padrao: uma consulta com LATERAL (ultima mensagem, espera, falha) e uma para os pedidos abertos: sem N+1.
+                var pronto = await APIBack.Atendimento.Chat.ChatSchema.ProntoAsync(cx);
+                var filtros = new List<string>();
+                if (idEstabelecimento.HasValue) filtros.Add("c.id_estabelecimento = @IdEstabelecimento");
+                int[] mudados = Array.Empty<int>();
+                if (desde.HasValue && idEstabelecimento.HasValue)
                 {
-                    Id = row.Id,
-                    IdCliente = row.IdCliente,
-                    IdConversaOperacional = row.Id,
-                    IdConversaGrupo = row.IdConversaGrupo,
-                    ClienteNome = row.ClienteNome,
-                    ClienteNumero = row.TelefoneCliente,
-                    Estado = CanonicalStatus(row.StatusAtendimento, row.Estado, row.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot),
-                    IdAgenteAtribuido = row.IdAgenteAtribuido,
-                    AgenteNome = row.AgenteNome,
-                    QtdNaoLidas = row.QtdNaoLidas,
-                    DataPrimeiraMensagem = row.DataPrimeiraMensagem ?? row.DataCriacao,
-                    DataUltimaMensagem = row.DataUltimaMensagem ?? row.DataAtualizacao,
-                    DataCriacao = row.DataCriacao,
-                    DataAtualizacao = row.DataAtualizacao,
-                    DataFechamento = row.DataFechamento,
-                    UltimaMensagemConteudo = row.UltimaMensagemConteudo,
-                    UltimaMensagemData = row.UltimaMensagemData,
-                    UltimaMensagemCriadaPor = row.UltimaMensagemCriadaPor,
+                    mudados = await APIBack.Atendimento.Chat.FilaDoChat.PedidosMudadosAsync(cx, idEstabelecimento.Value, desde.Value);
+                    var core = await APIBack.Repository.PedidoColumnTypes.HasCoreSchemaAsync(cx, null);
+                    filtros.Add("(c.data_atualizacao > @Desde OR cl.data_atualizacao > @Desde OR lm.UltimaMensagemData > @Desde" +
+                        (core && mudados.Length > 0
+                            ? " OR c.id IN (SELECT p.conversa_id FROM pedido p WHERE p.id = ANY(@Mudados) AND p.conversa_id IS NOT NULL)" +
+                              " OR c.id_cliente IN (SELECT p.cliente_id FROM pedido p WHERE p.id = ANY(@Mudados) AND p.cliente_id IS NOT NULL)"
+                            : string.Empty) + ")");
+                }
+                var listSql = SelectConversationListWithLastMessage
+                    .Replace("COALESCE(m.criada_por, '') AS UltimaMensagemCriadaPor", "COALESCE(m.criada_por, '') AS UltimaMensagemCriadaPor, m.tipo::text AS UltimaMensagemTipo")
+                    .Replace("lm.UltimaMensagemCriadaPor", "lm.UltimaMensagemCriadaPor, lm.UltimaMensagemTipo, c.janela_24h_fim AS Janela24hFim, c.motivo_fechamento AS MotivoFechamento, " +
+                        "a.usuarioid AS AgenteUsuarioId, " +
+                        (pronto ? "esp.AguardandoDesde, COALESCE(fal.TemFalha, FALSE) AS TemFalha, cw.status AS CanalStatus"
+                                : "NULL::timestamptz AS AguardandoDesde, FALSE AS TemFalha, NULL::text AS CanalStatus"))
+                    + (pronto ? APIBack.Atendimento.Chat.FilaDoChat.JuntarEspera + APIBack.Atendimento.Chat.FilaDoChat.JuntarFalha + "\n  LEFT JOIN canal_whatsapp cw ON cw.id = c.id_canal" : string.Empty)
+                    + (filtros.Count > 0 ? "\n WHERE " + string.Join(" AND ", filtros) : string.Empty);
+                var listRows = (await cx.QueryAsync<ConversationListRow>(listSql,
+                    new { IdEstabelecimento = idEstabelecimento, Desde = desde.HasValue ? DateTime.SpecifyKind(desde.Value, DateTimeKind.Utc) : (DateTime?)null, Mudados = mudados })).ToList();
+                var abertos = idEstabelecimento.HasValue && listRows.Count > 0 ? await APIBack.Atendimento.Chat.FilaDoChat.AbertosAsync(cx, idEstabelecimento.Value) : null;
+                var agora = DateTime.UtcNow;
+                itens = listRows.Select(row =>
+                {
+                    var (pedido, quantos) = abertos?.Da(row.Id, row.IdCliente, row.TelefoneCliente) ?? (null, 0);
+                    var status = CanonicalStatus(row.StatusAtendimento, row.Estado, row.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot);
+                    return new ConversationListItemDto
+                    {
+                        Id = row.Id,
+                        IdCliente = row.IdCliente,
+                        IdConversaOperacional = row.Id,
+                        IdConversaGrupo = row.IdConversaGrupo,
+                        ClienteNome = row.ClienteNome,
+                        ClienteNumero = row.TelefoneCliente,
+                        Estado = status,
+                        IdAgenteAtribuido = row.IdAgenteAtribuido,
+                        AgenteNome = row.AgenteNome,
+                        AgenteUsuarioId = row.AgenteUsuarioId,
+                        QtdNaoLidas = row.QtdNaoLidas,
+                        DataPrimeiraMensagem = row.DataPrimeiraMensagem ?? row.DataCriacao,
+                        DataUltimaMensagem = row.DataUltimaMensagem ?? row.DataAtualizacao,
+                        DataCriacao = row.DataCriacao,
+                        DataAtualizacao = row.DataAtualizacao,
+                        DataFechamento = row.DataFechamento,
+                        UltimaMensagemConteudo = row.UltimaMensagemConteudo == null ? null : APIBack.Atendimento.Chat.MidiaRecebida.TextoLegivel(row.UltimaMensagemConteudo),
+                        UltimaMensagemData = row.UltimaMensagemData,
+                        UltimaMensagemCriadaPor = row.UltimaMensagemCriadaPor,
+                        UltimaMensagemTipo = row.UltimaMensagemTipo,
+                        AguardandoDesde = row.AguardandoDesde.HasValue ? DateTime.SpecifyKind(row.AguardandoDesde.Value, DateTimeKind.Utc) : null,
+                        JanelaExpiraEm = row.Janela24hFim,
+                        MotivoBloqueio = MotivoBloqueio(status, row.DataUltimaMensagem, row.Janela24hFim, row.MotivoFechamento, row.CanalStatus, agora),
+                        TemFalha = row.TemFalha,
+                        PedidoAtivo = pedido,
+                        PedidosAtivos = quantos,
+                    };
                 }).ToList();
             }
 
@@ -609,17 +652,34 @@ VALUES (
             return itens.OrderByDescending(i => i.UltimaMensagemData ?? i.DataUltimaMensagem ?? i.DataAtualizacao).ToList();
         }
 
+        /// <summary>Por que a loja nao consegue escrever agora (mesmas regras do controle da conversa), ou null.</summary>
+        internal static string? MotivoBloqueio(string status, DateTime? ultimaMensagem, DateTime? janelaFim, string? motivoFechamento, string? canalStatus, DateTime agoraUtc)
+        {
+            if (!ultimaMensagem.HasValue) return NeverContactedBlockCode;
+            if (string.Equals(motivoFechamento, WindowExpiredReason, StringComparison.OrdinalIgnoreCase) && IsClosedStatus(status)) return WindowExpiredBlockCode;
+            if (janelaFim.HasValue && janelaFim.Value <= agoraUtc) return WindowExpiredBlockCode;
+            if (canalStatus is APIBack.Atendimento.StatusCanal.Inativo or APIBack.Atendimento.StatusCanal.Erro) return "whatsapp_desconectado";
+            return null;
+        }
+
+        /// <summary>Status canonico de atendimento (o mesmo da lista) para quem le a conversa por fora deste repositorio.</summary>
+        public static string StatusCanonico(string? statusAtendimento, string? estado, bool temAgente) =>
+            CanonicalStatus(statusAtendimento, estado, temAgente ? ModoConversa.Humano : ModoConversa.Bot);
+
         public async Task<ConversationHistoryDto?> ObterHistoricoConversaAsync(Guid idConversa, DateTime? before, int pageSize, Guid? idEstabelecimento = null)
         {
             pageSize = pageSize <= 0 ? 50 : pageSize;
             var limit = pageSize + 1; // busca um a mais para saber se tem proxima pagina
 
             await using var cx = new NpgsqlConnection(_connectionString);
+            await cx.OpenAsync();
             var exact = await ExactSyncedAsync(cx, idConversa);
             if (exact == null)
             {
                 return null;
             }
+            var pronto = await APIBack.Atendimento.Chat.ChatSchema.ProntoAsync(cx);
+            var extras = APIBack.Atendimento.Chat.DetalhesDasMensagens.Colunas(pronto);
 
             if (idEstabelecimento.HasValue && IsCentral(idEstabelecimento.Value))
             {
@@ -629,20 +689,23 @@ VALUES (
                     return null;
                 }
 
-                var rows = (await GroupMessagesAsync(cx, root.IdConversaGrupo, before, limit)).ToList();
+                var rows = (await GroupMessagesAsync(cx, root.IdConversaGrupo, before, limit, APIBack.Atendimento.Chat.DetalhesDasMensagens.Colunas(pronto))).ToList();
                 var hasMore = rows.Count > pageSize;
                 if (hasMore) rows = rows.Take(pageSize).ToList();
                 rows.Reverse(); // retorna em ordem ASC para exibicao
                 var cursor = rows.Count > 0 ? DateTime.SpecifyKind(rows[0].DataCriacao, DateTimeKind.Utc).ToString("O") : null;
+                await APIBack.Atendimento.Chat.DetalhesDasMensagens.CompletarAsync(cx, idEstabelecimento.Value, idConversa, rows, pronto);
+                var eventosCentrais = await ListarEventosInternalAsync(cx, root.IdConversaGrupo);
 
                 return new ConversationHistoryDto
                 {
                     Conversa = await BuildCentralDetailsAsync(cx, root),
                     Controle = await BuildControlAsync(cx, exact, idEstabelecimento.Value),
-                    Eventos = await ListarEventosInternalAsync(cx, root.IdConversaGrupo),
+                    Eventos = eventosCentrais,
                     Mensagens = rows,
                     HasMore = hasMore,
                     Cursor = cursor,
+                    Marcos = await MarcosAsync(cx, idEstabelecimento.Value, root.IdCliente, eventosCentrais, before, rows, hasMore, pronto),
                 };
             }
 
@@ -661,12 +724,12 @@ VALUES (
             IReadOnlyList<ConversationEventDto> eventos;
             if (ehMembroDeGrupo)
             {
-                clientRows = (await GroupMessagesAsync(cx, groupId, before, limit)).ToList();
+                clientRows = (await GroupMessagesAsync(cx, groupId, before, limit, extras)).ToList();
                 eventos = await ListarEventosInternalAsync(cx, groupId);
             }
             else
             {
-                clientRows = (await ClientMessagesAsync(cx, exact.IdCliente, exact.IdEstabelecimento, before, limit)).ToList();
+                clientRows = (await ClientMessagesAsync(cx, exact.IdCliente, exact.IdEstabelecimento, before, limit, extras)).ToList();
                 eventos = await ListarEventosClienteAsync(cx, exact.IdCliente, exact.IdEstabelecimento);
             }
 
@@ -674,6 +737,7 @@ VALUES (
             if (clientHasMore) clientRows = clientRows.Take(pageSize).ToList();
             clientRows.Reverse(); // retorna em ordem ASC para exibicao
             var clientCursor = clientRows.Count > 0 ? DateTime.SpecifyKind(clientRows[0].DataCriacao, DateTimeKind.Utc).ToString("O") : null;
+            await APIBack.Atendimento.Chat.DetalhesDasMensagens.CompletarAsync(cx, exact.IdEstabelecimento, idConversa, clientRows, pronto);
 
             return new ConversationHistoryDto
             {
@@ -683,7 +747,19 @@ VALUES (
                 Mensagens = clientRows,
                 HasMore = clientHasMore,
                 Cursor = clientCursor,
+                Marcos = await MarcosAsync(cx, exact.IdEstabelecimento, exact.IdCliente, eventos, before, clientRows, clientHasMore, pronto),
             };
+        }
+
+        /// <summary>Marcos da conversa e dos pedidos do cliente dentro da janela desta pagina: nunca repetem entre paginas.</summary>
+        private static async Task<IReadOnlyList<APIBack.Atendimento.Chat.MarcoDto>> MarcosAsync(NpgsqlConnection cx, Guid loja, Guid cliente,
+            IReadOnlyList<ConversationEventDto> eventos, DateTime? before, IReadOnlyList<ConversationMessageItemDto> pagina, bool temMais, bool pronto)
+        {
+            var janela = APIBack.Atendimento.Chat.MarcosRegras.Janela(before, pagina.Count > 0 ? pagina[0].DataCriacao : null, temMais);
+            var pedidos = pronto && cliente != Guid.Empty
+                ? await APIBack.Atendimento.Chat.PedidosDoCliente.HistoricosAsync(cx, loja, cliente)
+                : Array.Empty<APIBack.DTOs.Delivery.PedidoHistoricoDto>();
+            return APIBack.Atendimento.Chat.MarcosRegras.Juntar(eventos, pedidos, janela);
         }
 
         public async Task<bool> AtribuirConversaAsync(Guid idConversa, int idAgente, Guid? idEstabelecimento = null)
@@ -706,6 +782,29 @@ UPDATE conversas
        data_atualizacao = NOW()
  WHERE id = @Id;",
                 new { Id = alvo.Id, IdAgente = idAgente }) > 0;
+        }
+
+        public async Task<bool> AtribuirConversaSeAsync(Guid idConversa, int idAgente, int? donoEsperado, Guid idEstabelecimento)
+        {
+            var alvo = await ResolveOperationTargetAsync(idConversa, idEstabelecimento);
+            if (alvo == null)
+            {
+                return false;
+            }
+
+            // So grava se ninguem trocou o dono depois da leitura: dois cliques em "Assumir" ao mesmo tempo nao se atropelam.
+            await using var cx = new NpgsqlConnection(_connectionString);
+            return await cx.ExecuteAsync(@"
+UPDATE conversas
+   SET id_agente_atribuido = @IdAgente,
+       estado = 'em_atendimento'::estado_conversa_enum,
+       status_atendimento = 'em_andamento',
+       data_fechamento = NULL,
+       motivo_fechamento = NULL,
+       fechado_por_id = NULL,
+       data_atualizacao = NOW()
+ WHERE id = @Id AND id_agente_atribuido IS NOT DISTINCT FROM @DonoEsperado;",
+                new { Id = alvo.Id, IdAgente = idAgente, DonoEsperado = donoEsperado }) > 0;
         }
 
         public async Task<bool> FecharConversaAsync(Guid idConversa, int? idAgente, string? motivo, Guid? idEstabelecimento = null, string? tipoFechamento = null)
@@ -1308,9 +1407,9 @@ UPDATE conversas c
         private Task<GroupAggregate> GroupAggregateAsync(NpgsqlConnection cx, Guid groupId) => cx.QueryFirstAsync<GroupAggregate>("SELECT MIN(COALESCE(data_primeira_mensagem, data_criacao)) AS FirstMessage, MAX(COALESCE(data_ultima_mensagem, data_atualizacao, data_criacao)) AS LastMessage, MAX(data_atualizacao) AS LastUpdate, COALESCE(SUM(COALESCE(qtd_nao_lidas, 0)), 0)::int AS UnreadCount FROM conversas WHERE COALESCE(id_conversa_grupo, id) = @GroupId;", new { GroupId = groupId });
         private Task<int> GroupUnreadCountAsync(NpgsqlConnection cx, Guid groupId) => cx.ExecuteScalarAsync<int>("SELECT COALESCE(SUM(COALESCE(qtd_nao_lidas, 0)), 0)::int FROM conversas WHERE COALESCE(id_conversa_grupo, id) = @GroupId;", new { GroupId = groupId });
         private Task<MessagePreview?> LastMessageAsync(NpgsqlConnection cx, Guid id, bool byGroup) => cx.QueryFirstOrDefaultAsync<MessagePreview>(@"SELECT m.conteudo AS Conteudo, COALESCE(m.data_criacao, m.data_envio) AS DataCriacao, COALESCE(m.criada_por, '') AS CriadaPor FROM mensagens m JOIN conversas c ON c.id = m.id_conversa WHERE " + (byGroup ? "COALESCE(c.id_conversa_grupo, c.id) = @Id" : "m.id_conversa = @Id") + " ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT 1;", new { Id = id });
-        private Task<IEnumerable<ConversationMessageItemDto>> ExactMessagesAsync(NpgsqlConnection cx, Guid id, DateTime? before, int limit) => cx.QueryAsync<ConversationMessageItemDto>(@"SELECT m.id AS Id, COALESCE(m.criada_por, '') AS CriadaPor, COALESCE(m.conteudo, '') AS Conteudo, COALESCE(m.tipo::text, 'texto') AS Tipo, COALESCE(m.status::text, '') AS Status, m.data_envio AS DataEnvio, COALESCE(m.data_criacao, m.data_envio, NOW()) AS DataCriacao FROM mensagens m WHERE m.id_conversa = @Id AND (@Before::timestamptz IS NULL OR COALESCE(m.data_criacao, m.data_envio) < @Before::timestamptz) ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT @Limit;", new { Id = id, Before = before, Limit = limit });
-        private Task<IEnumerable<ConversationMessageItemDto>> GroupMessagesAsync(NpgsqlConnection cx, Guid groupId, DateTime? before, int limit) => cx.QueryAsync<ConversationMessageItemDto>(@"SELECT m.id AS Id, COALESCE(m.criada_por, '') AS CriadaPor, COALESCE(m.conteudo, '') AS Conteudo, COALESCE(m.tipo::text, 'texto') AS Tipo, COALESCE(m.status::text, '') AS Status, m.data_envio AS DataEnvio, COALESCE(m.data_criacao, m.data_envio, NOW()) AS DataCriacao FROM mensagens m JOIN conversas c ON c.id = m.id_conversa WHERE COALESCE(c.id_conversa_grupo, c.id) = @GroupId AND (@Before::timestamptz IS NULL OR COALESCE(m.data_criacao, m.data_envio) < @Before::timestamptz) ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT @Limit;", new { GroupId = groupId, Before = before, Limit = limit });
-        private Task<IEnumerable<ConversationMessageItemDto>> ClientMessagesAsync(NpgsqlConnection cx, Guid idCliente, Guid idEstabelecimento, DateTime? before, int limit) => cx.QueryAsync<ConversationMessageItemDto>(@"SELECT m.id AS Id, COALESCE(m.criada_por, '') AS CriadaPor, COALESCE(m.conteudo, '') AS Conteudo, COALESCE(m.tipo::text, 'texto') AS Tipo, COALESCE(m.status::text, '') AS Status, m.data_envio AS DataEnvio, COALESCE(m.data_criacao, m.data_envio, NOW()) AS DataCriacao FROM mensagens m JOIN conversas c ON c.id = m.id_conversa WHERE c.id_cliente = @IdCliente AND c.id_estabelecimento = @IdEstabelecimento AND (@Before::timestamptz IS NULL OR COALESCE(m.data_criacao, m.data_envio) < @Before::timestamptz) ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT @Limit;", new { IdCliente = idCliente, IdEstabelecimento = idEstabelecimento, Before = before, Limit = limit });
+        private Task<IEnumerable<ConversationMessageItemDto>> ExactMessagesAsync(NpgsqlConnection cx, Guid id, DateTime? before, int limit, string extras = "") => cx.QueryAsync<ConversationMessageItemDto>(@"SELECT m.id AS Id, COALESCE(m.criada_por, '') AS CriadaPor, COALESCE(m.conteudo, '') AS Conteudo, COALESCE(m.tipo::text, 'texto') AS Tipo, COALESCE(m.status::text, '') AS Status, m.data_envio AS DataEnvio, COALESCE(m.data_criacao, m.data_envio, NOW()) AS DataCriacao" + extras + @" FROM mensagens m WHERE m.id_conversa = @Id AND (@Before::timestamptz IS NULL OR COALESCE(m.data_criacao, m.data_envio) < @Before::timestamptz) ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT @Limit;", new { Id = id, Before = before, Limit = limit });
+        private Task<IEnumerable<ConversationMessageItemDto>> GroupMessagesAsync(NpgsqlConnection cx, Guid groupId, DateTime? before, int limit, string extras = "") => cx.QueryAsync<ConversationMessageItemDto>(@"SELECT m.id AS Id, COALESCE(m.criada_por, '') AS CriadaPor, COALESCE(m.conteudo, '') AS Conteudo, COALESCE(m.tipo::text, 'texto') AS Tipo, COALESCE(m.status::text, '') AS Status, m.data_envio AS DataEnvio, COALESCE(m.data_criacao, m.data_envio, NOW()) AS DataCriacao" + extras + @" FROM mensagens m JOIN conversas c ON c.id = m.id_conversa WHERE COALESCE(c.id_conversa_grupo, c.id) = @GroupId AND (@Before::timestamptz IS NULL OR COALESCE(m.data_criacao, m.data_envio) < @Before::timestamptz) ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT @Limit;", new { GroupId = groupId, Before = before, Limit = limit });
+        private Task<IEnumerable<ConversationMessageItemDto>> ClientMessagesAsync(NpgsqlConnection cx, Guid idCliente, Guid idEstabelecimento, DateTime? before, int limit, string extras = "") => cx.QueryAsync<ConversationMessageItemDto>(@"SELECT m.id AS Id, COALESCE(m.criada_por, '') AS CriadaPor, COALESCE(m.conteudo, '') AS Conteudo, COALESCE(m.tipo::text, 'texto') AS Tipo, COALESCE(m.status::text, '') AS Status, m.data_envio AS DataEnvio, COALESCE(m.data_criacao, m.data_envio, NOW()) AS DataCriacao" + extras + @" FROM mensagens m JOIN conversas c ON c.id = m.id_conversa WHERE c.id_cliente = @IdCliente AND c.id_estabelecimento = @IdEstabelecimento AND (@Before::timestamptz IS NULL OR COALESCE(m.data_criacao, m.data_envio) < @Before::timestamptz) ORDER BY COALESCE(m.data_criacao, m.data_envio) DESC LIMIT @Limit;", new { IdCliente = idCliente, IdEstabelecimento = idEstabelecimento, Before = before, Limit = limit });
 
         private async Task<IReadOnlyList<ConversationEventDto>> ListarEventosInternalAsync(NpgsqlConnection cx, Guid groupId)
         {
@@ -1525,6 +1624,13 @@ UPDATE conversas c
             public string? UltimaMensagemConteudo { get; set; }
             public DateTime? UltimaMensagemData { get; set; }
             public string? UltimaMensagemCriadaPor { get; set; }
+            public string? UltimaMensagemTipo { get; set; }
+            public DateTime? Janela24hFim { get; set; }
+            public string? MotivoFechamento { get; set; }
+            public int? AgenteUsuarioId { get; set; }
+            public DateTime? AguardandoDesde { get; set; }
+            public bool TemFalha { get; set; }
+            public string? CanalStatus { get; set; }
         }
 
         private sealed class ExpiredConversationCandidateRow

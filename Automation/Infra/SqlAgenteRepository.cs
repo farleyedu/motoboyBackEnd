@@ -111,6 +111,12 @@ namespace APIBack.Automation.Infra
             return rows.AsList();
         }
 
+        public async Task<int?> ObterUsuarioDoAgenteAsync(int agenteId)
+        {
+            await using var cx = new NpgsqlConnection(_connectionString);
+            return await cx.ExecuteScalarAsync<int?>("SELECT usuarioid FROM agentes WHERE id = @Id;", new { Id = agenteId });
+        }
+
         public async Task<HandoverAgentDto?> GarantirAgenteAsync(int usuarioId)
         {
             var existente = await ObterAgentePorUsuarioIdAsync(usuarioId);

@@ -36,6 +36,10 @@ namespace APIBack.Automation.Services
         public Task<HandoverAgentDto?> GarantirAgenteAsync(int usuarioId)
             => _repo.GarantirAgenteAsync(usuarioId);
 
+        /// <summary>Usuario dono do registro de agente (para conferir se ele ainda atende na loja).</summary>
+        public Task<int?> ObterUsuarioDoAgenteAsync(int agenteId)
+            => _repo.ObterUsuarioDoAgenteAsync(agenteId);
+
         public async Task<HandoverAgentDto?> ObterAgenteSuporteAsync()
         {
             var agenteSuporte = await _repo.ObterAgenteSuporteAsync();

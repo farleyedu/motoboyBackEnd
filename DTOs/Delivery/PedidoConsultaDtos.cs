@@ -72,6 +72,10 @@ namespace APIBack.DTOs.Delivery
         public DateTime? PrevisaoEntrega { get; set; }
         public string? CodigoEntrega { get; set; }
         public List<PedidoItemDto> Itens { get; set; } = new();
+        /// <summary>Chat novo: quando a loja marcou pronto (pedido próprio); nulo sem marca ou sem a migração 20261221_01.</summary>
+        public DateTimeOffset? ProntoEm { get; set; }
+        /// <summary>Chat novo: versão para PATCH …/endereco (muda com endereço, taxa, valor, status ou motoboy).</summary>
+        public string? Versao { get; set; }
     }
 
     public class PedidoListaDto

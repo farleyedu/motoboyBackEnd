@@ -19,5 +19,17 @@ namespace APIBack.Atendimento
             string? telefoneContato = null,
             Guid? idEstabelecimentoDoCanal = null,
             Guid? idCanal = null);
+
+        /// <summary>Mesma gravacao, com midia e citacao (chat novo). Implementacao padrao so para fakes antigos: ignora os extras.</summary>
+        Task<ConversationIngressResult?> AcrescentarEntradaAsync(EntradaDeConversa entrada) =>
+            AcrescentarEntradaAsync(entrada.IdWa, entrada.IdMensagemWa, entrada.Conteudo, entrada.DisplayPhoneNumber, entrada.PhoneNumberId,
+                entrada.DataMensagemUtc, entrada.TipoOrigem, entrada.TelefoneContato, entrada.IdEstabelecimentoDoCanal, entrada.IdCanal);
+    }
+
+    public sealed record EntradaDeConversa(
+        string IdWa, string IdMensagemWa, string Conteudo, string DisplayPhoneNumber, string? PhoneNumberId, DateTime? DataMensagemUtc,
+        string? TipoOrigem, string? TelefoneContato, Guid? IdEstabelecimentoDoCanal, Guid? IdCanal,
+        APIBack.Atendimento.Chat.MidiaRecebida? Midia, string? CitadaProvedor)
+    {
     }
 }

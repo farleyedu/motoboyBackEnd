@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using APIBack.Atendimento.Chat;
 using APIBack.Automation.Interfaces;
 using APIBack.Automation.Models;
 using APIBack.Hubs;
@@ -42,33 +43,51 @@ namespace APIBack.Atendimento
         private readonly IHubContext<DeliveryHub> _hub;
         private readonly IConversationRepository _conversas;
         private readonly ILogger<ChatRealtimePublisher> _logger;
+        private readonly IFilaDoChat? _fila;
 
-        public ChatRealtimePublisher(IHubContext<DeliveryHub> hub, IConversationRepository conversas, ILogger<ChatRealtimePublisher> logger)
+        public ChatRealtimePublisher(IHubContext<DeliveryHub> hub, IConversationRepository conversas, ILogger<ChatRealtimePublisher> logger,
+            IFilaDoChat? fila = null)
         {
             _hub = hub;
             _conversas = conversas;
             _logger = logger;
+            _fila = fila;
         }
 
         public async Task MensagemCriadaAsync(Message mensagem)
         {
-            await PublicarAsync(mensagem.IdConversa, null, ChatRealtimeEvents.MessageCreated, loja => new
+            var entrada = mensagem.Direcao == DirecaoMensagem.Entrada;
+            var midia = mensagem.Midia;
+            await PublicarAsync(mensagem.IdConversa, null, ChatRealtimeEvents.MessageCreated, (loja, resumo) => new
             {
                 conversationId = mensagem.IdConversa,
                 estabelecimentoId = loja,
                 messageId = mensagem.Id,
                 providerId = string.IsNullOrWhiteSpace(mensagem.IdProvedor) ? mensagem.IdMensagemWa : mensagem.IdProvedor,
-                direction = mensagem.Direcao == DirecaoMensagem.Entrada ? "in" : "out",
+                direction = entrada ? "in" : "out",
                 type = mensagem.Tipo,
-                text = Cortar(mensagem.Conteudo, 4000),
+                text = Cortar(MidiaRecebida.TextoLegivel(mensagem.Conteudo), 4000),
                 createdBy = mensagem.CriadaPor,
                 createdAt = DateTime.SpecifyKind(mensagem.DataHora, DateTimeKind.Utc),
-                status = mensagem.Status
-            });
+                status = mensagem.Status,
+                autor = mensagem.AutorTipo ?? AutorDaMensagem.Inferir(entrada, mensagem.CriadaPor),
+                midia = midia == null || !TiposDeMidia.TemArquivo(midia.Tipo) || mensagem.Id == Guid.Empty ? null : new MidiaDto
+                {
+                    Tipo = midia.Tipo, Url = DetalhesDasMensagens.UrlDaMidia(mensagem.IdConversa, mensagem.Id), Mime = midia.Mime, Nome = midia.Nome,
+                    Bytes = midia.Bytes, DuracaoSegundos = midia.DuracaoSegundos, Disponivel = SituacoesDeMidia.Disponivel(midia.Situacao),
+                },
+                legenda = midia?.Legenda,
+                local = midia?.Tipo == TiposDeMidia.Local ? MidiaRecebida.Local(midia.Dados) : null,
+                contato = midia?.Tipo == TiposDeMidia.Contato ? MidiaRecebida.Contato(midia.Dados) : null,
+                aguardandoDesde = resumo?.AguardandoDesde,
+                pedidoAtivo = resumo?.PedidoAtivo,
+                pedidosAtivos = resumo?.PedidosAtivos,
+                dono = Dono(resumo)
+            }, comResumo: true);
         }
 
         public Task StatusDaMensagemAsync(Guid idConversa, Guid? idMensagem, string? idProvedor, string status, string? erro) =>
-            PublicarAsync(idConversa, null, ChatRealtimeEvents.MessageStatus, loja => new
+            PublicarAsync(idConversa, null, ChatRealtimeEvents.MessageStatus, (loja, _) => new
             {
                 conversationId = idConversa,
                 estabelecimentoId = loja,
@@ -79,14 +98,27 @@ namespace APIBack.Atendimento
             });
 
         public Task ConversaAtualizadaAsync(Guid idConversa, Guid idEstabelecimento, string motivo) =>
-            PublicarAsync(idConversa, idEstabelecimento, ChatRealtimeEvents.ConversationUpdated, loja => new
-            {
-                conversationId = idConversa,
-                estabelecimentoId = loja,
-                reason = motivo
-            });
+            PublicarAsync(idConversa, idEstabelecimento, ChatRealtimeEvents.ConversationUpdated,
+                (loja, resumo) => ConversaAtualizadaPayload(idConversa, loja, motivo, resumo), comResumo: true);
 
-        private async Task PublicarAsync(Guid idConversa, Guid? lojaConhecida, string evento, Func<Guid, object> payload)
+        /// <summary>Payload de <c>chat.conversation.updated</c>; o mesmo que a outbox do delivery usa quando o pedido da conversa muda.</summary>
+        public static object ConversaAtualizadaPayload(Guid idConversa, Guid loja, string motivo, ResumoDaFila? resumo) => new
+        {
+            conversationId = idConversa,
+            estabelecimentoId = loja,
+            reason = motivo,
+            estado = resumo?.Estado,
+            aguardandoDesde = resumo?.AguardandoDesde,
+            pedidoAtivo = resumo?.PedidoAtivo,
+            pedidosAtivos = resumo?.PedidosAtivos,
+            dono = Dono(resumo)
+        };
+
+        /// <summary>Quem atende agora (nulo = ninguem, ou o resumo nao veio: a tela consulta a lista).</summary>
+        private static object? Dono(ResumoDaFila? resumo) =>
+            resumo?.IdAgenteAtribuido is int idAgente ? new { idAgente, usuarioId = resumo.AgenteUsuarioId, nome = resumo.AgenteNome } : null;
+
+        private async Task PublicarAsync(Guid idConversa, Guid? lojaConhecida, string evento, Func<Guid, ResumoDaFila?, object> payload, bool comResumo = false)
         {
             try
             {
@@ -97,12 +129,24 @@ namespace APIBack.Atendimento
                     return;
                 }
 
-                await _hub.Clients.Group(ChatRealtimeEvents.Group(loja.Value)).SendAsync(evento, payload(loja.Value));
+                // Resumo da fila (espera, pedido, dono), so da conversa desta loja; falhou, o evento sai sem ele.
+                var resumo = comResumo && _fila != null ? await ResumoAsync(idConversa, loja.Value) : null;
+                await _hub.Clients.Group(ChatRealtimeEvents.Group(loja.Value)).SendAsync(evento, payload(loja.Value, resumo));
                 _logger.LogDebug("[chat.rt] ev=publicado evento={Evento} conversa={Conversa} loja={Loja}", evento, idConversa, loja);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "[chat.rt] ev=erro evento={Evento} conversa={Conversa}", evento, idConversa);
+            }
+        }
+
+        private async Task<ResumoDaFila?> ResumoAsync(Guid idConversa, Guid loja)
+        {
+            try { return await _fila!.ResumoAsync(idConversa, loja); }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[chat.rt] ev=sem_resumo conversa={Conversa}", idConversa);
+                return null;
             }
         }
 

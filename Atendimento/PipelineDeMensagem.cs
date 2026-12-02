@@ -112,10 +112,15 @@ namespace APIBack.Atendimento
             var telefone = NormalizarTelefone(de);
             var textoUsuario = string.IsNullOrWhiteSpace(input.TextoInterpretado) ? input.Texto : input.TextoInterpretado!;
 
-            var ingresso = await _ingresso.AcrescentarEntradaAsync(
-                idWa: de, idMensagemWa: input.Mensagem.Id!, conteudo: input.Texto, displayPhoneNumber: input.PhoneNumberDisplay ?? string.Empty,
-                phoneNumberId: input.PhoneNumberId, dataMensagemUtc: input.DataMensagemUtc, tipoOrigem: input.Mensagem.Tipo,
-                telefoneContato: telefone, idEstabelecimentoDoCanal: canal.IdEstabelecimento, idCanal: canal.Id);
+            // Midia ou citacao: grava o texto curto e o metadado; o robo segue recebendo input.Texto, como antes.
+            var ingresso = input.Midia == null && input.CitadaProvedor == null && input.TextoGravado == null
+                ? await _ingresso.AcrescentarEntradaAsync(
+                    idWa: de, idMensagemWa: input.Mensagem.Id!, conteudo: input.Texto, displayPhoneNumber: input.PhoneNumberDisplay ?? string.Empty,
+                    phoneNumberId: input.PhoneNumberId, dataMensagemUtc: input.DataMensagemUtc, tipoOrigem: input.Mensagem.Tipo,
+                    telefoneContato: telefone, idEstabelecimentoDoCanal: canal.IdEstabelecimento, idCanal: canal.Id)
+                : await _ingresso.AcrescentarEntradaAsync(new EntradaDeConversa(
+                    de, input.Mensagem.Id!, input.TextoGravado ?? input.Texto, input.PhoneNumberDisplay ?? string.Empty, input.PhoneNumberId,
+                    input.DataMensagemUtc, input.Mensagem.Tipo, telefone, canal.IdEstabelecimento, canal.Id, input.Midia, input.CitadaProvedor));
 
             if (ingresso == null)
             {

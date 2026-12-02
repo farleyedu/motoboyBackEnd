@@ -16,6 +16,9 @@ namespace APIBack.Automation.Interfaces
         Task VincularProvedorAsync(Guid idMensagem, string idProvedor);
         Task<Guid?> ObterConversaDaMensagemAsync(Guid idMensagem);
         Task<Guid?> ObterConversaPorProvedorAsync(string idProvedor);
+        /// <summary>Status que ficou gravado (um recibo atrasado nunca o faz voltar). Nulo = desconhecido.</summary>
+        Task<string?> StatusAtualAsync(Guid idMensagem) => Task.FromResult<string?>(null);
+        Task<string?> StatusAtualPorProvedorAsync(string idProvedor) => Task.FromResult<string?>(null);
     }
 }
 // ================= ZIPPYGO AUTOMATION SECTION (END) ===================

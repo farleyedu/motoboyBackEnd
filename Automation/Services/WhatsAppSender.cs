@@ -213,6 +213,28 @@ namespace APIBack.Automation.Services
             && (uri.Host=="lookaside.fbsbx.com" || uri.Host.EndsWith(".fbcdn.net",StringComparison.OrdinalIgnoreCase) || uri.Host=="graph.facebook.com");
         public async Task<(byte[] Content,string Type)> DownloadOperationalMediaAsync(Guid est,string phone,string mediaId,CancellationToken ct)
         {
+            try
+            {
+                var (bytes,_)=await BaixarMidiaAsync(est,phone,mediaId,10485760,ct);
+                var type=APIBack.Service.CommunicationService.DetectType(bytes);
+                if(type==null)throw new APIBack.Service.DeliveryDomainException(422,"CHAT_FILE_INVALID","Midia recebida em formato nao suportado.");
+                return(bytes,type);
+            }
+            catch(MidiaGrandeException){throw new APIBack.Service.DeliveryDomainException(422,"CHAT_FILE_INVALID","Arquivo deve ter ate 10 MB.");}
+            catch(MidiaVencidaException){throw new APIBack.Service.DeliveryDomainException(502,"CLIENT_MEDIA_UNAVAILABLE","Nao foi possivel abrir a midia no WhatsApp. Tente novamente.");}
+        }
+
+        /// <summary>A Meta nao tem mais a midia (o id venceu ou foi apagado). Tentar de novo nao adianta.</summary>
+        public sealed class MidiaVencidaException(string mensagem) : Exception(mensagem);
+        /// <summary>A midia passa do limite pedido.</summary>
+        public sealed class MidiaGrandeException(long limite) : Exception($"Midia acima de {limite} bytes.");
+
+        /// <summary>
+        /// Baixa a midia recebida pelo id da Meta, so do numero desta loja. Devolve os bytes e o tipo que a Meta informou.
+        /// <see cref="MidiaVencidaException"/> quando a Meta diz que ela nao existe mais; HttpRequestException quando vale tentar de novo.
+        /// </summary>
+        public async Task<(byte[] Conteudo,string? Mime)> BaixarMidiaAsync(Guid est,string phone,string mediaId,long limite,CancellationToken ct)
+        {
             var canal=await _canais.ObterAtivoPorPhoneNumberIdAsync(phone);
             if(canal?.IdEstabelecimento!=est||!mediaId.All(char.IsAsciiDigit)||mediaId.Length is <1 or >100)
                 throw new APIBack.Service.DeliveryDomainException(404,"CHAT_ATTACHMENT_INVALID","Anexo indisponivel nesta loja.");
@@ -221,22 +243,52 @@ namespace APIBack.Automation.Services
             using var client=_httpFactory.CreateClient("chat-media");
             client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",token);
             var version=_configuration["WhatsApp:GraphApiVersion"]??"v23.0";
-            try
-            {
-                using var metadata=await client.GetAsync($"https://graph.facebook.com/{version}/{mediaId}?phone_number_id={Uri.EscapeDataString(phone)}",ct);metadata.EnsureSuccessStatusCode();
-                using var json=JsonDocument.Parse(await metadata.Content.ReadAsStringAsync(ct));
-                if(!Uri.TryCreate(json.RootElement.GetProperty("url").GetString(),UriKind.Absolute,out var url)||!AllowedMediaUrl(url))throw new HttpRequestException("URL de midia nao permitida.");
-                using var response=await client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,ct);response.EnsureSuccessStatusCode();
-                if(response.Content.Headers.ContentLength>10485760)throw new APIBack.Service.DeliveryDomainException(422,"CHAT_FILE_INVALID","Arquivo deve ter ate 10 MB.");
-                await using var stream=await response.Content.ReadAsStreamAsync(ct);using var buffer=new System.IO.MemoryStream();var chunk=new byte[8192];int count;
-                while((count=await stream.ReadAsync(chunk,ct))>0){if(buffer.Length+count>10485760)throw new APIBack.Service.DeliveryDomainException(422,"CHAT_FILE_INVALID","Arquivo deve ter ate 10 MB.");await buffer.WriteAsync(chunk.AsMemory(0,count),ct);}
-                var bytes=buffer.ToArray();var type=APIBack.Service.CommunicationService.DetectType(bytes);
-                if(type==null)throw new APIBack.Service.DeliveryDomainException(422,"CHAT_FILE_INVALID","Midia recebida em formato nao suportado.");
-                return(bytes,type);
-            }
-            catch(HttpRequestException){throw new APIBack.Service.DeliveryDomainException(502,"CLIENT_MEDIA_UNAVAILABLE","Nao foi possivel abrir a midia no WhatsApp. Tente novamente.");}
+            using var metadata=await client.GetAsync($"https://graph.facebook.com/{version}/{mediaId}?phone_number_id={Uri.EscapeDataString(phone)}",ct);
+            if(metadata.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Gone)
+                throw new MidiaVencidaException($"Meta respondeu {(int)metadata.StatusCode} para a midia.");
+            metadata.EnsureSuccessStatusCode();
+            using var json=JsonDocument.Parse(await metadata.Content.ReadAsStringAsync(ct));
+            if(!json.RootElement.TryGetProperty("url",out var urlJson)||!Uri.TryCreate(urlJson.GetString(),UriKind.Absolute,out var url)||!AllowedMediaUrl(url))throw new HttpRequestException("URL de midia nao permitida.");
+            if(json.RootElement.TryGetProperty("file_size",out var tamanho)&&tamanho.TryGetInt64(out var bytesInformados)&&bytesInformados>limite)throw new MidiaGrandeException(limite);
+            var mime=json.RootElement.TryGetProperty("mime_type",out var m)&&m.ValueKind==JsonValueKind.String?m.GetString()?.Split(';')[0].Trim().ToLowerInvariant():null;
+            using var response=await client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,ct);
+            if(response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)throw new MidiaVencidaException("Link da midia vencido.");
+            response.EnsureSuccessStatusCode();
+            if(response.Content.Headers.ContentLength>limite)throw new MidiaGrandeException(limite);
+            await using var stream=await response.Content.ReadAsStreamAsync(ct);using var buffer=new System.IO.MemoryStream();var chunk=new byte[8192];int count;
+            while((count=await stream.ReadAsync(chunk,ct))>0){if(buffer.Length+count>limite)throw new MidiaGrandeException(limite);await buffer.WriteAsync(chunk.AsMemory(0,count),ct);}
+            return(buffer.ToArray(),mime);
         }
-        private async Task<string?> SendPayloadAsync(Guid idConversa, string phoneNumberId, object payload, string payloadType, Guid? idMensagem, bool singleAttempt = false)
+
+        /// <summary>
+        /// Envio feito por uma pessoa da loja (texto, foto, audio, video, documento), citando ou nao. Uma tentativa por vez:
+        /// erro claro da Meta (4xx, ou 429/5xx com corpo de erro) e falha certa; sem resposta (tempo esgotado, 502/504 vazio) vira
+        /// <see cref="EnvioIncertoException"/>, porque a mensagem pode ter chegado e reenviar duplicaria.
+        /// </summary>
+        public async Task<string?> EnviarDoAtendimentoAsync(Guid idConversa, string phoneNumberId, string numeroDestino, string tipo, string? texto,
+            string? link, string? nomeArquivo, string? contexto, Guid idMensagem)
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                ["messaging_product"] = "whatsapp",
+                ["to"] = TelefoneHelper.NormalizeBrazilianForWhatsappTo(numeroDestino),
+                ["type"] = tipo,
+            };
+            if (!string.IsNullOrWhiteSpace(contexto)) payload["context"] = new { message_id = contexto };
+            payload[tipo] = tipo switch
+            {
+                "text" => new Dictionary<string, object?> { ["body"] = texto },
+                "audio" => new Dictionary<string, object?> { ["link"] = link },
+                "document" => new Dictionary<string, object?> { ["link"] = link, ["filename"] = string.IsNullOrWhiteSpace(nomeArquivo) ? null : nomeArquivo, ["caption"] = string.IsNullOrWhiteSpace(texto) ? null : texto },
+                _ => new Dictionary<string, object?> { ["link"] = link, ["caption"] = string.IsNullOrWhiteSpace(texto) ? null : texto },
+            };
+            return await SendPayloadAsync(idConversa, phoneNumberId, payload, tipo, idMensagem, singleAttempt: true, incertoSemResposta: true);
+        }
+
+        /// <summary>A Meta nao respondeu: a mensagem pode ter saido. Ninguem reenvia sozinho.</summary>
+        public sealed class EnvioIncertoException(string mensagem) : HttpRequestException(mensagem);
+
+        private async Task<string?> SendPayloadAsync(Guid idConversa, string phoneNumberId, object payload, string payloadType, Guid? idMensagem, bool singleAttempt = false, bool incertoSemResposta = false)
         {
             // Cliente de teste (simulador): a conversa e gravada normalmente, mas nada sai para o WhatsApp de verdade.
             if (await _simulatedGuard.IsSimulatedConversationAsync(idConversa))
@@ -302,6 +354,12 @@ namespace APIBack.Automation.Services
                     ultimoStatus = (int)resposta.StatusCode;
                     ultimoCorpo = corpo;
                     (ultimoCodigo, ultimoSubcodigo, ultimaMensagem) = ExtrairErro(corpo);
+                    // Gateway sem resposta da Meta (502/503/504 sem erro dela): nao da para saber se saiu.
+                    if (incertoSemResposta && ultimoStatus >= 500 && ultimoCodigo == null)
+                    {
+                        _logger.LogWarning("[wa.out] ev=incerta conversa={Conversa} canal={Canal} http={Http}", idConversa, canal?.Id, ultimoStatus);
+                        throw new EnvioIncertoException("O WhatsApp nao confirmou o envio. A mensagem pode ter chegado.");
+                    }
                     _logger.LogWarning(
                         "[wa.out] ev=tentativa_falhou conversa={Conversa} canal={Canal} tentativa={Tentativa} http={Http} codigo={Codigo} subcodigo={Subcodigo} motivo=\"{Motivo}\" ms={Ms}",
                         idConversa, canal?.Id, tentativa, ultimoStatus, ultimoCodigo, ultimoSubcodigo, ultimaMensagem, relogio.ElapsedMilliseconds);
@@ -311,6 +369,12 @@ namespace APIBack.Automation.Services
                 }
                 catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
                 {
+                    // Sem conectar, nada saiu; depois de conectar (tempo esgotado no meio), pode ter saido.
+                    if (incertoSemResposta && !(ex is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError }))
+                    {
+                        _logger.LogWarning(ex, "[wa.out] ev=incerta conversa={Conversa} canal={Canal} motivo=sem_resposta", idConversa, canal?.Id);
+                        throw new EnvioIncertoException("O WhatsApp nao respondeu. A mensagem pode ter chegado.");
+                    }
                     ultimoCorpo = ex.Message;
                     _logger.LogWarning(ex, "[wa.out] ev=tentativa_falhou conversa={Conversa} canal={Canal} tentativa={Tentativa} motivo=rede", idConversa, canal?.Id, tentativa);
                 }

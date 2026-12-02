@@ -59,17 +59,38 @@ namespace APIBack.Automation.Services
         /// <param name="phoneNumberId">Identificador do número WhatsApp no Meta; usado como fallback para resolver estabelecimento</param>
         /// <param name="dataMensagemUtc">Data/hora UTC da mensagem</param>
         /// <param name="tipoOrigem">Tipo da mensagem (text, image, etc)</param>
-        public async Task<ConversationIngressResult?> AcrescentarEntradaAsync(
+        public Task<ConversationIngressResult?> AcrescentarEntradaAsync(APIBack.Atendimento.EntradaDeConversa entrada) =>
+            AcrescentarEntradaAsync(entrada.IdWa, entrada.IdMensagemWa, entrada.Conteudo, entrada.DisplayPhoneNumber, entrada.PhoneNumberId,
+                entrada.DataMensagemUtc, entrada.TipoOrigem, entrada.TelefoneContato, entrada.IdEstabelecimentoDoCanal, entrada.IdCanal,
+                entrada.Midia, entrada.CitadaProvedor);
+
+        public Task<ConversationIngressResult?> AcrescentarEntradaAsync(
             string idWa,
             string idMensagemWa,
             string conteudo,
             string displayPhoneNumber,
-            string? phoneNumberId = null,
-            DateTime? dataMensagemUtc = null,
-            string? tipoOrigem = null,
+            string? phoneNumberId,
+            DateTime? dataMensagemUtc,
+            string? tipoOrigem,
             string? telefoneContato = null,
             Guid? idEstabelecimentoDoCanal = null,
-            Guid? idCanal = null)
+            Guid? idCanal = null) =>
+            AcrescentarEntradaAsync(idWa, idMensagemWa, conteudo, displayPhoneNumber, phoneNumberId, dataMensagemUtc, tipoOrigem, telefoneContato,
+                idEstabelecimentoDoCanal, idCanal, null, null);
+
+        private async Task<ConversationIngressResult?> AcrescentarEntradaAsync(
+            string idWa,
+            string idMensagemWa,
+            string conteudo,
+            string displayPhoneNumber,
+            string? phoneNumberId,
+            DateTime? dataMensagemUtc,
+            string? tipoOrigem,
+            string? telefoneContato,
+            Guid? idEstabelecimentoDoCanal,
+            Guid? idCanal,
+            APIBack.Atendimento.Chat.MidiaRecebida? midia,
+            string? citadaProvedor)
         {
             if (string.IsNullOrWhiteSpace(idMensagemWa))
             {
@@ -258,6 +279,17 @@ WHERE m.id_provedor = @Wa AND c.id_estabelecimento = @Loja AND c.id_canal = @Can
                 CriadaPor = criador,
                 TipoOriginal = tipoOrigem,
                 Tipo = tipoMapeado,
+                AutorTipo = APIBack.Atendimento.Chat.AutorDaMensagem.Cliente,
+                RespostaProvedor = citadaProvedor,
+                Midia = midia == null ? null : new APIBack.Atendimento.Chat.MidiaGuardada
+                {
+                    Tipo = midia.Tipo, Mime = midia.Mime, Nome = midia.Nome, DuracaoSegundos = midia.DuracaoSegundos, Legenda = midia.Legenda,
+                    ProvedorMidiaId = midia.ProvedorMidiaId, PhoneNumberId = phoneNumberId, Dados = midia.DadosJson,
+                    // Arquivo: o trabalhador copia da Meta. Localizacao e contato ja estao inteiros aqui.
+                    Situacao = APIBack.Atendimento.Chat.TiposDeMidia.TemArquivo(midia.Tipo)
+                        ? (midia.ProvedorMidiaId == null ? APIBack.Atendimento.Chat.SituacoesDeMidia.Perdida : APIBack.Atendimento.Chat.SituacoesDeMidia.Pendente)
+                        : APIBack.Atendimento.Chat.SituacoesDeMidia.Guardada,
+                },
             };
 
             // Persistir

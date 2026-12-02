@@ -195,6 +195,8 @@ namespace APIBack.DTOs.Tracking
         public DateTimeOffset? CanceledAtUtc { get; set; }
         /// <summary>Quando o pedido foi encerrado automaticamente (status encerrado_auto); null nos demais.</summary>
         public DateTimeOffset? EncerradoEmUtc { get; set; }
+        /// <summary>Chat novo: quando a loja marcou pronto (pedido próprio); null sem marca ou sem a migração 20261221_01.</summary>
+        public DateTimeOffset? ProntoEm { get; set; }
 
         /// <summary>Ha transferencia aguardando aprovacao do estabelecimento para este pedido.</summary>
         public bool HasPendingTransfer { get; set; }

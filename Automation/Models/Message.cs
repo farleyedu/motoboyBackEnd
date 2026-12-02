@@ -24,6 +24,16 @@ namespace APIBack.Automation.Models
         public DateTime? DataEntrega { get; set; }
         public DateTime? DataLeitura { get; set; }
         public DateTime? DataCriacao { get; set; }
+
+        // ---- Chat novo (gravados so depois da migracao 20261221_01) ----
+        /// <summary>cliente, humano, robo, sistema ou motoboy; nulo = deduzido de <see cref="CriadaPor"/>.</summary>
+        public string? AutorTipo { get; set; }
+        /// <summary>Mensagem daqui que esta foi citando.</summary>
+        public Guid? RespostaA { get; set; }
+        /// <summary>Id da Meta da mensagem citada (quando o cliente responde citando).</summary>
+        public string? RespostaProvedor { get; set; }
+        /// <summary>Midia, localizacao ou contato desta mensagem.</summary>
+        public APIBack.Atendimento.Chat.MidiaGuardada? Midia { get; set; }
     }
 }
 // ================= ZIPPYGO AUTOMATION SECTION (END) ===================

@@ -618,6 +618,16 @@ SELECT rs.motoboy_id AS MotoboyId, COUNT(*)::int AS DeliveredToday
                     if (!identity.DataIsCurrent) { pedido.EnderecoEntrega = pedido.Region = pedido.TipoPagamento = null; }
                 }
             pedidos = pedidos.Where(pedido => IsInOrderWindow(pedido, orderWindow, windowRange)).ToList();
+            // Chat novo: pronto em pedido próprio (coluna da migração 20261221_01; sem ela, fica null).
+            if (pedidos.Count > 0 && await APIBack.Atendimento.Chat.ChatSchema.ProntoAsync(connection))
+            {
+                var prontos = (await connection.QueryAsync<(int Id, DateTime ProntoEm)>(
+                        "SELECT id, pronto_em FROM pedido WHERE id_estabelecimento = @EstabelecimentoId AND id = ANY(@Ids) AND pronto_em IS NOT NULL;",
+                        new { EstabelecimentoId = estabelecimentoId, Ids = pedidos.Select(p => p.Id).ToArray() }))
+                    .ToDictionary(p => p.Id, p => new DateTimeOffset(DateTime.SpecifyKind(p.ProntoEm, DateTimeKind.Utc)));
+                foreach (var pedido in pedidos)
+                    if (prontos.TryGetValue(pedido.Id, out var prontoEm)) pedido.ProntoEm = prontoEm;
+            }
             var estabelecimento = await connection.QuerySingleOrDefaultAsync<EstabelecimentoLocationRow>(
                 estabelecimentoSql, new { EstabelecimentoId = estabelecimentoId });
             // Pedido de teste (origem simulador) nao entra nas metricas reais do dia.

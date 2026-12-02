@@ -24,7 +24,7 @@ public sealed class AssumirConversaAgenteTests
     {
         _conversas.Setup(c => c.ObterControleConversaAsync(Conversa, Loja))
             .ReturnsAsync(new ConversationControlDto { ConversationId = Conversa, Status = status });
-        _conversas.Setup(c => c.AtribuirConversaAsync(Conversa, It.IsAny<int>(), Loja)).ReturnsAsync(true);
+        _conversas.Setup(c => c.AtribuirConversaSeAsync(Conversa, It.IsAny<int>(), It.IsAny<int?>(), Loja)).ReturnsAsync(true);
         _conversas.Setup(c => c.AtualizarStatusAtendimentoAsync(Conversa, It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string?>(), Loja)).ReturnsAsync(true);
         _conversas.Setup(c => c.FecharConversaAsync(Conversa, It.IsAny<int?>(), It.IsAny<string?>(), Loja, It.IsAny<string?>())).ReturnsAsync(true);
         _agentes.Setup(a => a.GarantirAgenteAsync(Usuario)).ReturnsAsync(new HandoverAgentDto { Id = 70, Nome = "Gerente" });
@@ -39,7 +39,7 @@ public sealed class AssumirConversaAgenteTests
     {
         await Servico().AssignAsync(Conversa, Loja, Usuario, "Gerente", new AssignConversationRequest());
         _agentes.Verify(a => a.GarantirAgenteAsync(Usuario), Times.Once);
-        _conversas.Verify(c => c.AtribuirConversaAsync(Conversa, 70, Loja), Times.Once);
+        _conversas.Verify(c => c.AtribuirConversaSeAsync(Conversa, 70, It.IsAny<int?>(), Loja), Times.Once);
     }
 
     [Fact]
@@ -56,7 +56,7 @@ public sealed class AssumirConversaAgenteTests
         var erro = await Assert.ThrowsAsync<ConversationManagementException>(() =>
             Servico().AssignAsync(Conversa, Loja, Usuario, "Gerente", new AssignConversationRequest { IdAgente = 99 }));
         Assert.Equal(422, erro.StatusCode);
-        _conversas.Verify(c => c.AtribuirConversaAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<Guid?>()), Times.Never);
+        _conversas.Verify(c => c.AtribuirConversaSeAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<int?>(), It.IsAny<Guid>()), Times.Never);
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class AssumirConversaAgenteTests
     {
         _agentes.Setup(a => a.ObterAgenteDaLojaAsync(80, Loja)).ReturnsAsync(new HandoverAgentDto { Id = 80, Nome = "Atendente" });
         await Servico().AssignAsync(Conversa, Loja, Usuario, "Gerente", new AssignConversationRequest { IdAgente = 80 });
-        _conversas.Verify(c => c.AtribuirConversaAsync(Conversa, 80, Loja), Times.Once);
+        _conversas.Verify(c => c.AtribuirConversaSeAsync(Conversa, 80, It.IsAny<int?>(), Loja), Times.Once);
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public sealed class AssumirConversaAgenteTests
     {
         _agentes.Setup(a => a.ObterAgentePorUsuarioIdAsync(Usuario)).ReturnsAsync(new HandoverAgentDto { Id = 70 });
         await Servico().AssignAsync(Conversa, Loja, Usuario, "Zippy", new AssignConversationRequest { IdAgente = 70 });
-        _conversas.Verify(c => c.AtribuirConversaAsync(Conversa, 70, Loja), Times.Once);
+        _conversas.Verify(c => c.AtribuirConversaSeAsync(Conversa, 70, It.IsAny<int?>(), Loja), Times.Once);
     }
 
     [Fact]

@@ -359,6 +359,18 @@ SELECT m.id
             await VendaDoPedido.DevolverAdiantamentoAsync(_livro, connection, transaction, estabelecimentoId, pedidoId, actorUserId, motivo);
             await CancelPendingTransfersForPedidoAsync(connection, transaction, estabelecimentoId, pedidoId, "Pedido cancelado.");
 
+            if (stop == null)
+            {
+                // Sem parada não há linha em delivery_route_stops para o histórico: o cancelamento fica em pedido_evento (chat novo).
+                if (await connection.ExecuteScalarAsync<bool>("SELECT to_regclass('pedido_evento') IS NOT NULL", transaction: transaction))
+                {
+                    await connection.ExecuteAsync(@"
+INSERT INTO pedido_evento (id, id_estabelecimento, pedido_id, tipo, ator_usuario_id, motivo)
+VALUES (@Id, @Loja, @PedidoId, 'cancelado', @Ator, @Motivo);",
+                        new { Id = Guid.NewGuid(), Loja = estabelecimentoId, PedidoId = pedidoId, Ator = actorUserId > 0 ? actorUserId : (int?)null, Motivo = motivo }, transaction);
+                }
+            }
+
             if (stop == null || motoboyId <= 0)
             {
                 await transaction.CommitAsync();

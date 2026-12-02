@@ -438,6 +438,22 @@ builder.Services.AddScoped<AgenteService>();
 builder.Services.AddScoped<ConversationService>();
 builder.Services.AddScoped<ConversationManagementService>();
 builder.Services.AddScoped<ConversaAnexoService>();
+// Chat novo: R2 próprio do atendimento (Chat__R2__*), mídia recebida, envio idempotente, reações, anexos autenticados e fila com espera.
+builder.Services.Configure<APIBack.Atendimento.Chat.ChatR2Options>(builder.Configuration.GetSection(APIBack.Atendimento.Chat.ChatR2Options.Secao));
+builder.Services.AddSingleton<APIBack.Atendimento.Chat.IArmazenamentoDoAtendimento, APIBack.Atendimento.Chat.ArmazenamentoDoAtendimento>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.MidiaRepositorio>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.EnvioRepositorio>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.ReacoesDoChat>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.IReacoesDoChat>(sp => sp.GetRequiredService<APIBack.Atendimento.Chat.ReacoesDoChat>());
+builder.Services.AddScoped<APIBack.Atendimento.Chat.ArquivosDoChatRepositorio>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.ChatConversaService>();
+// Chat novo, pedido e cliente: pronto, troca de endereço, resumo do cliente e lista de conversas do assistente.
+builder.Services.AddScoped<IPedidoNoChat, PedidoQueueRepository>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.ResumoDoClienteRepositorio>();
+builder.Services.AddScoped<APIBack.Assistente.ConversasDoAssistente>();
+builder.Services.AddScoped<APIBack.Atendimento.Chat.IPessoasDaLoja, APIBack.Atendimento.Chat.PessoasDaLoja>();
+builder.Services.AddSingleton<APIBack.Atendimento.Chat.IFilaDoChat, APIBack.Atendimento.Chat.FilaDoChatRepositorio>();
+builder.Services.AddHostedService<APIBack.Atendimento.Chat.MidiaWorker>();
 builder.Services.AddScoped<IMessageService, MessageService>();
 builder.Services.AddScoped<WebhookValidatorService>();
 builder.Services.AddScoped<WhatsAppSender>();
@@ -537,6 +553,7 @@ builder.Services.AddCors(options =>
               })
               .AllowAnyMethod()
               .AllowAnyHeader()
+              .WithExposedHeaders("X-Servidor-Agora")
               .AllowCredentials();
     });
 });

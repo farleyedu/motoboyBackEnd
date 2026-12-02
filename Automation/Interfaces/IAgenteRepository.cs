@@ -16,6 +16,7 @@ namespace APIBack.Automation.Interfaces
         Task<IReadOnlyList<ConversationAgentDto>> ListarAgentesDaLojaAsync(Guid idEstabelecimento, int? usuarioLogadoId);
         /// <summary>Devolve o agente do usuario, criando na primeira vez. Seguro para chamadas simultaneas.</summary>
         Task<HandoverAgentDto?> GarantirAgenteAsync(int usuarioId);
+        Task<int?> ObterUsuarioDoAgenteAsync(int agenteId) => Task.FromResult<int?>(null);
     }
 }
 // ================= ZIPPYGO AUTOMATION SECTION (END) ===================

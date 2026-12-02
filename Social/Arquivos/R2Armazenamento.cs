@@ -83,5 +83,21 @@ public sealed class R2Armazenamento : IArmazenamento, IDisposable
         }, ct);
     }
 
+    public async Task<byte[]?> LerAsync(string key, CancellationToken ct)
+    {
+        try
+        {
+            using var resposta = await Cliente.GetObjectAsync(new GetObjectRequest { BucketName = _opcoes.Bucket, Key = key }, ct);
+            await using var corpo = resposta.ResponseStream;
+            using var memoria = new MemoryStream();
+            await corpo.CopyToAsync(memoria, ct);
+            return memoria.ToArray();
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
     public void Dispose() => _s3?.Dispose();
 }

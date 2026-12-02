@@ -31,6 +31,11 @@ public sealed class AssistenteController(IAssistenteService service) : Controlle
     [HttpGet("conversas/{conversaId:guid}")]
     public Task<IActionResult> Conversa(Guid conversaId) => Run(ctx => service.Conversa(ctx, conversaId, HttpContext.RequestAborted));
 
+    /// <summary>Lista das suas perguntas na loja (chat novo, CONTRATO §4.3): título, última atividade e ação pendente que ainda vale.</summary>
+    [HttpGet("conversas")]
+    public Task<IActionResult> Conversas([FromQuery] int? limite, [FromQuery] string? cursor, [FromServices] ConversasDoAssistente lista) =>
+        Run(ctx => lista.ListarAsync(ctx.Loja, ctx.Usuario, limite, cursor, HttpContext.RequestAborted));
+
     private async Task<IActionResult> Run<T>(Func<ContextoAcao, Task<T>> acao)
     {
         Response.Headers.CacheControl = "no-store";

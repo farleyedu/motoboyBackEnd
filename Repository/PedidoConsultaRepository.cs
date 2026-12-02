@@ -234,6 +234,12 @@ SELECT i.id::text AS ItemId, i.produto_id AS ProdutoId, i.nome AS Nome, i.quanti
                 Itens = itens
             };
             Fill(detail, row);
+            // Chat novo: pronto e versão para a troca de endereço (mesma leitura do PATCH, então a versão sempre bate).
+            if (await PedidoQueueRepository.LerEstadoDoPedidoAsync(connection, null, estabelecimentoId, pedidoId) is { } estadoChat)
+            {
+                detail.ProntoEm = estadoChat.ProntoEm;
+                detail.Versao = estadoChat.Versao;
+            }
             if (detail.Origem == "ifood")
             {
                 var identities = await APIBack.Integrations.Ifood.Orders.IfoodOrderReadModel.IdentitiesAsync(connection, estabelecimentoId, new[] { pedidoId });

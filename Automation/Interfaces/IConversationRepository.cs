@@ -22,6 +22,12 @@ namespace APIBack.Automation.Interfaces
         Task<bool> ReiniciarConversaPorTelefoneAsync(string telefoneE164, Conversation novaConversa, int? idAgente, string? motivo, string? tipoFechamento = null);
         Task AtualizarEstadoAsync(Guid idConversa, EstadoConversa novoEstado);
         Task<IReadOnlyList<ConversationListItemDto>> ListarConversasAsync(string? estado, int? idAgente, bool incluirArquivadas, Guid? idEstabelecimento = null);
+        /// <summary>Lista da fila com espera e pedido (CONTRATO §4.1). <paramref name="desde"/>: so o que mudou depois.</summary>
+        Task<IReadOnlyList<ConversationListItemDto>> ListarFilaAsync(string? estado, int? idAgente, bool incluirArquivadas, Guid idEstabelecimento, DateTime? desde) =>
+            ListarConversasAsync(estado, idAgente, incluirArquivadas, idEstabelecimento);
+        /// <summary>Atribui so se o dono ainda for <paramref name="donoEsperado"/> (null = sem dono). False = alguem mexeu antes.</summary>
+        Task<bool> AtribuirConversaSeAsync(Guid idConversa, int idAgente, int? donoEsperado, Guid idEstabelecimento) =>
+            AtribuirConversaAsync(idConversa, idAgente, idEstabelecimento);
         Task<ConversationHistoryDto?> ObterHistoricoConversaAsync(Guid idConversa, DateTime? before, int pageSize, Guid? idEstabelecimento = null);
         Task<bool> AtribuirConversaAsync(Guid idConversa, int idAgente, Guid? idEstabelecimento = null);
         Task<bool> FecharConversaAsync(Guid idConversa, int? idAgente, string? motivo, Guid? idEstabelecimento = null, string? tipoFechamento = null);

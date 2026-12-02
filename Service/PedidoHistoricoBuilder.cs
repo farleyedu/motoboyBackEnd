@@ -8,6 +8,7 @@ namespace APIBack.Service
     /// <summary>Linha de delivery_route_stops: cada tentativa de entrega de um pedido.</summary>
     public sealed class PedidoHistoricoStopRow
     {
+        public int PedidoId { get; set; }
         public long Id { get; set; }
         public int MotoboyId { get; set; }
         public string? MotoboyNome { get; set; }
@@ -32,6 +33,7 @@ namespace APIBack.Service
     /// <summary>Linha de delivery_transfer_requests.</summary>
     public sealed class PedidoHistoricoTransferRow
     {
+        public int PedidoId { get; set; }
         public long Id { get; set; }
         public int FromMotoboyId { get; set; }
         public string? FromMotoboyNome { get; set; }
@@ -46,6 +48,17 @@ namespace APIBack.Service
         public string? DecisionNote { get; set; }
     }
 
+    /// <summary>Fato do pedido gravado fora das paradas: pedido_evento (pronto, endereco trocado, cancelado) e a entrega manual.</summary>
+    public sealed class PedidoHistoricoExtraRow
+    {
+        public int PedidoId { get; set; }
+        public string Tipo { get; set; } = string.Empty;
+        public DateTimeOffset Em { get; set; }
+        public string? Motivo { get; set; }
+        public string? Detalhe { get; set; }
+        public string? AtorNome { get; set; }
+    }
+
     /// <summary>
     /// Monta a linha do tempo do pedido a partir do que o backend ja grava: as paradas
     /// da fila (uma por tentativa, com todos os marcos) e as transferencias. Nao ha
@@ -57,7 +70,7 @@ namespace APIBack.Service
         // Desempate para marcos gravados no mesmo instante (ex.: atribuir ja inicia a entrega).
         private static readonly string[] TypeOrder =
         {
-            "criado", "atribuido", "transferencia_solicitada", "transferencia_rejeitada", "transferencia_concluida",
+            "criado", "pronto", "pronto_desfeito", "endereco_trocado", "atribuido", "transferencia_solicitada", "transferencia_rejeitada", "transferencia_concluida",
             "entrega_iniciada", "coletado", "chegou", "entregue", "nao_entregue", "recusado",
             "removido_da_fila", "cancelado",
         };
@@ -66,7 +79,8 @@ namespace APIBack.Service
             int pedidoId,
             DateTimeOffset? createdAtUtc,
             IEnumerable<PedidoHistoricoStopRow> stops,
-            IEnumerable<PedidoHistoricoTransferRow> transfers)
+            IEnumerable<PedidoHistoricoTransferRow> transfers,
+            IEnumerable<PedidoHistoricoExtraRow>? extras = null)
         {
             var events = new List<PedidoHistoricoEventoDto>();
 
@@ -155,6 +169,20 @@ namespace APIBack.Service
                         Detalhe = detail,
                     });
                 }
+            }
+
+            foreach (var extra in extras ?? Enumerable.Empty<PedidoHistoricoExtraRow>())
+            {
+                // Cancelamento com motoboy ja aparece pela parada; o de pedido sem motoboy so existe aqui.
+                if (extra.Tipo == "cancelado" && events.Any(e => e.Tipo == "cancelado")) continue;
+                events.Add(new PedidoHistoricoEventoDto
+                {
+                    Tipo = extra.Tipo,
+                    OcorridoEmUtc = extra.Em,
+                    Motivo = string.IsNullOrWhiteSpace(extra.Motivo) ? null : extra.Motivo.Trim(),
+                    Ator = extra.Tipo == "entrega_iniciada" || extra.Tipo == "entregue" ? "atendente" : extra.AtorNome ?? "atendente",
+                    Detalhe = extra.Detalhe,
+                });
             }
 
             return new PedidoHistoricoDto

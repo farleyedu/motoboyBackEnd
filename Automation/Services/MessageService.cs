@@ -61,7 +61,10 @@ namespace APIBack.Automation.Services
             var conversa = await _repo.ObterConversaDaMensagemAsync(idMensagem);
             if (conversa.HasValue)
             {
-                await _tempoReal.StatusDaMensagemAsync(conversa.Value, idMensagem, null, MessageStatusMapper.NormalizeForDatabase(status, DirecaoMensagem.Saida), mensagemErro);
+                // Publica o que ficou gravado: um "enviada" atrasado nao pode desfazer "entregue" na tela.
+                var gravado = await _repo.StatusAtualAsync(idMensagem) ?? MessageStatusMapper.NormalizeForDatabase(status, DirecaoMensagem.Saida);
+                if (gravado == MessageStatusMapper.Falhou && codigoErro == APIBack.Atendimento.Chat.CodigosDeEnvio.Incerto) gravado = "incerto";
+                await _tempoReal.StatusDaMensagemAsync(conversa.Value, idMensagem, null, gravado, mensagemErro);
             }
         }
 
@@ -73,7 +76,8 @@ namespace APIBack.Automation.Services
                 var conversa = await _repo.ObterConversaPorProvedorAsync(idProvedor);
                 if (conversa.HasValue)
                 {
-                    await _tempoReal.StatusDaMensagemAsync(conversa.Value, null, idProvedor, MessageStatusMapper.NormalizeForDatabase(status, DirecaoMensagem.Saida), mensagemErro);
+                    var gravado = await _repo.StatusAtualPorProvedorAsync(idProvedor) ?? MessageStatusMapper.NormalizeForDatabase(status, DirecaoMensagem.Saida);
+                    await _tempoReal.StatusDaMensagemAsync(conversa.Value, null, idProvedor, gravado, mensagemErro);
                 }
             }
 

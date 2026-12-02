@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using System.IO;
+using System.Linq;
+using APIBack.Atendimento.Chat;
 using APIBack.Automation.Dtos;
 using APIBack.Automation.Helpers;
 using APIBack.Automation.Interfaces;
@@ -54,6 +57,11 @@ namespace APIBack.Automation.Services
         private readonly AgenteService _agenteService;
         private readonly IConfiguration _configuration;
         private readonly ILogger<ConversationManagementService> _logger;
+        private readonly EnvioRepositorio? _envios;
+        private readonly ReacoesDoChat? _reacoes;
+        private readonly ArquivosDoChatRepositorio? _arquivos;
+        private readonly ConversaAnexoService? _anexos;
+        private readonly IPessoasDaLoja? _pessoas;
 
         public ConversationManagementService(
             IConversationRepository conversationRepository,
@@ -65,8 +73,18 @@ namespace APIBack.Automation.Services
             WhatsAppSender whatsAppSender,
             AgenteService agenteService,
             IConfiguration configuration,
-            ILogger<ConversationManagementService> logger)
+            ILogger<ConversationManagementService> logger,
+            EnvioRepositorio? envios = null,
+            ReacoesDoChat? reacoes = null,
+            ArquivosDoChatRepositorio? arquivos = null,
+            ConversaAnexoService? anexos = null,
+            IPessoasDaLoja? pessoas = null)
         {
+            _envios = envios;
+            _reacoes = reacoes;
+            _arquivos = arquivos;
+            _anexos = anexos;
+            _pessoas = pessoas;
             _conversationRepository = conversationRepository;
             _messageService = messageService;
             _clienteRepository = clienteRepository;
@@ -100,22 +118,61 @@ namespace APIBack.Automation.Services
             var controleAtual = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
             EnsureNotClosed(controleAtual);
 
-            var agente = await ResolveAgentAsync(
-                request?.IdAgente > 0 ? request.IdAgente : null,
-                actorUserId,
-                idEstabelecimento,
-                request?.NomeAgente ?? actorName);
+            HandoverAgentDto? agente;
+            if (request?.IdAgente is not > 0 && request?.IdUsuario is > 0 && request.IdUsuario != actorUserId)
+            {
+                // Passar para alguem da equipe que ainda nao tem registro de agente: o registro nasce aqui, depois de conferir a pessoa.
+                if (_pessoas != null && !await _pessoas.PodeAtenderAsync(idEstabelecimento, request.IdUsuario.Value))
+                    throw new ConversationManagementException(422, "Essa pessoa nao atende conversas nesta loja.", "AGENTE_NAO_ATENDE");
+                agente = await _agenteService.GarantirAgenteAsync(request.IdUsuario.Value);
+            }
+            else
+            {
+                agente = await ResolveAgentAsync(
+                    request?.IdAgente > 0 ? request.IdAgente : null,
+                    actorUserId,
+                    idEstabelecimento,
+                    request?.NomeAgente ?? actorName);
+            }
 
             if (agente == null)
             {
                 throw new ConversationManagementException(422, "Nao foi possivel resolver o agente para assumir a conversa.");
             }
 
-            var updated = await _conversationRepository.AtribuirConversaAsync(requestedConversationId, agente.Id, idEstabelecimento);
-            if (!updated)
+            var meuAgente = actorUserId is > 0 ? await _agenteService.ObterAgentePorUsuarioIdAsync(actorUserId.Value) : null;
+            var passando = meuAgente?.Id != agente.Id && !(request?.IdAgente is not > 0 && request?.IdUsuario is not > 0);
+            if (passando && _pessoas != null)
             {
-                throw new ConversationManagementException(404, "Conversa nao encontrada.");
+                var usuarioDoAgente = await _agenteService.ObterUsuarioDoAgenteAsync(agente.Id);
+                if (usuarioDoAgente is > 0 && !await _pessoas.PodeAtenderAsync(idEstabelecimento, usuarioDoAgente.Value))
+                    throw new ConversationManagementException(422, "Essa pessoa nao atende conversas nesta loja.", "AGENTE_NAO_ATENDE");
             }
+
+            var donoAtual = controleAtual.AssignedAgentId;
+            if (donoAtual.HasValue && donoAtual != agente.Id && donoAtual != meuAgente?.Id && request?.Forcar != true)
+                throw JaAssumida(controleAtual.AssignedAgentName, donoAtual.Value);
+
+            if (donoAtual != agente.Id)
+            {
+                var updated = await _conversationRepository.AtribuirConversaSeAsync(requestedConversationId, agente.Id, donoAtual, idEstabelecimento);
+                if (!updated)
+                {
+                    // Outra pessoa mexeu entre a leitura e a gravacao: quem ficou com ela e dito na resposta.
+                    var agora = await _conversationRepository.ObterControleConversaAsync(requestedConversationId, idEstabelecimento)
+                        ?? throw new ConversationManagementException(404, "Conversa nao encontrada.");
+                    if (agora.AssignedAgentId == agente.Id) return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
+                    throw JaAssumida(agora.AssignedAgentName, agora.AssignedAgentId ?? 0);
+                }
+            }
+
+            var dados = new Dictionary<string, object?>
+            {
+                ["assignedAgentId"] = agente.Id,
+                ["assignedAgentName"] = agente.Nome
+            };
+            if (passando) dados["passedToName"] = agente.Nome;
+            else if (donoAtual.HasValue && donoAtual != agente.Id) dados["takenFromName"] = controleAtual.AssignedAgentName;
 
             await RegistrarEventoAsync(
                 controleAtual.ConversationId,
@@ -129,15 +186,17 @@ namespace APIBack.Automation.Services
                 "api",
                 actorUserId,
                 agente.Id,
-                new Dictionary<string, object?>
-                {
-                    ["assignedAgentId"] = agente.Id,
-                    ["assignedAgentName"] = agente.Nome
-                });
+                dados);
 
 
             return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
         }
+
+        private static ConversationManagementException JaAssumida(string? nome, int agenteId) =>
+            new(409, $"{(string.IsNullOrWhiteSpace(nome) ? "Outra pessoa" : nome)} ja esta atendendo esta conversa.", "CONVERSA_JA_ASSUMIDA")
+            {
+                Details = new { donoNome = nome, donoAgenteId = agenteId }
+            };
 
         public async Task<ConversationActionResponseDto> BackToBotAsync(
             Guid requestedConversationId,
@@ -360,118 +419,66 @@ namespace APIBack.Automation.Services
             Guid idEstabelecimento,
             int? actorUserId,
             string? actorName,
-            SendConversationMediaRequest? request)
+            SendConversationMediaRequest? request,
+            string? chaveDeEnvio = null)
         {
             var url = request?.Url?.Trim();
-            if (string.IsNullOrWhiteSpace(url))
+            var arquivoId = request?.ArquivoId ?? IdDoAnexoNaUrl(url, requestedConversationId);
+            if (string.IsNullOrWhiteSpace(url) && !arquivoId.HasValue)
                 throw new ConversationManagementException(422, "URL do arquivo e obrigatoria.");
 
-            var controleAtual = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
-            EnsureNotClosed(controleAtual);
-
-            if (!StatusHumanos.Contains(controleAtual.Status))
-                throw new ConversationManagementException(409, "Envio manual so e permitido em atendimento humano aberto.");
-
-            if (!controleAtual.CanManualReply)
+            ArquivoDoChat? arquivo = null;
+            if (arquivoId.HasValue)
             {
-                if (string.Equals(controleAtual.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
-                    throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
-
-                throw new ConversationManagementException(409, "Envio manual indisponivel para esta conversa no momento.");
+                arquivo = _arquivos == null ? null : await _arquivos.ObterAsync(idEstabelecimento, requestedConversationId, arquivoId.Value);
+                if (arquivo == null) throw new ConversationManagementException(422, "Anexo nao encontrado nesta conversa. Envie o arquivo de novo.", "CHAT_ATTACHMENT_INVALID");
             }
 
-            var conversaOperacional = await _conversationRepository.ObterPorIdAsync(controleAtual.ConversationId);
-            if (conversaOperacional == null)
-                throw new ConversationManagementException(404, "Conversa operacional nao encontrada.");
-
-            var numeroDestino = await _clienteRepository.ObterTelefoneClienteAsync(
-                conversaOperacional.IdCliente, conversaOperacional.IdEstabelecimento);
-
-            if (string.IsNullOrWhiteSpace(numeroDestino))
-                throw new ConversationManagementException(422, "Telefone do cliente nao encontrado para envio.");
-
-            var (displayPhone, phoneNumberId) = await ResolverNumeroDeEnvioAsync(conversaOperacional);
-
-
-            var criadoPor = !string.IsNullOrWhiteSpace(actorName)
-                ? actorName!.Trim()
-                : controleAtual.AssignedAgentName ?? "atendente";
-
-            var contentType = request?.ContentType;
-            var nome = request?.Nome?.Trim();
-            var isImage = !string.IsNullOrWhiteSpace(contentType)
-                ? contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                : Path.GetExtension(url).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif";
-
-            var tipoOriginal = isImage ? "image" : "document";
-            var agora = DateTime.UtcNow;
-            var conteudo = !string.IsNullOrWhiteSpace(request?.Legenda) ? request.Legenda.Trim() : url;
-
-            var mensagem = new Message
+            var legenda = string.IsNullOrWhiteSpace(request?.Legenda) ? null : request!.Legenda!.Trim();
+            if (legenda?.Length > 1024) throw new ConversationManagementException(422, "A legenda passa de 1024 caracteres.");
+            var mime = arquivo?.Mime ?? request?.ContentType;
+            var nome = arquivo?.Nome ?? request?.Nome?.Trim();
+            var querAudio = string.Equals(request?.Tipo, "audio", StringComparison.OrdinalIgnoreCase);
+            string tipoWa;
+            if (querAudio)
             {
-                Id = Guid.NewGuid(),
-                IdConversa = controleAtual.ConversationId,
-                IdMensagemWa = $"manual-{Guid.NewGuid():N}",
-                Direcao = DirecaoMensagem.Saida,
-                Conteudo = conteudo,
-                DataHora = agora,
-                DataCriacao = agora,
-                DataEnvio = agora,
-                CriadaPor = criadoPor,
-                TipoOriginal = tipoOriginal,
-                Tipo = MessageTypeMapper.MapType(tipoOriginal, DirecaoMensagem.Saida, criadoPor),
-                Status = "fila"
+                if (mime is not ("audio/mp4" or "audio/mpeg" or "audio/ogg" or "audio/aac" or "audio/amr"))
+                    throw new ConversationManagementException(422, "Este audio nao esta num formato que o WhatsApp aceita. Grave de novo.", "CLIENT_MEDIA_UNSUPPORTED");
+                if (legenda != null)
+                    throw new ConversationManagementException(422, "Audio nao leva legenda no WhatsApp. Envie o texto em outra mensagem.", "CLIENT_AUDIO_CAPTION_UNSUPPORTED");
+                tipoWa = "audio";
+            }
+            else if (!string.IsNullOrWhiteSpace(mime) ? mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && mime is not "image/gif"
+                     : Path.GetExtension(url ?? string.Empty).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp")
+                tipoWa = "image";
+            else if (mime is "video/mp4" or "video/3gpp")
+                tipoWa = "video";
+            else
+                tipoWa = "document";
+
+            var tipoOriginal = tipoWa;
+            var link = arquivo != null ? _anexos?.LinkParaMeta(arquivo) ?? url : url;
+            if (string.IsNullOrWhiteSpace(link)) throw new ConversationManagementException(503, "O arquivo nao pode ser entregue ao WhatsApp agora.");
+            // Foto com legenda guarda as duas coisas: a legenda vira o texto, a foto fica no metadado. Sem metadado (anexo antigo), a URL segue no texto.
+            var conteudo = legenda ?? (arquivo != null && arquivo.Armazenamento == ArquivoDoChat.R2 ? TiposDeMidia.Reserva(ArquivoAssinatura.TipoDeMidia(mime)) : link);
+            var midia = arquivo == null ? null : new MidiaGuardada
+            {
+                Tipo = tipoWa switch { "image" => TiposDeMidia.Imagem, "audio" => TiposDeMidia.Audio, "video" => TiposDeMidia.Video, _ => TiposDeMidia.Arquivo },
+                Mime = arquivo.Mime, Nome = arquivo.Nome, Bytes = arquivo.Bytes, Legenda = legenda, IdArquivo = arquivo.Id, Situacao = SituacoesDeMidia.Guardada,
             };
-
-            var persisted = await _messageService.AdicionarMensagemAsync(mensagem, displayPhone, numeroDestino);
-            if (persisted == null)
-                throw new ConversationManagementException(409, "Nao foi possivel persistir a mensagem.");
-
-            if (string.IsNullOrWhiteSpace(phoneNumberId))
-            {
-                await _messageService.AtualizarStatusAsync(mensagem.Id, "falhou", "waba_not_configured", "PhoneNumberId nao configurado.");
-                throw new ConversationManagementException(422, "Configuracao do WhatsApp Business ausente para este estabelecimento.");
-            }
-
-            try
-            {
-                if (isImage)
-                    await _whatsAppSender.SendImageAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, url, displayPhone, mensagem.Id);
-                else
-                    await _whatsAppSender.SendDocumentAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, url, nome, displayPhone, mensagem.Id);
-
-                await _messageService.AtualizarStatusAsync(mensagem.Id, MessageStatusMapper.Enviada);
-                mensagem.Status = MessageStatusMapper.Enviada;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Falha ao enviar midia manual da conversa {Conversa}", mensagem.IdConversa);
-                await _messageService.AtualizarStatusAsync(mensagem.Id, "falhou", "send_failed", ex.Message);
-                mensagem.Status = "falhou";
-                throw new ConversationManagementException(422, $"Falha ao enviar arquivo pelo WhatsApp: {ex.Message}");
-            }
-
-            return await BuildResponseAsync(
-                requestedConversationId,
-                idEstabelecimento,
-                new ConversationMessageItemDto
-                {
-                    Id = mensagem.Id,
-                    CriadaPor = mensagem.CriadaPor ?? string.Empty,
-                    Conteudo = mensagem.Conteudo,
-                    Tipo = string.IsNullOrWhiteSpace(mensagem.Tipo) ? tipoOriginal : mensagem.Tipo!,
-                    Status = mensagem.Status ?? MessageStatusMapper.Enviada,
-                    DataEnvio = mensagem.DataEnvio,
-                    DataCriacao = mensagem.DataCriacao ?? agora
-                });
+            var impressao = Impressao(tipoWa, legenda, arquivo?.Id.ToString() ?? link, request?.RespostaA);
+            return await EnviarDaLojaAsync(requestedConversationId, idEstabelecimento, actorName,
+                new PedidoDeEnvio(tipoWa, legenda, link, nome, midia, conteudo, tipoOriginal, request?.RespostaA, impressao), chaveDeEnvio,
+                "Falha ao enviar arquivo pelo WhatsApp");
         }
 
-        public async Task<ConversationActionResponseDto> SendMessageAsync(
+        public Task<ConversationActionResponseDto> SendMessageAsync(
             Guid requestedConversationId,
             Guid idEstabelecimento,
             int? actorUserId,
             string? actorName,
-            SendConversationMessageRequest? request)
+            SendConversationMessageRequest? request,
+            string? chaveDeEnvio = null)
         {
             var texto = request?.Mensagem?.Trim();
             if (string.IsNullOrWhiteSpace(texto))
@@ -479,102 +486,200 @@ namespace APIBack.Automation.Services
                 throw new ConversationManagementException(422, "Mensagem e obrigatoria.");
             }
 
+            return EnviarDaLojaAsync(requestedConversationId, idEstabelecimento, actorName,
+                new PedidoDeEnvio("text", texto, null, null, null, texto, "text", request?.RespostaA, Impressao("text", texto, null, request?.RespostaA)),
+                chaveDeEnvio, "Falha ao enviar mensagem pelo WhatsApp");
+        }
+
+        private sealed record PedidoDeEnvio(string TipoWa, string? Texto, string? Link, string? NomeArquivo, MidiaGuardada? Midia, string Conteudo,
+            string TipoOriginal, Guid? RespostaA, string Impressao);
+
+        private static string Impressao(string tipo, string? texto, string? alvo, Guid? respostaA) =>
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                System.Text.Json.JsonSerializer.Serialize(new { tipo, texto, alvo, respostaA }))));
+
+        /// <summary>A URL devolvida pelo upload no R2 ("/conversas/{conversa}/anexos/{arquivo}") vira o id do arquivo.</summary>
+        internal static Guid? IdDoAnexoNaUrl(string? url, Guid conversa)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return null;
+            var caminho = Uri.TryCreate(url, UriKind.Absolute, out var absoluta) ? absoluta.AbsolutePath : url.Split('?')[0];
+            var partes = caminho.Trim('/').Split('/');
+            return partes.Length >= 4 && partes[^4] == "conversas" && partes[^2] == "anexos" && Guid.TryParse(partes[^3], out var c) && c == conversa
+                && Guid.TryParse(partes[^1], out var arquivo) ? arquivo : null;
+        }
+
+        /// <summary>
+        /// Envio de uma pessoa da loja. Travas de sempre: atendimento humano aberto com dono, janela de 24 h, cliente que ja escreveu, WhatsApp
+        /// configurado (cliente de teste nunca recebe nada real: o WhatsAppSender suprime). Com Idempotency-Key, repetir devolve a mesma mensagem;
+        /// falha certa pode ser tentada de novo com a mesma chave (reusa a mensagem); envio sem resposta da Meta fica "incerto" e nao e reenviado.
+        /// </summary>
+        private async Task<ConversationActionResponseDto> EnviarDaLojaAsync(Guid requestedConversationId, Guid idEstabelecimento, string? actorName,
+            PedidoDeEnvio pedido, string? chaveDeEnvio, string prefixoDoErro)
+        {
             var controleAtual = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
             EnsureNotClosed(controleAtual);
 
             if (!StatusHumanos.Contains(controleAtual.Status))
-            {
                 throw new ConversationManagementException(409, "Envio manual so e permitido em atendimento humano aberto.");
-            }
 
             if (!controleAtual.CanManualReply)
             {
                 if (string.Equals(controleAtual.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
-                {
                     throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
-                }
 
                 throw new ConversationManagementException(409, "Envio manual indisponivel para esta conversa no momento.");
             }
 
             var conversaOperacional = await _conversationRepository.ObterPorIdAsync(controleAtual.ConversationId);
             if (conversaOperacional == null)
-            {
                 throw new ConversationManagementException(404, "Conversa operacional nao encontrada.");
-            }
 
-            var numeroDestino = await _clienteRepository.ObterTelefoneClienteAsync(
-                conversaOperacional.IdCliente,
-                conversaOperacional.IdEstabelecimento);
-
+            var numeroDestino = await _clienteRepository.ObterTelefoneClienteAsync(conversaOperacional.IdCliente, conversaOperacional.IdEstabelecimento);
             if (string.IsNullOrWhiteSpace(numeroDestino))
-            {
                 throw new ConversationManagementException(422, "Telefone do cliente nao encontrado para envio.");
-            }
 
             var (displayPhone, phoneNumberId) = await ResolverNumeroDeEnvioAsync(conversaOperacional);
 
+            string? contexto = null;
+            if (pedido.RespostaA is Guid citada)
+            {
+                if (_envios == null) throw new ConversationManagementException(503, "Responder citando ainda nao esta disponivel.");
+                var (existe, provedor) = await _envios.CitavelAsync(idEstabelecimento, controleAtual.ConversationId, citada);
+                if (!existe) throw new ConversationManagementException(422, "A mensagem citada nao pertence a esta conversa.", "CHAT_REPLY_INVALID");
+                contexto = provedor ?? throw new ConversationManagementException(422,
+                    "Esta mensagem nao pode ser citada no WhatsApp: ela nao tem o registro do WhatsApp (nao saiu ou nao chegou por la).", "CHAT_REPLY_INVALID");
+            }
 
-            var criadoPor = !string.IsNullOrWhiteSpace(actorName)
-                ? actorName!.Trim()
-                : controleAtual.AssignedAgentName ?? "atendente";
+            var chave = NormalizarChave(chaveDeEnvio);
+            var usaChave = chave != null && _envios != null && await _envios.DisponivelAsync();
+            var idMensagem = Guid.NewGuid();
+            var reenviar = false;
+            if (usaChave)
+            {
+                ReservaDeEnvio reserva;
+                try { reserva = await _envios!.ReservarAsync(controleAtual.ConversationId, idEstabelecimento, chave!, pedido.Impressao, idMensagem); }
+                catch (ConflitoDeChaveException ex) { throw new ConversationManagementException(409, ex.Message, "IDEMPOTENCY_KEY_REUSED"); }
+                if (reserva.Acao == "devolver")
+                    return await BuildResponseAsync(requestedConversationId, idEstabelecimento,
+                        await _envios.MensagemAsync(idEstabelecimento, requestedConversationId, reserva.IdMensagem));
+                idMensagem = reserva.IdMensagem;
+                reenviar = reserva.Acao == "reenviar";
+            }
 
+            async Task Concluir(string situacao)
+            {
+                if (usaChave) await _envios!.ConcluirAsync(controleAtual.ConversationId, chave!, situacao);
+            }
+
+            var criadoPor = !string.IsNullOrWhiteSpace(actorName) ? actorName!.Trim() : controleAtual.AssignedAgentName ?? "atendente";
             var agora = DateTime.UtcNow;
             var mensagem = new Message
             {
-                Id = Guid.NewGuid(),
+                Id = idMensagem,
                 IdConversa = controleAtual.ConversationId,
                 IdMensagemWa = $"manual-{Guid.NewGuid():N}",
                 Direcao = DirecaoMensagem.Saida,
-                Conteudo = texto,
+                Conteudo = pedido.Conteudo,
                 DataHora = agora,
                 DataCriacao = agora,
                 DataEnvio = agora,
                 CriadaPor = criadoPor,
-                TipoOriginal = "text",
-                Tipo = MessageTypeMapper.MapType("text", DirecaoMensagem.Saida, criadoPor),
-                Status = "fila"
+                TipoOriginal = pedido.TipoOriginal,
+                Tipo = MessageTypeMapper.MapType(pedido.TipoOriginal, DirecaoMensagem.Saida, criadoPor),
+                Status = "fila",
+                AutorTipo = AutorDaMensagem.Humano,
+                RespostaA = pedido.RespostaA,
+                Midia = pedido.Midia,
             };
 
-            var persisted = await _messageService.AdicionarMensagemAsync(mensagem, displayPhone, numeroDestino);
-            if (persisted == null)
+            if (reenviar)
             {
+                await _messageService.AtualizarStatusAsync(idMensagem, MessageStatusMapper.Fila);
+            }
+            else if (await _messageService.AdicionarMensagemAsync(mensagem, displayPhone, numeroDestino) == null)
+            {
+                await Concluir("falhou");
                 throw new ConversationManagementException(409, "Nao foi possivel persistir a mensagem.");
             }
 
             if (string.IsNullOrWhiteSpace(phoneNumberId))
             {
-                await _messageService.AtualizarStatusAsync(mensagem.Id, "falhou", "waba_not_configured", "PhoneNumberId nao configurado para o estabelecimento.");
+                await _messageService.AtualizarStatusAsync(idMensagem, "falhou", "waba_not_configured", "PhoneNumberId nao configurado para o estabelecimento.");
+                await Concluir("falhou");
                 throw new ConversationManagementException(422, "Configuracao do WhatsApp Business ausente para este estabelecimento.");
             }
 
+            string status;
             try
             {
-                await _whatsAppSender.SendTextAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, texto, displayPhone, mensagem.Id);
-                await _messageService.AtualizarStatusAsync(mensagem.Id, MessageStatusMapper.Enviada);
-                mensagem.Status = MessageStatusMapper.Enviada;
+                await _whatsAppSender.EnviarDoAtendimentoAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, pedido.TipoWa, pedido.Texto, pedido.Link,
+                    pedido.NomeArquivo, contexto, idMensagem);
+                await _messageService.AtualizarStatusAsync(idMensagem, MessageStatusMapper.Enviada);
+                await Concluir("enviada");
+                status = MessageStatusMapper.Enviada;
+            }
+            catch (WhatsAppSender.EnvioIncertoException ex)
+            {
+                _logger.LogWarning(ex, "Envio sem confirmacao da Meta na conversa {Conversa}", mensagem.IdConversa);
+                await _messageService.AtualizarStatusAsync(idMensagem, "falhou", CodigosDeEnvio.Incerto, ex.Message);
+                await Concluir("incerta");
+                status = "incerto";
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Falha ao enviar mensagem manual da conversa {Conversa}", mensagem.IdConversa);
-                await _messageService.AtualizarStatusAsync(mensagem.Id, "falhou", "send_failed", ex.Message);
-                mensagem.Status = "falhou";
-                throw new ConversationManagementException(422, $"Falha ao enviar mensagem pelo WhatsApp: {ex.Message}");
+                await _messageService.AtualizarStatusAsync(idMensagem, "falhou", "send_failed", ex.Message);
+                await Concluir("falhou");
+                throw new ConversationManagementException(422, $"{prefixoDoErro}: {ex.Message}");
             }
 
-            return await BuildResponseAsync(
-                requestedConversationId,
-                idEstabelecimento,
-                new ConversationMessageItemDto
-                {
-                    Id = mensagem.Id,
-                    CriadaPor = mensagem.CriadaPor ?? string.Empty,
-                    Conteudo = mensagem.Conteudo,
-                    Tipo = string.IsNullOrWhiteSpace(mensagem.Tipo) ? "texto" : mensagem.Tipo!,
-                    Status = mensagem.Status ?? MessageStatusMapper.Enviada,
-                    DataEnvio = mensagem.DataEnvio,
-                    DataCriacao = mensagem.DataCriacao ?? agora
-                });
+            var item = new ConversationMessageItemDto
+            {
+                Id = idMensagem,
+                CriadaPor = criadoPor,
+                Conteudo = pedido.Conteudo,
+                Tipo = string.IsNullOrWhiteSpace(mensagem.Tipo) ? "texto" : mensagem.Tipo!,
+                Status = status,
+                DataEnvio = agora,
+                DataCriacao = agora,
+                Autor = AutorDaMensagem.Humano,
+                Legenda = pedido.Midia?.Legenda,
+            };
+            if (pedido.Midia != null) DetalhesDasMensagens.Aplicar(item, pedido.Midia, requestedConversationId);
+            return await BuildResponseAsync(requestedConversationId, idEstabelecimento, item);
+        }
+
+        private static string? NormalizarChave(string? chave)
+        {
+            var limpa = chave?.Trim();
+            if (string.IsNullOrEmpty(limpa)) return null;
+            if (limpa.Length > EnvioRepositorio.TamanhoMaximoDaChave || limpa.Any(char.IsControl))
+                throw new ConversationManagementException(422, "Idempotency-Key invalida (ate 100 caracteres).", "IDEMPOTENCY_KEY_INVALID");
+            return limpa;
+        }
+
+        /// <summary>Reacao da loja (vazio tira). Mesmas travas do envio; a reacao vai pelo WhatsApp e fica guardada com quem reagiu.</summary>
+        public async Task<ConversationActionResponseDto> ReactAsync(Guid requestedConversationId, Guid idEstabelecimento, int? actorUserId, string? actorName,
+            Guid mensagemId, string? emoji)
+        {
+            var limpo = ReacaoRegras.Normalizar(emoji)
+                ?? throw new ConversationManagementException(422, "Reacao invalida: use um emoji.", "CHAT_REACTION_INVALID");
+            if (_envios == null || _reacoes == null || !await _envios.DisponivelAsync())
+                throw new ConversationManagementException(503, "Reacoes ainda nao estao disponiveis.");
+            var controle = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
+            EnsureNotClosed(controle);
+            if (!StatusHumanos.Contains(controle.Status) || !controle.CanManualReply)
+            {
+                if (string.Equals(controle.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
+                    throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
+                throw new ConversationManagementException(409, "Reagir so e permitido em atendimento humano aberto.");
+            }
+            var (existe, provedor) = await _envios.CitavelAsync(idEstabelecimento, controle.ConversationId, mensagemId);
+            if (!existe) throw new ConversationManagementException(404, "Mensagem nao encontrada nesta conversa.");
+            if (provedor == null) throw new ConversationManagementException(422, "Esta mensagem nao permite reacao no WhatsApp.", "CHAT_REACTION_INVALID");
+            await SendOperationalReactionAsync(requestedConversationId, idEstabelecimento, provedor, limpo);
+            await _reacoes.DaLojaAsync(idEstabelecimento, mensagemId, actorUserId ?? 0, actorName, limpo);
+            return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
         }
 
         /// <summary>
