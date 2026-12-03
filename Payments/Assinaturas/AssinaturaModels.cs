@@ -40,7 +40,13 @@ namespace APIBack.Payments.Assinaturas
         /// <summary>Tentativa de upgrade ou extra: depois disto, sem pagamento, ela some.</summary>
         DateTimeOffset? ExpiraEm = null,
         /// <summary>Está contando como dívida agora (mensalidade vencida, ou a dívida somada na volta).</summary>
-        bool ContaComoDivida = false);
+        bool ContaComoDivida = false,
+        /// <summary>Isenta: o valor que a cobranca tinha (Valor fica 0) e por que foi isentada.</summary>
+        decimal? ValorOriginal = null, string? IsentaMotivo = null,
+        /// <summary>Isenta de mensalidade futura e ainda nao vencida: a Gestao pode desfazer.</summary>
+        bool PodeDesfazerIsencao = false,
+        /// <summary>Baixa manual: pix_direto | dinheiro | transferencia | outro, e a observacao de quem deu a baixa.</summary>
+        string? Forma = null, string? Observacao = null);
 
     public sealed record PlanoResumoDto(string Chave, string Nome, string? Cor, string? Icone);
 
@@ -188,6 +194,35 @@ namespace APIBack.Payments.Assinaturas
 
     public sealed class BaixaManualRequest
     {
+        public string? Motivo { get; set; }
+        /// <summary>pix_direto | dinheiro | transferencia | outro. Sem forma, a baixa vale como antes.</summary>
+        public string? Forma { get; set; }
+        /// <summary>Dia (AAAA-MM-DD) ou data e hora (ISO 8601) em que o dinheiro entrou. Sem data, vale agora. Nao pode ser futura.</summary>
+        public string? PagoEm { get; set; }
+        public string? Observacao { get; set; }
+    }
+
+    public static class FormasDeBaixa
+    {
+        public const string PixDireto = "pix_direto", Dinheiro = "dinheiro", Transferencia = "transferencia", Outro = "outro";
+        public static readonly string[] Todas = { PixDireto, Dinheiro, Transferencia, Outro };
+
+        public static string Nome(string? forma) => forma switch
+        {
+            PixDireto => "pix direto",
+            Dinheiro => "dinheiro",
+            Transferencia => "transferência",
+            Outro => "outra forma",
+            _ => string.Empty
+        };
+    }
+
+    /// <summary>Resposta de "encerrar o teste agora": a situacao nova, o plano que passou a valer e a primeira cobranca (se ficou em aberto).</summary>
+    public sealed record EncerrarTesteDto(string Situacao, string Plano, string PlanoNome, Guid? CobrancaId);
+
+    public sealed class IsentarCobrancaRequest
+    {
+        /// <summary>De 3 a 200 caracteres.</summary>
         public string? Motivo { get; set; }
     }
 

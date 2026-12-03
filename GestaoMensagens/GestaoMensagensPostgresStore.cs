@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Atendimento;
 using APIBack.Atendimento.Templates;
 using Dapper;
@@ -48,20 +49,78 @@ confirmado_por AS ConfirmadoPor, confirmado_em AS ConfirmadoEm, enviado_em AS En
             await using var cx = await _db.OpenConnectionAsync(ct);
             if (alvo.Tipo == "loja")
             {
-                var linhas = await cx.QueryAsync<(int Id, string? Nome, string? Telefone)>(new CommandDefinition(@"
-SELECT DISTINCT u.id, u.nome, u.telefone_e164
+                var linhas = await cx.QueryAsync<(int Id, string? Nome, string? Telefone, string? Papel)>(new CommandDefinition(@"
+SELECT u.id, u.nome, u.telefone_e164,
+       CASE WHEN bool_or(uemp.tipo_acesso::text IN ('dono', 'gerente_empresa')) THEN 'dono'
+            WHEN bool_or(ue.tipo_acesso::text = 'gerente_estabelecimento') THEN 'gerente' END
   FROM usuario u
   JOIN usuario_estabelecimentos ue ON ue.id_usuario = u.id
+  JOIN estabelecimentos e ON e.id = ue.id_estabelecimento
+  LEFT JOIN usuario_empresas uemp ON uemp.id_empresa = e.id_empresa AND uemp.id_usuario = u.id
+                                 AND COALESCE(uemp.ativo, TRUE) = TRUE AND COALESCE(uemp.status, 'ativo') = 'ativo'
  WHERE ue.id_estabelecimento = @Loja AND u.deleted_at IS NULL
    AND COALESCE(ue.ativo, TRUE) = TRUE AND LOWER(COALESCE(ue.status, 'ativo')) = 'ativo'
    AND LOWER(COALESCE(ue.tipo_acesso, '')) <> 'motoboy'
+ GROUP BY u.id, u.nome, u.telefone_e164
  ORDER BY u.nome", new { Loja = alvo.LojaId }, cancellationToken: ct));
-                return linhas.Select(l => new ContatoAlvo(l.Id.ToString(), l.Nome ?? $"Usuario {l.Id}", l.Telefone, GestaoMensagensRegras.TelefoneValido(l.Telefone))).ToList();
+                var lista = linhas.Select(l => new ContatoAlvo(l.Id.ToString(), l.Nome ?? $"Usuario {l.Id}", l.Telefone, GestaoMensagensRegras.TelefoneValido(l.Telefone),
+                    l.Papel, OrigensContato.Usuario)).ToList();
+                var chaves = lista.Select(c => GestaoMensagensRegras.ChaveTelefone(c.TelefoneE164)).Where(k => k != null).ToHashSet();
+                foreach (var g in await ContatosDaGestaoAsync(cx, alvo.LojaId!.Value, ct))
+                    if (!chaves.Contains(GestaoMensagensRegras.ChaveTelefone(g.TelefoneE164))) lista.Add(g);
+                return lista;
             }
             var lead = await cx.QueryFirstOrDefaultAsync<(string? Nome, string? Telefone)?>(new CommandDefinition(
                 "SELECT COALESCE(NULLIF(decisor, ''), nome_empresa), whatsapp_e164 FROM crm_oportunidade WHERE id = @Id", new { Id = alvo.OportunidadeId }, cancellationToken: ct));
             return lead == null ? Array.Empty<ContatoAlvo>()
                 : new[] { new ContatoAlvo("principal", lead.Value.Nome ?? alvo.Nome, lead.Value.Telefone, GestaoMensagensRegras.TelefoneValido(lead.Value.Telefone)) };
+        }
+
+        /// <summary>Contatos salvos pela ficha. Sem a migracao (tabela ausente) a lista segue so com os usuarios.</summary>
+        private static async Task<IReadOnlyList<ContatoAlvo>> ContatosDaGestaoAsync(NpgsqlConnection cx, Guid lojaId, CancellationToken ct)
+        {
+            try
+            {
+                var linhas = await cx.QueryAsync<(Guid Id, string Nome, string Papel, string Telefone)>(new CommandDefinition(@"
+SELECT id, nome, papel, telefone_e164 FROM gestao_contatos_loja
+ WHERE estabelecimento_id = @Loja AND removido_em IS NULL ORDER BY nome, criado_em", new { Loja = lojaId }, cancellationToken: ct));
+                return linhas.Select(l => Contato(l.Id, l.Nome, l.Papel, l.Telefone)).ToList();
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            {
+                return Array.Empty<ContatoAlvo>();
+            }
+        }
+
+        private static ContatoAlvo Contato(Guid id, string nome, string papel, string telefone) =>
+            new($"{OrigensContato.PrefixoId}{id}", nome, telefone, GestaoMensagensRegras.TelefoneValido(telefone), papel, OrigensContato.Gestao);
+
+        public async Task<ContatoAlvo?> SalvarContatoAsync(Guid lojaId, string nome, string papel, string telefoneE164, int autorUsuarioId, CancellationToken ct)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var id = Guid.NewGuid();
+            var gravou = await cx.ExecuteAsync(new CommandDefinition(@"
+INSERT INTO gestao_contatos_loja (id, estabelecimento_id, nome, papel, telefone_e164, telefone_chave, criado_por)
+VALUES (@Id, @Loja, @Nome, @Papel, @Telefone, @Chave, @Autor)
+ON CONFLICT DO NOTHING", new
+            {
+                Id = id, Loja = lojaId, Nome = nome, Papel = papel, Telefone = telefoneE164, Chave = GestaoMensagensRegras.ChaveTelefone(telefoneE164) ?? new string(telefoneE164.Where(char.IsDigit).ToArray()), Autor = autorUsuarioId
+            }, cancellationToken: ct)) == 1;
+            if (!gravou) return null;
+            await JornadaDaLoja.RegistrarAsync(cx, null, lojaId, autorUsuarioId, $"Contato novo: {nome} ({papel})", null, ct);
+            return Contato(id, nome, papel, telefoneE164);
+        }
+
+        public async Task<string?> RemoverContatoAsync(Guid lojaId, Guid contatoId, int autorUsuarioId, CancellationToken ct)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var nome = await cx.ExecuteScalarAsync<string?>(new CommandDefinition(@"
+UPDATE gestao_contatos_loja SET removido_em = NOW(), removido_por = @Autor
+ WHERE id = @Id AND estabelecimento_id = @Loja AND removido_em IS NULL RETURNING nome",
+                new { Id = contatoId, Loja = lojaId, Autor = autorUsuarioId }, cancellationToken: ct));
+            if (nome == null) return null;
+            await JornadaDaLoja.RegistrarAsync(cx, null, lojaId, autorUsuarioId, $"Contato tirado: {nome}", null, ct);
+            return nome;
         }
 
         public async Task<IReadOnlyList<CanalGestao>> CanaisAsync(CancellationToken ct)

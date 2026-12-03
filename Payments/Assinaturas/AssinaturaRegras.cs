@@ -44,6 +44,8 @@ namespace APIBack.Payments.Assinaturas
         public const string Processando = "processando";
         public const string Paga = "paga";
         public const string Cancelada = "cancelada";
+        /// <summary>A Gestao dispensou a cobranca: Valor fica 0, ValorOriginal guarda o que era e o motivo e obrigatorio.</summary>
+        public const string Isenta = "isenta";
 
         public static bool EmAberto(string s) => s is Aberta or Processando;
     }

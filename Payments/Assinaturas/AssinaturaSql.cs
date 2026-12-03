@@ -97,6 +97,13 @@ namespace APIBack.Payments.Assinaturas
         public string? CancelamentoMotivo { get; set; }
         public int Versao { get; set; }
         public DateTimeOffset CreatedAt { get; set; }
+        /// <summary>Valor que a cobranca tinha antes de ser isentada (a isenta fica com valor 0).</summary>
+        public decimal? ValorOriginal { get; set; }
+        public string? IsentaMotivo { get; set; }
+        public DateTimeOffset? IsentaEm { get; set; }
+        /// <summary>Baixa manual: pix_direto | dinheiro | transferencia | outro.</summary>
+        public string? BaixaForma { get; set; }
+        public string? BaixaObservacao { get; set; }
 
         public MensalidadeAberta Mensalidade() => new(Id, Valor, Vencimento, DividaValor, DividaDesde);
     }
@@ -156,7 +163,7 @@ mudanca_pedida_em, cancelamento_solicitado_em, cancelamento_por, cancelamento_mo
 
         public const string ColunasCobranca = @"id, id_estabelecimento, tipo, id_assinatura, id_ciclo, id_compra, descricao, valor, vencimento, status, meio, emissao,
 id_intent_atual, mp_payment_id, pago_em, pago_via, valor_pago, valor_excedente, detalhe::text AS detalhe, expira_em, divida_valor, divida_desde,
-cancelamento_motivo, versao, created_at";
+cancelamento_motivo, versao, created_at, valor_original, isenta_motivo, isenta_em, baixa_forma, baixa_observacao";
 
         public const string ColunasCiclo = "id, id_assinatura, id_estabelecimento, numero, plano_chave, periodicidade, preco, inicio, fim, status, aplicado_em";
 
@@ -302,7 +309,7 @@ ON CONFLICT (id_estabelecimento, chave) DO NOTHING", new { Loja = loja, Cob = co
         /// </summary>
         public static async Task<EfeitoPagamento> ConfirmarPagamentoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid cobrancaId, decimal valor, string via,
             Guid? intentId, long? mpPaymentId, string ator, int? usuarioId, CancellationToken ct, long? mpAuthorizedPaymentId = null,
-            decimal? valorDaTentativa = null)
+            decimal? valorDaTentativa = null, string? isencaoMotivo = null)
         {
             var c = await CobrancaAsync(cx, tx, cobrancaId, true, ct);
             if (c == null) return new EfeitoPagamento(false, false, 0);
@@ -326,18 +333,31 @@ ON CONFLICT (id_estabelecimento, chave) DO NOTHING", new { Loja = loja, Cob = co
             var aMais = via == "mp_recorrente" && valor > c.Valor ? valor - c.Valor : 0;
             valor -= aMais;
 
-            await cx.ExecuteAsync(new CommandDefinition(@"
+            if (isencaoMotivo != null)
+            {
+                // Isencao: a divida some, nao entra dinheiro. Tudo o que a quitacao liberaria (ciclo, extra, liberacao) segue igual, sem aviso de pagamento.
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE comercial_cobranca SET status = 'isenta', valor_original = valor, valor = 0, valor_pago = 0, isenta_motivo = @Motivo, isenta_por = @U, isenta_em = NOW(),
+       id_intent_atual = NULL, versao = versao + 1, updated_at = NOW()
+ WHERE id = @Id", new { c.Id, Motivo = isencaoMotivo, U = usuarioId }, tx, cancellationToken: ct));
+                await PagamentoAuditoria.RegistrarAsync(cx, tx, c.IdEstabelecimento, "comercial_cobranca", c.Id.ToString(), "isenta", ator, usuarioId,
+                    new { motivo = isencaoMotivo, valorOriginal = c.Valor, tipo = c.Tipo }, ct);
+            }
+            else
+            {
+                await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE comercial_cobranca SET status = 'paga', pago_em = NOW(), pago_via = @Via, valor_pago = @V, meio = COALESCE(meio, @Meio),
        id_intent_atual = COALESCE(@Intent, id_intent_atual), mp_payment_id = COALESCE(@Mp, mp_payment_id),
        mp_authorized_payment_id = COALESCE(@Auth, mp_authorized_payment_id), versao = versao + 1, updated_at = NOW()
  WHERE id = @Id", new
-            {
-                Via = via, V = valor, Meio = via == "manual" ? "manual" : null, Intent = intentId, Mp = mpPaymentId, Auth = mpAuthorizedPaymentId, c.Id
-            }, tx, cancellationToken: ct));
-            await PagamentoAuditoria.RegistrarAsync(cx, tx, c.IdEstabelecimento, "comercial_cobranca", c.Id.ToString(), "paga", ator, usuarioId,
-                new { valor, via, intentId, mpPaymentId, tipo = c.Tipo }, ct);
-            await AvisarAsync(cx, tx, c.IdEstabelecimento, c.Id, $"{c.Id:N}:paga", "pagamento_confirmado",
-                $"Pagamento de {Proporcional.Brl(valor)} confirmado: {c.Descricao}.", ct);
+                {
+                    Via = via, V = valor, Meio = via == "manual" ? "manual" : null, Intent = intentId, Mp = mpPaymentId, Auth = mpAuthorizedPaymentId, c.Id
+                }, tx, cancellationToken: ct));
+                await PagamentoAuditoria.RegistrarAsync(cx, tx, c.IdEstabelecimento, "comercial_cobranca", c.Id.ToString(), "paga", ator, usuarioId,
+                    new { valor, via, intentId, mpPaymentId, tipo = c.Tipo }, ct);
+                await AvisarAsync(cx, tx, c.IdEstabelecimento, c.Id, $"{c.Id:N}:paga", "pagamento_confirmado",
+                    $"Pagamento de {Proporcional.Brl(valor)} confirmado: {c.Descricao}.", ct);
+            }
             if (aMais > 0)
                 await RegistrarExcedenteAsync(cx, tx, c, aMais, new { aMais, via, mpPaymentId }, $"amais:{mpPaymentId}", ator, usuarioId, ct);
 

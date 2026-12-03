@@ -25,8 +25,8 @@ namespace APIBack.Controllers
         public Task<IActionResult> Canais() => Executar((ator, ct) => _service.CanaisAsync(ator, ct));
 
         [HttpGet("api/gestao/mensagens/opcoes")]
-        public Task<IActionResult> Opcoes([FromQuery] Guid? lojaId, [FromQuery] Guid? oportunidadeId, [FromQuery] string? contatoId) =>
-            Executar((ator, ct) => _service.OpcoesAsync(ator, lojaId, oportunidadeId, contatoId, ct));
+        public Task<IActionResult> Opcoes([FromQuery] Guid? lojaId, [FromQuery] Guid? oportunidadeId, [FromQuery] string? contatoId, [FromQuery] string? telefone) =>
+            Executar((ator, ct) => _service.OpcoesAsync(ator, lojaId, oportunidadeId, contatoId, ct, telefone));
 
         [HttpGet("api/gestao/mensagens")]
         public Task<IActionResult> Historico([FromQuery] Guid? lojaId, [FromQuery] Guid? oportunidadeId) =>
@@ -39,6 +39,20 @@ namespace APIBack.Controllers
         /// <summary>WhatsApp pessoal sem Meta: quem enviou por fora confirma. Vira "enviado por fora", sem recibo.</summary>
         [HttpPost("api/gestao/mensagens/{id:guid}/confirmar-envio-externo")]
         public Task<IActionResult> ConfirmarExterno(Guid id) => Executar((ator, ct) => _service.ConfirmarEnvioExternoAsync(ator, id, ct));
+
+        /// <summary>Salva um numero como contato da loja (nome, papel e telefone). 409 CONTATO_EXISTE se o numero ja e de alguem da loja.</summary>
+        [HttpPost("api/gestao/estabelecimentos/{id:guid}/contatos")]
+        public Task<IActionResult> SalvarContato(Guid id, [FromBody] SalvarContatoRequest? request) =>
+            Executar((ator, ct) => _service.SalvarContatoAsync(ator, id, request, ct));
+
+        /// <summary>Tira da lista um contato salvo pela Gestao (id "g:..."). Usuario da loja responde 400.</summary>
+        [HttpDelete("api/gestao/estabelecimentos/{id:guid}/contatos/{contatoId}")]
+        public Task<IActionResult> RemoverContato(Guid id, string contatoId) =>
+            Executar(async (ator, ct) =>
+            {
+                await _service.RemoverContatoAsync(ator, id, contatoId, ct);
+                return new { removido = true };
+            });
 
         private async Task<IActionResult> Executar<T>(Func<AtorGestao, CancellationToken, Task<T>> operacao)
         {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Acompanhamento.Fases;
@@ -22,7 +23,19 @@ namespace APIBack.Service
         IReadOnlyList<string> LigadosPelaGestao, IReadOnlyList<string> DesligadosPelaGestao, string Fase, string ListaVigente,
         IReadOnlyList<string> DoTeste, bool TestePersonalizado, DateTimeOffset? FaseDesde, DateTimeOffset? FaseAte, string? ProximaFase,
         string? PlanoNome, DateTimeOffset? TesteConfirmadoEm, string ConjuntoSugerido, IReadOnlyList<ConjuntoDeModulos> Conjuntos,
-        IReadOnlyList<string> Entra, IReadOnlyList<string> Sai, IReadOnlyList<FuncaoDaLojaDto> Funcoes, string? UsoDoTeste);
+        IReadOnlyList<string> Entra, IReadOnlyList<string> Sai, IReadOnlyList<FuncaoDaLojaDto> Funcoes, string? UsoDoTeste,
+        /// <summary>Modulos que a loja tem como extra (liberacao da Gestao ou compra), com ate quando, quanto e se e cobrado.</summary>
+        IReadOnlyList<ExtraDaLojaDto>? Extras = null,
+        /// <summary>Modulo do plano que a Gestao desligou de proposito, com o motivo, quem e quando. So o que continua desligado.</summary>
+        IReadOnlyList<MotivoDesligadoDto>? MotivosDesligado = null,
+        /// <summary>Quantas vezes a loja usou cada modulo que sai no fim do teste. Vazio: a plataforma ainda nao mede uso por modulo.</summary>
+        IReadOnlyList<UsoNoTesteDto>? UsoNoTeste = null);
+
+    public sealed record ExtraDaLojaDto(string Modulo, DateTimeOffset? Ate, decimal Valor, bool Cobrado);
+
+    public sealed record MotivoDesligadoDto(string Modulo, string Motivo, string? Por, DateTimeOffset? Em);
+
+    public sealed record UsoNoTesteDto(string Modulo, int Vezes);
 
     public sealed record ConjuntoDeModulos(string Chave, string Nome, IReadOnlyList<string> Modulos);
 
@@ -118,6 +131,7 @@ namespace APIBack.Service
     public sealed class ModulosDaLojaService : IModulosDaLojaService
     {
         public const string CodigoInvalido = "MODULO_INVALIDO";
+        public const string CodigoMotivoObrigatorio = "MOTIVO_OBRIGATORIO";
         public const string CodigoExigido = "MODULO_EXIGIDO";
         public const string CodigoFuncaoInvalida = "FUNCAO_INVALIDA";
         public const string CodigoConjuntoInvalido = "CONJUNTO_INVALIDO";
@@ -143,7 +157,66 @@ namespace APIBack.Service
         public async Task<ModulosDaLojaDto> ObterAsync(Guid loja, CancellationToken ct = default)
         {
             await using var cx = await _db.OpenConnectionAsync(ct);
-            return Montar(await LerComFaseAsync(cx, null, loja, ct));
+            var linha = await LerComFaseAsync(cx, null, loja, ct);
+            return await CompletarAsync(cx, null, loja, linha, Montar(linha), ct);
+        }
+
+        /// <summary>Extras, motivos de desligamento e uso no teste: o que a ficha da loja mostra alem das listas.</summary>
+        private static async Task<ModulosDaLojaDto> CompletarAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, Guid loja, Linha linha, ModulosDaLojaDto dto, CancellationToken ct)
+        {
+            var extras = new List<ExtraDaLojaDto>();
+            if (await AcompanhamentoSql.TabelaExisteAsync(cx, tx, "comercial_liberacao", ct))
+            {
+                var liberados = await cx.QueryAsync<(string Chave, DateTime? Ate, decimal Valor, string Condicao)>(new CommandDefinition(@"
+SELECT chave, valido_ate, preco_cobrado, condicao FROM comercial_liberacao
+ WHERE id_estabelecimento = @Loja AND tipo = 'modulo' AND lista = 'plano' AND situacao IN ('ativa', 'aguardando_pagamento')
+ ORDER BY criada_em", new { Loja = loja }, tx, cancellationToken: ct));
+                extras.AddRange(liberados.Select(l => new ExtraDaLojaDto(NomeDoModulo(l.Chave) ?? l.Chave, Utc(l.Ate), l.Valor, l.Condicao != "cortesia" && l.Valor > 0)));
+            }
+            // Compra de extra feita pela propria loja (ou criada sem liberacao): so as que nenhuma liberacao ja explica.
+            var temLiberacao = await AcompanhamentoSql.TabelaExisteAsync(cx, tx, "comercial_liberacao", ct);
+            var compras = await cx.QueryAsync<(string[] Modulos, DateTime? Fim, decimal Valor, bool Cortesia)>(new CommandDefinition($@"
+SELECT modulos_ativos::text[], vigencia_fim, valor_total, cortesia FROM compra_extra ce
+ WHERE ce.id_estabelecimento = @Loja AND ce.status = 'ativa' AND ce.vigencia_fim > NOW() AND cardinality(ce.modulos_ativos) > 0
+   {(temLiberacao ? "AND NOT EXISTS (SELECT 1 FROM comercial_liberacao l WHERE l.id_compra = ce.id)" : string.Empty)}
+ ORDER BY ce.created_at", new { Loja = loja }, tx, cancellationToken: ct));
+            foreach (var c in compras)
+                foreach (var m in Comerciais(c.Modulos))
+                    extras.Add(new ExtraDaLojaDto(m, Utc(c.Fim), c.Valor, !c.Cortesia && c.Valor > 0));
+
+            return dto with { Extras = extras, MotivosDesligado = await MotivosAsync(cx, tx, linha, ct), UsoNoTeste = Array.Empty<UsoNoTesteDto>() };
+        }
+
+        private static async Task<IReadOnlyList<MotivoDesligadoDto>> MotivosAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, Linha linha, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(linha.MotivosJson)) return Array.Empty<MotivoDesligadoDto>();
+            var lidos = new List<(string Chave, string Motivo, int? Por, DateTimeOffset? Em)>();
+            try
+            {
+                using var doc = JsonDocument.Parse(linha.MotivosJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return Array.Empty<MotivoDesligadoDto>();
+                foreach (var p in doc.RootElement.EnumerateObject())
+                {
+                    if (!linha.Desligados.Contains(p.Name, StringComparer.OrdinalIgnoreCase) || p.Value.ValueKind != JsonValueKind.Object) continue;
+                    var motivo = p.Value.TryGetProperty("motivo", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(motivo)) continue;
+                    int? por = p.Value.TryGetProperty("por", out var u) && u.ValueKind == JsonValueKind.Number && u.TryGetInt32(out var id) ? id : null;
+                    DateTimeOffset? em = p.Value.TryGetProperty("em", out var e) && e.ValueKind == JsonValueKind.String
+                        && DateTimeOffset.TryParse(e.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var data) ? data : null;
+                    lidos.Add((p.Name, motivo!, por, em));
+                }
+            }
+            catch (JsonException)
+            {
+                return Array.Empty<MotivoDesligadoDto>();
+            }
+            if (lidos.Count == 0) return Array.Empty<MotivoDesligadoDto>();
+            var ids = lidos.Where(l => l.Por.HasValue).Select(l => l.Por!.Value).Distinct().ToArray();
+            var nomes = ids.Length == 0 ? new Dictionary<int, string>()
+                : (await cx.QueryAsync<(int Id, string? Nome)>(new CommandDefinition("SELECT id, COALESCE(nome, email) FROM usuario WHERE id = ANY(@Ids)", new { Ids = ids }, tx, cancellationToken: ct)))
+                    .ToDictionary(x => x.Id, x => x.Nome ?? "Equipe");
+            return lidos.Select(l => new MotivoDesligadoDto(Nomes(new[] { l.Chave }).FirstOrDefault() ?? l.Chave, l.Motivo,
+                l.Por.HasValue ? nomes.GetValueOrDefault(l.Por.Value, "Equipe") : null, l.Em)).ToList();
         }
 
         public async Task<ModulosDaMinhaLojaDto> ObterDaLojaAsync(Guid loja, CancellationToken ct = default)
@@ -236,7 +309,8 @@ UPDATE estabelecimentos
             await cx.ExecuteAsync(new CommandDefinition(
                 "INSERT INTO gestao_acao_log (usuario_id, estabelecimento_id, acao, detalhe) VALUES (@U, @Loja, @Acao, @Detalhe)",
                 new { U = usuarioId, Loja = loja, Acao = acao, Detalhe = detalhe }, tx, cancellationToken: ct));
-            var depois = Montar(await LerComFaseAsync(cx, tx, loja, ct));
+            var linhaDepois = await LerComFaseAsync(cx, tx, loja, ct);
+            var depois = await CompletarAsync(cx, tx, loja, linhaDepois, Montar(linhaDepois), ct);
             await tx.CommitAsync(ct);
             _acesso?.InvalidateEstablishment(loja);
             _cache.Remove(SituacaoComercialService.CacheKey(loja));
@@ -260,15 +334,34 @@ UPDATE estabelecimentos
                 ?? throw new ModuloDaLojaException(422, CodigoInvalido, "Módulo desconhecido.");
 
             var pedida = ListaPedida(pedido.Lista);
+            var motivo = string.IsNullOrWhiteSpace(pedido.Motivo) ? null : pedido.Motivo.Trim();
 
             return await MudarAsync(loja, usuarioId, pedido.Ligado ? "modulo_ligado" : "modulo_desligado", async (cx, tx, atual) =>
             {
                 var lista = pedida.Length > 0 ? pedida : Vigente(atual);
+                var nome = Nomes(new[] { chave }).FirstOrDefault() ?? chave;
+                var doPlano = lista == ListaPlano && atual.DoPlano.Contains(chave, StringComparer.OrdinalIgnoreCase);
+                var estavaDesligado = atual.Desligados.Contains(chave, StringComparer.OrdinalIgnoreCase);
+                // Tirar do cliente algo que ele paga no plano nao se faz sem dizer por que.
+                if (!pedido.Ligado && doPlano && (motivo == null || motivo.Length < 3))
+                    throw new ModuloDaLojaException(400, CodigoMotivoObrigatorio, $"Diga por que {nome} está sendo desligado, mesmo sendo do plano (ao menos 3 letras).");
+                if (motivo is { Length: > 300 }) motivo = motivo[..300];
+
                 if (lista == ListaTeste)
                     await AlterarTesteAsync(cx, tx, loja, atual, chave, pedido.Ligado, ct);
                 else
-                    await AlterarPlanoAsync(cx, tx, loja, atual, chave, pedido.Ligado, ct);
-                return Detalhe(Nomes(new[] { chave }).FirstOrDefault() ?? chave, lista, pedido.Motivo);
+                    await AlterarPlanoAsync(cx, tx, loja, atual, chave, pedido.Ligado, ct, doPlano && !pedido.Ligado ? motivo : null, usuarioId);
+
+                var onde = lista == ListaTeste ? "no teste" : null;
+                var (titulo, detalhe) = (pedido.Ligado, doPlano, estavaDesligado) switch
+                {
+                    (false, true, _) => ($"{nome} desligado, mesmo sendo do plano", motivo),
+                    (false, _, _) => ($"{nome} desligado", JornadaDaLoja.Juntar(onde, motivo)),
+                    (true, _, true) => ($"{nome} religado", JornadaDaLoja.Juntar(onde, motivo)),
+                    _ => ($"{nome} ligado", JornadaDaLoja.Juntar(onde, motivo)),
+                };
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, titulo, detalhe, ct);
+                return Detalhe(nome, lista, pedido.Motivo);
             }, ct);
         }
 
@@ -392,7 +485,7 @@ UPDATE estabelecimentos SET modulos_teste = CAST(@Teste AS text[])::modulo_enum[
         }
 
         private static async Task AlterarPlanoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, Linha atual, string chave,
-            bool ligar, CancellationToken ct)
+            bool ligar, CancellationToken ct, string? motivoDesligado = null, int? usuarioId = null)
         {
             var ativos = new HashSet<string>(atual.Ativos, StringComparer.OrdinalIgnoreCase);
             var doPlano = new HashSet<string>(atual.DoPlano, StringComparer.OrdinalIgnoreCase);
@@ -425,6 +518,18 @@ UPDATE estabelecimentos
        modulos_ativos = CAST(@Ativos AS text[])::modulo_enum[], data_atualizacao = NOW()
  WHERE id = @Loja", new { Loja = loja, Ligados = ligados.ToArray(), Desligados = desligados.ToArray(), Ativos = ativos.ToArray() },
                 tx, cancellationToken: ct));
+
+            // O motivo de ter desligado algo do plano fica guardado; religar (ou desligar o que nao era do plano) apaga o aviso.
+            if (motivoDesligado != null)
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE estabelecimentos
+   SET modulos_desligados_motivo = (COALESCE(modulos_desligados_motivo, '{}'::jsonb) - @Chave::text)
+       || jsonb_build_object(@Chave::text, jsonb_build_object('motivo', @Motivo::text, 'por', @Por::int, 'em', NOW()))
+ WHERE id = @Loja", new { Loja = loja, Chave = chave, Motivo = motivoDesligado, Por = usuarioId }, tx, cancellationToken: ct));
+            else if (!string.IsNullOrWhiteSpace(atual.MotivosJson) && atual.MotivosJson != "{}")
+                await cx.ExecuteAsync(new CommandDefinition(
+                    "UPDATE estabelecimentos SET modulos_desligados_motivo = COALESCE(modulos_desligados_motivo, '{}'::jsonb) - @Chave::text WHERE id = @Loja",
+                    new { Loja = loja, Chave = chave }, tx, cancellationToken: ct));
         }
 
         private sealed class Linha
@@ -450,6 +555,7 @@ UPDATE estabelecimentos
             public string? PlanoDaProposta { get; set; }
             public string? PlanoNome { get; set; }
             public string? Caminho { get; set; }
+            public string? MotivosJson { get; set; }
         }
 
         private static async Task<Linha> LerAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, Guid loja, bool travar, CancellationToken ct) =>
@@ -469,7 +575,8 @@ SELECT e.situacao_comercial AS Situacao,
        e.funcoes_desligadas_teste AS FuncoesTeste, e.funcoes_desligadas_plano AS FuncoesPlano,
        e.operacao_iniciada_em AS OperacaoIniciadaEm, e.teste_termina_em AS TesteTerminaEm, e.bloqueado_em AS BloqueadoEm,
        COALESCE(to_jsonb(e) ->> 'data_criacao', to_jsonb(e) ->> 'created_at')::timestamptz AS CriadaEm,
-       e.plano_comercial AS Plano
+       e.plano_comercial AS Plano,
+       (to_jsonb(e) -> 'modulos_desligados_motivo')::text AS MotivosJson
   FROM estabelecimentos e
  WHERE e.id = @Loja" + (travar ? " FOR UPDATE OF e" : string.Empty), new { Loja = loja }, tx, cancellationToken: ct))
             ?? throw new ModuloDaLojaException(404, "ESTABELECIMENTO_NAO_ENCONTRADO", "Estabelecimento não encontrado.");

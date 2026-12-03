@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Extensions;
 using APIBack.Payments.Controllers;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Payments.MercadoPago;
 using APIBack.Service;
 using APIBack.Service.Interface;
@@ -303,6 +304,12 @@ VALUES (@Id, @Loja, @Tipo, @Chave, @Nome, @Lista, @Normal, @Cobrado, @Condicao, 
                 var resumo = $"{nome} · {condicao} {Proporcional.Brl(cobrado)}{(recorrente ? " por mês" : "")}{(ativa ? "" : ", libera após pagar")}";
                 await LiberacoesSql.HistoricoAsync(cx, tx, id, usuarioId, "Liberação criada: " + resumo + ".", ct);
                 await GestaoAssinaturaService.RegistrarAsync(cx, tx, loja, usuarioId, "liberacao_criada", r.Motivo, resumo, ct);
+                // Historico da ficha: "Liberado como extra: Financeiro · R$ 49/mês" ou "· sem cobrança".
+                var preco = cobrado == 0 ? "sem cobrança" : $"{JornadaCobranca.Reais(cobrado)}{(recorrente ? "/mês" : "")}";
+                var (tituloJornada, detalheJornada) = tipo == TiposLiberacao.Plano ? ($"Condição especial no plano {nome}", preco)
+                    : lista == ModulosDaLojaService.ListaTeste ? ($"Liberado no teste: {nome}", (string?)null)
+                    : ($"Liberado como extra: {nome}", preco);
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, tituloJornada, detalheJornada, ct);
                 await tx.CommitAsync(ct);
             }
             await LimparAsync(loja, ct);
@@ -515,6 +522,7 @@ ON CONFLICT DO NOTHING", new
                 var resumo = $"{l.Nome} · preço {(reduzir ? "reduzido" : "mantido")}";
                 await LiberacoesSql.HistoricoAsync(cx, tx, id, usuarioId, $"Removida ({(reduzir ? "reduzir" : "manter")} o preço).", ct);
                 await GestaoAssinaturaService.RegistrarAsync(cx, tx, loja, usuarioId, "liberacao_removida", r.Motivo, resumo, ct);
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, $"Liberação removida: {l.Nome}", r.Motivo, ct);
                 await tx.CommitAsync(ct);
             }
             await LimparAsync(loja, ct);

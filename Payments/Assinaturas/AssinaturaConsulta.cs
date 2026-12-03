@@ -87,8 +87,8 @@ SELECT {AssinaturaSql.ColunasCobranca} FROM comercial_cobranca
             var ciclos = (await cx.QueryAsync<CicloDaLoja>(new CommandDefinition(@"
 SELECT ci.id, ci.id_assinatura, ci.numero, ci.plano_chave, ci.periodicidade, ci.preco, ci.fim, ci.status,
        EXISTS (SELECT 1 FROM comercial_cobranca c WHERE c.id_ciclo = ci.id AND c.tipo = 'ciclo' AND c.status = 'paga') AS tem_pagamento,
-       EXISTS (SELECT 1 FROM comercial_cobranca c WHERE c.id_ciclo = ci.id AND c.tipo = 'ciclo' AND c.status = 'cancelada'
-                AND c.cancelamento_motivo = 'gestao') AS dispensado
+       EXISTS (SELECT 1 FROM comercial_cobranca c WHERE c.id_ciclo = ci.id AND c.tipo = 'ciclo'
+                AND ((c.status = 'cancelada' AND c.cancelamento_motivo = 'gestao') OR c.status = 'isenta')) AS dispensado
   FROM assinatura_ciclo ci JOIN assinatura a ON a.id = ci.id_assinatura
  WHERE ci.id_assinatura = ANY(@Ids) AND ci.status <> 'cancelado'
    AND ci.numero >= COALESCE((SELECT x.numero FROM assinatura_ciclo x WHERE x.id = a.id_ciclo_atual), 0)

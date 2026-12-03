@@ -14,6 +14,10 @@ namespace APIBack.GestaoMensagens
     {
         Task<AlvoMensagem?> ObterAlvoAsync(Guid? lojaId, Guid? oportunidadeId, CancellationToken ct);
         Task<IReadOnlyList<ContatoAlvo>> ContatosAsync(AlvoMensagem alvo, CancellationToken ct);
+        /// <summary>Grava o contato (e a linha no Historico da ficha). Nulo = o numero ja existe entre os contatos ativos da loja.</summary>
+        Task<ContatoAlvo?> SalvarContatoAsync(Guid lojaId, string nome, string papel, string telefoneE164, int autorUsuarioId, CancellationToken ct);
+        /// <summary>Exclusao logica. Devolve o nome de quem saiu, ou nulo se nao havia contato ativo com esse id nessa loja.</summary>
+        Task<string?> RemoverContatoAsync(Guid lojaId, Guid contatoId, int autorUsuarioId, CancellationToken ct);
         /// <summary>Numeros da Gestao ativos, com o estado atual do canal na Meta e quem pode enviar.</summary>
         Task<IReadOnlyList<CanalGestao>> CanaisAsync(CancellationToken ct);
         /// <summary>Ultima mensagem recebida neste numero deste contato (base da janela de 24 h).</summary>
@@ -58,7 +62,10 @@ namespace APIBack.GestaoMensagens
     public interface IGestaoMensagensService
     {
         Task<IReadOnlyList<CanalGestaoDto>> CanaisAsync(AtorGestao ator, CancellationToken ct);
-        Task<OpcoesMensagemDto> OpcoesAsync(AtorGestao ator, Guid? lojaId, Guid? oportunidadeId, string? contatoId, CancellationToken ct);
+        /// <param name="telefone">Numero avulso (E.164) no lugar do contato: a janela de 24 h e calculada para ele. So para loja.</param>
+        Task<OpcoesMensagemDto> OpcoesAsync(AtorGestao ator, Guid? lojaId, Guid? oportunidadeId, string? contatoId, CancellationToken ct, string? telefone = null);
+        Task<ContatoAlvo> SalvarContatoAsync(AtorGestao ator, Guid lojaId, SalvarContatoRequest? request, CancellationToken ct);
+        Task RemoverContatoAsync(AtorGestao ator, Guid lojaId, string? contatoId, CancellationToken ct);
         Task<MensagemDto> EnviarAsync(AtorGestao ator, EnviarMensagemRequest? request, CancellationToken ct);
         Task<MensagemDto> ConfirmarEnvioExternoAsync(AtorGestao ator, Guid id, CancellationToken ct);
         Task<IReadOnlyList<MensagemDto>> HistoricoAsync(AtorGestao ator, Guid? lojaId, Guid? oportunidadeId, CancellationToken ct);
@@ -122,20 +129,89 @@ namespace APIBack.GestaoMensagens
                 return contatos.FirstOrDefault(c => string.Equals(c.Id, contatoId.Trim(), StringComparison.OrdinalIgnoreCase))
                     ?? throw new GestaoMensagensException(404, CodigosGestaoMensagem.ContatoNaoEncontrado, "Esse contato nao pertence a este destino.",
                         "Escolha um dos contatos listados em /api/gestao/mensagens/opcoes.", contatos);
-            if (contatos.Count == 1) return contatos[0];
-            if (contatos.Count == 0)
+            // Sem contatoId vale o cadastro da loja: contato salvo pela ficha so entra quando a loja nao tem nenhum usuario com telefone.
+            var padrao = contatos.Where(c => c.Origem != OrigensContato.Gestao).ToList();
+            var lista = padrao.Count > 0 ? padrao : contatos;
+            if (lista.Count == 1) return lista[0];
+            if (lista.Count == 0)
                 throw new GestaoMensagensException(422, CodigosGestaoMensagem.ContatoNaoEncontrado, "Este destino nao tem nenhum contato com telefone.",
                     "Cadastre o telefone do contato e tente de novo.");
-            var confirmados = contatos.Where(c => c.Confirmado).ToList();
+            var confirmados = lista.Where(c => c.Confirmado).ToList();
             throw new GestaoMensagensException(409, CodigosGestaoMensagem.ContatoAmbiguo, "Ha mais de um contato: escolha para quem enviar.",
-                "Envie de novo informando contatoId.", confirmados.Count > 0 ? confirmados : contatos);
+                "Envie de novo informando contatoId.", confirmados.Count > 0 ? confirmados : lista);
         }
 
-        public async Task<OpcoesMensagemDto> OpcoesAsync(AtorGestao ator, Guid? lojaId, Guid? oportunidadeId, string? contatoId, CancellationToken ct)
+        public const string IdAvulso = "avulso";
+
+        /// <summary>Numero digitado na hora: nao e salvo em lugar nenhum, so serve a este envio (ou a esta consulta de janela).</summary>
+        private static ContatoAlvo ContatoAvulso(string telefone) => new(IdAvulso, telefone, telefone, true, null, IdAvulso);
+
+        private static string? TelefoneAvulsoValido(string? telefone, string? contatoId, Guid? lojaId)
+        {
+            var avulso = telefone?.Trim();
+            if (string.IsNullOrEmpty(avulso)) return null;
+            if (!string.IsNullOrWhiteSpace(contatoId))
+                throw new GestaoMensagensException(400, CodigosGestaoMensagem.ParametrosInvalidos, "Informe o contato OU um numero avulso, nunca os dois.",
+                    "Envie so contatoId ou so telefoneAvulso.");
+            if (!lojaId.HasValue)
+                throw new GestaoMensagensException(422, CodigosGestaoMensagem.ParametrosInvalidos, "Numero avulso so vale para loja.");
+            if (!R.TelefoneValido(avulso))
+                throw new GestaoMensagensException(422, CodigosGestaoMensagem.ParametrosInvalidos, "Telefone invalido: use o formato +5511988887777.",
+                    "Digite o numero com DDI e DDD.");
+            return avulso;
+        }
+
+        // ---- contatos salvos pela ficha ------------------------------------------------------------------------------------
+
+        public async Task<ContatoAlvo> SalvarContatoAsync(AtorGestao ator, Guid lojaId, SalvarContatoRequest? request, CancellationToken ct)
         {
             ExigirEquipe(ator);
+            var nome = request?.Nome?.Trim() ?? string.Empty;
+            if (nome.Length is < 2 or > 60)
+                throw new GestaoMensagensException(422, CodigosGestaoMensagem.ParametrosInvalidos, "O nome precisa ter de 2 a 60 caracteres.");
+            var papel = (request?.Papel ?? string.Empty).Trim().ToLowerInvariant();
+            if (!PapeisContato.Todos.Contains(papel))
+                throw new GestaoMensagensException(422, CodigosGestaoMensagem.ParametrosInvalidos, "Papel deve ser dono, gerente, caixa, financeiro ou outro.");
+            var telefone = request?.TelefoneE164?.Trim();
+            if (!R.TelefoneValido(telefone))
+                throw new GestaoMensagensException(422, CodigosGestaoMensagem.ParametrosInvalidos, "Telefone invalido: use o formato +5511988887777.",
+                    "Digite o numero com DDI e DDD.");
+
+            var alvo = await _store.ObterAlvoAsync(lojaId, null, ct)
+                ?? throw new GestaoMensagensException(404, CodigosGestaoMensagem.AlvoNaoEncontrado, "Loja nao encontrada.", "Confira o id na carteira.");
+            var chave = R.ChaveTelefone(telefone);
+            ContatoAlvo? Existente(IReadOnlyList<ContatoAlvo> lista) => lista.FirstOrDefault(c => R.ChaveTelefone(c.TelefoneE164) == chave);
+
+            if (Existente(await _store.ContatosAsync(alvo, ct)) is { } jaTem) throw Existe(jaTem);
+            var criado = await _store.SalvarContatoAsync(lojaId, nome, papel, telefone!, ator.UsuarioId, ct);
+            if (criado != null) return criado;
+            // Outra chamada salvou o mesmo numero entre a conferencia e a gravacao.
+            throw Existe(Existente(await _store.ContatosAsync(alvo, ct))
+                ?? throw new GestaoMensagensException(409, CodigosGestaoMensagem.ContatoExiste, "Esse numero ja esta nos contatos da loja."));
+        }
+
+        private static GestaoMensagensException Existe(ContatoAlvo c) =>
+            new(409, CodigosGestaoMensagem.ContatoExiste, $"Esse numero ja e de {c.Nome}.", "Use o contato que ja existe.", new { contatoId = c.Id, nome = c.Nome });
+
+        public async Task RemoverContatoAsync(AtorGestao ator, Guid lojaId, string? contatoId, CancellationToken ct)
+        {
+            ExigirEquipe(ator);
+            var id = contatoId?.Trim() ?? string.Empty;
+            if (!id.StartsWith(OrigensContato.PrefixoId, StringComparison.OrdinalIgnoreCase) || !Guid.TryParse(id[OrigensContato.PrefixoId.Length..], out var guid))
+                throw new GestaoMensagensException(400, CodigosGestaoMensagem.ContatoDaLoja, "So da para tirar contato salvo pela Gestao. Quem e usuario da loja fica.",
+                    "Para tirar um usuario, use o cadastro da equipe da loja.");
+            if (await _store.ObterAlvoAsync(lojaId, null, ct) == null)
+                throw new GestaoMensagensException(404, CodigosGestaoMensagem.AlvoNaoEncontrado, "Loja nao encontrada.", "Confira o id na carteira.");
+            _ = await _store.RemoverContatoAsync(lojaId, guid, ator.UsuarioId, ct)
+                ?? throw new GestaoMensagensException(404, CodigosGestaoMensagem.ContatoNaoEncontrado, "Esse contato nao existe mais nesta loja.");
+        }
+
+        public async Task<OpcoesMensagemDto> OpcoesAsync(AtorGestao ator, Guid? lojaId, Guid? oportunidadeId, string? contatoId, CancellationToken ct, string? telefone = null)
+        {
+            ExigirEquipe(ator);
+            var avulso = TelefoneAvulsoValido(telefone, contatoId, lojaId);
             var (alvo, contatos) = await ResolverAlvoAsync(lojaId, oportunidadeId, ct);
-            var contato = EscolherContato(contatos, contatoId);
+            var contato = avulso != null ? ContatoAvulso(avulso) : EscolherContato(contatos, contatoId);
             var canais = await _store.CanaisAsync(ct);
             var agora = Agora;
             var opcoes = new List<OpcaoCanalDto>();
@@ -209,14 +285,21 @@ namespace APIBack.GestaoMensagens
             if (temTexto && request.Texto!.Length > 4096)
                 throw new GestaoMensagensException(422, CodigosGestaoMensagem.ParametrosInvalidos, "O texto passa de 4096 caracteres.");
 
+            var avulso = TelefoneAvulsoValido(request.TelefoneAvulso, request.ContatoId, request.LojaId);
+
             var existente = await _store.PorChaveAsync(ator.UsuarioId, chave, ct);
             if (existente != null) return Repetida(existente, request);
 
             var (alvo, contatos) = await ResolverAlvoAsync(request.LojaId, request.OportunidadeId, ct);
 
-            if (canalId == CanaisMensagem.Painel) return await EnviarPainelAsync(ator, alvo, request, chave, finalidade, ct);
+            if (canalId == CanaisMensagem.Painel)
+            {
+                if (avulso != null)
+                    throw new GestaoMensagensException(422, CodigosGestaoMensagem.CanalInvalido, "O painel da loja nao envia para numero avulso.", "Use numero:{canalId} ou pessoal.");
+                return await EnviarPainelAsync(ator, alvo, request, chave, finalidade, ct);
+            }
 
-            var contato = EscolherContato(contatos, request.ContatoId);
+            var contato = avulso != null ? ContatoAvulso(avulso) : EscolherContato(contatos, request.ContatoId);
             if (!contato.Confirmado)
                 throw new GestaoMensagensException(422, CodigosGestaoMensagem.ContatoNaoConfirmado, "O contato nao tem telefone confirmado.", "Cadastre o telefone (E.164) do contato.");
 
@@ -486,6 +569,7 @@ namespace APIBack.GestaoMensagens
         public static MensagemDto Dto(MensagemRegistro m, bool repetida = false, string? aviso = null, string? link = null, string? canalNome = null) => new(
             m.Id, m.Direcao, m.Via, m.Estado, m.CanalId.HasValue ? $"{CanaisMensagem.PrefixoNumero}{m.CanalId}" : m.Via, m.Texto,
             m.ModeloNome, m.Finalidade, m.ReferenciaExterna, m.ErroCodigo, m.ErroDetalhe, m.ChamadoId, link, repetida,
-            aviso ?? (m.Estado == EstadoMensagem.EnviadoPorFora ? "Enviado por fora, confirmado por uma pessoa. Sem recibo da Meta." : null), m.CriadoEm);
+            aviso ?? (m.Estado == EstadoMensagem.EnviadoPorFora ? "Enviado por fora, confirmado por uma pessoa. Sem recibo da Meta." : null), m.CriadoEm,
+            m.TelefoneE164, m.ContatoRef == IdAvulso);
     }
 }

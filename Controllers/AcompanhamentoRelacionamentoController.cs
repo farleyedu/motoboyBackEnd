@@ -58,6 +58,11 @@ namespace APIBack.Controllers
         public Task<IActionResult> Assumir(Guid id, [FromBody] AssumirRequest? request) =>
             Executar(async ct => Ok(ApiResponse<RelacionamentoDto>.Ok(await _service.AssumirAsync(id, request, CurrentUserId!.Value, ct))));
 
+        /// <summary>Troca quem cuida da loja: { usuarioId, versaoEsperada, motivo? }. 409 VERSAO_MUDOU se alguem mexeu antes; 422 se nao for da equipe.</summary>
+        [HttpPost("api/acompanhamento/lojas/{id:guid}/responsavel")]
+        public Task<IActionResult> TrocarResponsavel(Guid id, [FromBody] TrocarResponsavelRequest? request) =>
+            Executar(async ct => Ok(ApiResponse<RelacionamentoDto>.Ok(await _service.TrocarResponsavelAsync(id, request, CurrentUserId!.Value, ct))));
+
         [HttpPost("api/acompanhamento/lojas/{id:guid}/cobrar-responsavel")]
         public Task<IActionResult> CobrarResponsavel(Guid id, [FromBody] CobrarResponsavelRequest? request) =>
             Executar(async ct => Ok(ApiResponse<RelacionamentoDto>.Ok(await _service.CobrarResponsavelAsync(id, request, CurrentUserId!.Value, ct))));

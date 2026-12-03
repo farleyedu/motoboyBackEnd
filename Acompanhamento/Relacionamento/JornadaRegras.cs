@@ -133,6 +133,7 @@ namespace APIBack.Acompanhamento.Relacionamento
             {
                 case "lead_criado": return Item(CategoriasJornada.Sistema, "Lead criado", NomeOrigem(T("origem")));
                 case "passou": return Item(CategoriasJornada.Decisao, "Loja passada para outra pessoa", T("motivo"));
+                case "responsavel_trocado": return Item(CategoriasJornada.Decisao, $"Responsável: {T("deNome") ?? "ninguém"} → {T("paraNome") ?? "outra pessoa"}", T("motivo"));
                 case "assumiu": return Item(CategoriasJornada.Decisao, "Assumiu a loja", T("motivo"));
                 case "cobrou_responsavel": return Item(CategoriasJornada.Decisao, "Responsável cobrado", T("mensagem"));
                 case "retencao_registrada": return Item(CategoriasJornada.Decisao, "Retenção registrada", T("oferta"), T("resultado"), Ref("retencao", T("retencaoId")));

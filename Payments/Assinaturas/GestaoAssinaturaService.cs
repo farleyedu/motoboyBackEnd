@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Acompanhamento.Implantacao;
 using APIBack.Payments.MercadoPago;
 using APIBack.Service;
 using Dapper;
@@ -24,6 +25,15 @@ namespace APIBack.Payments.Assinaturas
         Task<GestaoExtraCriadoDto> ExtraAsync(Guid loja, GestaoExtraRequest r, int? usuarioId, CancellationToken ct = default);
         Task<CobrancaDto> CancelarCobrancaAsync(Guid cobrancaId, GestaoMotivoRequest r, int? usuarioId, CancellationToken ct = default);
         Task<CobrancaDto> VencimentoAsync(Guid cobrancaId, GestaoVencimentoRequest r, int? usuarioId, CancellationToken ct = default);
+        /// <summary>
+        /// Encerra o teste agora: o plano escolhido passa a valer, a primeira mensalidade vence hoje e o que so existia no teste sai
+        /// (menos o que a loja mantem como extra). Nao volta atras. Sem plano escolhido, 400 PLANO_NAO_ESCOLHIDO; fora do teste, 409.
+        /// </summary>
+        Task<EncerrarTesteDto> EncerrarTesteAsync(Guid loja, int? usuarioId, CancellationToken ct = default);
+        /// <summary>A cobranca vira "isenta": valor 0, o original guardado e o motivo (3 a 200 letras) obrigatorio. Link de pagamento aberto e cancelado.</summary>
+        Task<CobrancaDto> IsentarAsync(Guid cobrancaId, IsentarCobrancaRequest r, int? usuarioId, CancellationToken ct = default);
+        /// <summary>Volta a isenta para em aberto, com o valor de antes. So mensalidade futura que ainda nao venceu.</summary>
+        Task<CobrancaDto> DesfazerIsencaoAsync(Guid cobrancaId, int? usuarioId, CancellationToken ct = default);
         Task<CobrancaDto> ValorAsync(Guid cobrancaId, GestaoValorCobrancaRequest r, int? usuarioId, CancellationToken ct = default);
         Task<IReadOnlyList<ExcedenteDto>> ExcedentesAsync(CancellationToken ct = default);
         Task<CobrancaDto> ExcedenteDevolvidoAsync(Guid cobrancaId, GestaoMotivoRequest r, int? usuarioId, CancellationToken ct = default);
@@ -404,11 +414,118 @@ UPDATE comercial_cobranca SET vencimento = @Venc,
                 if (c.IdAssinatura.HasValue) await AssinaturaSql.RecalcularFinanceiroAsync(cx, tx, c.IdAssinatura.Value, DateTimeOffset.UtcNow, ct);
                 await RegistrarAsync(cx, tx, loja, usuarioId, "vencimento_alterado", r.Motivo,
                     $"{c.Descricao}: {FusoComercial.Data(c.Vencimento):dd/MM/yyyy} → {dia:dd/MM/yyyy}", ct);
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, $"Vencimento mudado: {JornadaCobranca.Nome(c)}",
+                    JornadaCobranca.Juntar($"{FusoComercial.Data(c.Vencimento):dd/MM} → {dia:dd/MM}", Cortar(r.Motivo)), ct);
                 await tx.CommitAsync(ct);
             }
             await LimparAsync(loja, ct);
             return await _assinaturas.CobrancaAsync(cobrancaId, ct);
         }
+
+        public async Task<CobrancaDto> IsentarAsync(Guid cobrancaId, IsentarCobrancaRequest r, int? usuarioId, CancellationToken ct = default)
+        {
+            var motivo = Limpo(r.Motivo);
+            if (motivo == null || motivo.Length is < 3 or > 200)
+                throw new PagamentoException(CodigoMotivoObrigatorio, 400, "Diga o motivo da isenção, de 3 a 200 letras.");
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            Guid loja;
+            await using (var tx = await cx.BeginTransactionAsync(ct))
+            {
+                var c = await AssinaturaSql.CobrancaAsync(cx, tx, cobrancaId, true, ct) ?? throw PagamentoException.NaoEncontrado("Cobrança não encontrada.");
+                if (c.Status == StatusCobrancaComercial.Paga) throw new PagamentoException(PagamentoCodigos.JaPago, 409, "Esta cobrança já foi paga.");
+                if (c.Status == StatusCobrancaComercial.Isenta) throw PagamentoException.Estado("Esta cobrança já está isenta.", c.Status);
+                if (c.Status == StatusCobrancaComercial.Cancelada) throw PagamentoException.Estado("Esta cobrança foi cancelada.", c.Status);
+                if (c.Status == StatusCobrancaComercial.Processando)
+                    throw PagamentoException.Estado("Há um pagamento no cartão em análise. Espere o resultado antes de isentar.", c.Status);
+                if (c.DividaValor > 0)
+                    throw PagamentoException.Estado("Esta cobrança soma uma dívida antiga. Marque como paga por fora ou cancele; não dá para isentar.", c.Status);
+                loja = c.IdEstabelecimento;
+                await AssinaturaSql.ConfirmarPagamentoAsync(cx, tx, c.Id, c.Valor, "manual", null, null, "usuario", usuarioId, ct, isencaoMotivo: motivo);
+                await RegistrarAsync(cx, tx, loja, usuarioId, "cobranca_isenta", motivo, $"{c.Descricao} · {Proporcional.Brl(c.Valor)}", ct);
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, $"Isenta: {JornadaCobranca.Nome(c)}", motivo, ct);
+                await tx.CommitAsync(ct);
+            }
+            // Link ou Pix aberto desta cobranca deixa de valer no provedor (chama de fora, por isso depois da transacao).
+            await AssinaturaOperacoes.CancelarPagamentosDaCobrancaAsync(cx, _pix, _logger, cobrancaId, loja, ct);
+            await LimparAsync(loja, ct);
+            return await _assinaturas.CobrancaAsync(cobrancaId, ct);
+        }
+
+        public async Task<CobrancaDto> DesfazerIsencaoAsync(Guid cobrancaId, int? usuarioId, CancellationToken ct = default)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            Guid loja;
+            await using (var tx = await cx.BeginTransactionAsync(ct))
+            {
+                var c = await AssinaturaSql.CobrancaAsync(cx, tx, cobrancaId, true, ct) ?? throw PagamentoException.NaoEncontrado("Cobrança não encontrada.");
+                if (c.Status != StatusCobrancaComercial.Isenta) throw PagamentoException.Estado("Esta cobrança não está isenta.", c.Status);
+                loja = c.IdEstabelecimento;
+                if (c.Vencimento < FusoComercial.InicioDeHoje(DateTimeOffset.UtcNow))
+                    throw new PagamentoException(CodigoIsencaoVencida, 409, "O vencimento já passou: não dá mais para desfazer a isenção.");
+                if (c.Tipo != TiposCobranca.Ciclo || !c.IdCiclo.HasValue || !c.IdAssinatura.HasValue || c.ValorOriginal is not > 0)
+                    throw PagamentoException.Estado("Só dá para desfazer a isenção de uma mensalidade.", c.Status);
+                var ciclo = await AssinaturaSql.CicloAsync(cx, tx, c.IdCiclo.Value, ct);
+                var a = await AssinaturaSql.PorIdAsync(cx, tx, c.IdAssinatura.Value, true, ct);
+                var atual = a?.IdCicloAtual is { } idAtual ? await AssinaturaSql.CicloAsync(cx, tx, idAtual, ct) : null;
+                if (ciclo == null || a == null || ciclo.AplicadoEm != null || atual == null || ciclo.Numero <= atual.Numero)
+                    throw PagamentoException.Estado("Esta mensalidade já está valendo, então a isenção não se desfaz. Cobre uma cobrança avulsa se precisar.", c.Status);
+                if (await cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                        "SELECT to_regclass('comercial_liberacao') IS NOT NULL AND EXISTS (SELECT 1 FROM comercial_liberacao WHERE id_cobranca = @Id)",
+                        new { c.Id }, tx, cancellationToken: ct)))
+                    throw PagamentoException.Estado("Esta mensalidade leva itens liberados junto, então a isenção não se desfaz.", c.Status);
+
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE comercial_cobranca SET status = 'aberta', valor = valor_original, valor_original = NULL, valor_pago = 0, isenta_motivo = NULL, isenta_por = NULL, isenta_em = NULL,
+       versao = versao + 1, updated_at = NOW() WHERE id = @Id AND status = 'isenta';
+UPDATE assinatura_ciclo SET status = 'a_pagar', updated_at = NOW()
+ WHERE id = @Ciclo AND status = 'pago' AND NOT EXISTS (SELECT 1 FROM comercial_cobranca p WHERE p.id_ciclo = @Ciclo AND p.status = 'paga');",
+                    new { c.Id, Ciclo = ciclo.Id }, tx, cancellationToken: ct));
+                await AssinaturaSql.RecalcularFinanceiroAsync(cx, tx, a.Id, DateTimeOffset.UtcNow, ct);
+                await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "comercial_cobranca", c.Id.ToString(), "isencao_desfeita", "usuario", usuarioId, new { c.ValorOriginal }, ct);
+                await RegistrarAsync(cx, tx, loja, usuarioId, "isencao_desfeita", null, $"{c.Descricao} · {Proporcional.Brl(c.ValorOriginal.Value)}", ct);
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, $"Isenção desfeita: {JornadaCobranca.Nome(c)}", JornadaCobranca.Reais(c.ValorOriginal.Value), ct);
+                await tx.CommitAsync(ct);
+            }
+            await LimparAsync(loja, ct);
+            return await _assinaturas.CobrancaAsync(cobrancaId, ct);
+        }
+
+        public async Task<EncerrarTesteDto> EncerrarTesteAsync(Guid loja, int? usuarioId, CancellationToken ct = default)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            string chave, nome;
+            await using (var tx = await cx.BeginTransactionAsync(ct))
+            {
+                await TravarLojaAsync(cx, tx, loja, ct);
+                var (situacao, escolhido) = await cx.QueryFirstAsync<(string? Situacao, string? Plano)>(new CommandDefinition(
+                    "SELECT situacao_comercial, plano_comercial FROM estabelecimentos WHERE id = @Loja", new { Loja = loja }, tx, cancellationToken: ct));
+                if (!string.Equals(situacao, "teste", StringComparison.OrdinalIgnoreCase))
+                    throw new PagamentoException(CodigoNaoEstaEmTeste, 409, "A loja não está em teste: não há o que encerrar.");
+                var viva = await AssinaturaSql.VivaAsync(cx, tx, loja, true, ct);
+                chave = (viva?.PlanoChave ?? escolhido ?? string.Empty).Trim().ToLowerInvariant();
+                if (chave.Length == 0)
+                    throw new PagamentoException(CodigoPlanoNaoEscolhido, 400, "Escolha o plano da loja antes de encerrar o teste.");
+                nome = (await AssinaturaSql.PlanoAsync(cx, tx, chave, ct))?.Nome ?? chave;
+
+                // A mesma porta do "ativar" da Gestao: situacao, modulos do plano (mais extras e ajustes da Gestao) e assinatura com a primeira cobranca hoje.
+                await SituacaoComercialService.AplicarNaTransacaoAsync(cx, tx, loja, new AcaoSituacaoRequest("ativar", "Teste encerrado antes", chave, null),
+                    usuarioId, OrigensSituacao.Gestao, SituacaoComercialService.AcoesInternas.Nenhuma, ct,
+                    primeiraCobranca: FusoComercial.Data(DateTimeOffset.UtcNow));
+                await RegistrarAsync(cx, tx, loja, usuarioId, "teste_encerrado", null, nome, ct);
+                await JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, "Teste encerrado antes", nome, ct);
+                await tx.CommitAsync(ct);
+            }
+            await LimparAsync(loja, ct);
+            var cobranca = await cx.ExecuteScalarAsync<Guid?>(new CommandDefinition(@"
+SELECT c.id FROM comercial_cobranca c JOIN assinatura a ON a.id_ciclo_atual = c.id_ciclo
+ WHERE a.id_estabelecimento = @Loja AND c.status IN ('aberta', 'processando') ORDER BY c.vencimento LIMIT 1", new { Loja = loja }, cancellationToken: ct));
+            return new EncerrarTesteDto("ativo", chave, nome, cobranca);
+        }
+
+        public const string CodigoNaoEstaEmTeste = "LOJA_NAO_ESTA_EM_TESTE";
+        public const string CodigoPlanoNaoEscolhido = "PLANO_NAO_ESCOLHIDO";
+        public const string CodigoMotivoObrigatorio = "MOTIVO_OBRIGATORIO";
+        public const string CodigoIsencaoVencida = "ISENCAO_VENCIDA";
 
         public async Task<CobrancaDto> ValorAsync(Guid cobrancaId, GestaoValorCobrancaRequest r, int? usuarioId, CancellationToken ct = default)
         {

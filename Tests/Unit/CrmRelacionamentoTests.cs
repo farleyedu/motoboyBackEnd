@@ -583,6 +583,55 @@ public class CrmRelacionamentoTests
         Assert.Equal(1, loja.Responsavel);
     }
 
+    // ---------------------------------------------------------------- trocar responsavel pela ficha
+
+    [Fact]
+    public async Task Trocar_responsavel_grava_os_dois_nomes_e_mostra_no_historico()
+    {
+        var (s, store, _) = Montar();
+        var loja = store.Novo(responsavel: 2);
+
+        var dto = await s.TrocarResponsavelAsync(loja.Id, new TrocarResponsavelRequest { UsuarioId = 3, Motivo = "ferias", VersaoEsperada = 1 }, 1);
+
+        Assert.Equal(3, dto.Responsavel!.Id);
+        Assert.False(dto.Repetida);
+        var evento = Assert.Single(loja.Eventos);
+        Assert.Equal("responsavel_trocado", evento.Tipo);
+        Assert.Contains("\"deNome\":\"Socio\"", evento.Detalhe);
+        Assert.Contains("\"paraNome\":\"Ana\"", evento.Detalhe);
+        var item = JornadaRegras.Item(Evento("responsavel_trocado", evento.Detalhe));
+        Assert.Equal(("Responsável: Socio → Ana", "ferias"), (item.Titulo, item.Detalhe));
+        Assert.Contains(store.Avisos, a => a.Destinatario == 2 && a.Tipo == "responsavel_trocou");
+    }
+
+    [Fact]
+    public async Task Trocar_responsavel_para_quem_ja_cuida_nao_grava_nada_de_novo()
+    {
+        var (s, store, _) = Montar();
+        var loja = store.Novo(responsavel: 3);
+
+        var dto = await s.TrocarResponsavelAsync(loja.Id, new TrocarResponsavelRequest { UsuarioId = 3 }, 1);
+
+        Assert.True(dto.Repetida);
+        Assert.Empty(loja.Eventos);
+    }
+
+    [Fact]
+    public async Task Trocar_responsavel_com_versao_velha_da_409_destino_fora_da_equipe_422_e_sem_permissao_nao_troca()
+    {
+        var (s, store, _) = Montar();
+        var loja = store.Novo(responsavel: 2);
+
+        var velha = await Falha(() => s.TrocarResponsavelAsync(loja.Id, new TrocarResponsavelRequest { UsuarioId = 3, VersaoEsperada = 99 }, 1));
+        Assert.Equal((409, "VERSAO_MUDOU"), (velha.Status, velha.Code));
+        var fora = await Falha(() => s.TrocarResponsavelAsync(loja.Id, new TrocarResponsavelRequest { UsuarioId = 99 }, 1));
+        Assert.Equal((422, "DESTINATARIO_INVALIDO"), (fora.Status, fora.Code));
+        await Falha(() => s.TrocarResponsavelAsync(loja.Id, new TrocarResponsavelRequest { UsuarioId = 3 }, 77));
+
+        Assert.Equal(2, loja.Responsavel);
+        Assert.Empty(loja.Eventos);
+    }
+
     // ---------------------------------------------------------------- cobrar responsavel
 
     [Fact]

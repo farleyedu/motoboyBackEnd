@@ -305,6 +305,11 @@ ON CONFLICT (acompanhamento_id) DO NOTHING;", new { Id = id }, tx, cancellationT
             var marcos = await cx.QueryFirstAsync<(DateTime? Enviada, DateTime? Recebida)>(new CommandDefinition(@"
 SELECT MAX(em) FILTER (WHERE direcao = 'enviada'), MAX(em) FILTER (WHERE direcao = 'recebida')
   FROM acompanhamento_contato_marco WHERE acompanhamento_id = @Id;", new { Id = acompanhamentoId }, cancellationToken: ct));
+            var hoje = HojeBrasil();
+            var abertos = (await cx.QueryAsync<(Guid Id, string Tipo, DateTime Data, string? Nota, int? Por, DateTime Em)>(new CommandDefinition(
+                "SELECT id, tipo, data, nota, criado_por, criado_em FROM acompanhamento_proximo_passo WHERE acompanhamento_id = @Id AND estado = 'aberto' ORDER BY data, criado_em;",
+                new { Id = acompanhamentoId }, cancellationToken: ct)))
+                .Select(a => new ProximoPassoDto(a.Id, a.Tipo, Dia(a.Data), a.Nota, a.Por, Utc(a.Em), Dia(a.Data) < hoje)).ToList();
             UsuarioEquipeDto? responsavel = null;
             if (raw.ResponsavelUsuarioId.HasValue)
                 responsavel = await cx.QueryFirstOrDefaultAsync<UsuarioEquipeDto>(new CommandDefinition(
@@ -317,7 +322,7 @@ SELECT id, tipo, usuario_id, em, detalhe::text FROM acompanhamento_relacionament
             return new RelacionamentoDto
             {
                 AcompanhamentoId = raw.AcompanhamentoId, OportunidadeId = raw.OportunidadeId, EstabelecimentoId = raw.EstabelecimentoId, Nome = raw.Nome, Fase = raw.Fase,
-                Responsavel = responsavel, Versao = raw.Versao, ProximoPasso = passo, Marcacao = marcacao,
+                Responsavel = responsavel, Versao = raw.Versao, ProximoPasso = passo, ProximosPassos = abertos, Marcacao = marcacao,
                 Espera = RelacionamentoRegras.CalcularEspera(Utc(marcos.Enviada), Utc(marcos.Recebida)),
                 VisaoAnterior = raw.AnteriorUsuarioId.HasValue && raw.VisivelAnteriorAte.HasValue && Utc(raw.VisivelAnteriorAte.Value) > agora
                     ? new VisaoAnteriorDto(raw.AnteriorUsuarioId.Value, Utc(raw.VisivelAnteriorAte.Value)) : null,

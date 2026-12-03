@@ -136,6 +136,7 @@ namespace APIBack.Acompanhamento.Relacionamento
         Task<RelacionamentoDto> ObterAsync(Guid id, CancellationToken ct = default);
         Task<PassarResultadoDto> PassarAsync(PassarRequest request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> AssumirAsync(Guid id, AssumirRequest? request, int usuarioId, CancellationToken ct = default);
+        Task<RelacionamentoDto> TrocarResponsavelAsync(Guid id, TrocarResponsavelRequest? request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> CobrarResponsavelAsync(Guid id, CobrarResponsavelRequest? request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> DefinirProximoPassoAsync(Guid id, DefinirProximoPassoRequest request, int usuarioId, CancellationToken ct = default);
         Task<RelacionamentoDto> ConcluirPassoAsync(Guid id, Guid passoId, ConcluirPassoRequest request, int usuarioId, CancellationToken ct = default);
@@ -270,6 +271,20 @@ namespace APIBack.Acompanhamento.Relacionamento
             return dto;
         }
 
+        public async Task<RelacionamentoDto> TrocarResponsavelAsync(Guid id, TrocarResponsavelRequest? request, int usuarioId, CancellationToken ct = default)
+        {
+            var autor = await ExigirEquipeAsync(usuarioId, ct);
+            if (request == null || request.UsuarioId <= 0)
+                throw new RelacionamentoException(422, "DESTINATARIO_INVALIDO", "Escolha quem vai cuidar da loja.");
+            var destino = await _store.UsuarioDaEquipeAsync(request.UsuarioId, ct)
+                ?? throw new RelacionamentoException(422, "DESTINATARIO_INVALIDO", "O responsavel precisa ser alguem da equipe Zippy.");
+            var motivo = string.IsNullOrWhiteSpace(request.Motivo) ? null : request.Motivo.Trim();
+            var (acompanhamento, mudou, _) = await TransferirAsync(id, destino, autor, request.VersaoEsperada, motivo, "responsavel_trocado", ct);
+            var dto = await LerAsync(acompanhamento, ct);
+            dto.Repetida = !mudou;
+            return dto;
+        }
+
         private async Task<(Guid Acompanhamento, bool Mudou, long Versao)> TransferirAsync(Guid id, UsuarioEquipeDto destino, UsuarioEquipeDto autor,
             long? versaoEsperada, string? motivo, string evento, CancellationToken ct)
         {
@@ -282,9 +297,12 @@ namespace APIBack.Acompanhamento.Relacionamento
             var ate = Agora.AddDays(R.VisaoAnteriorDias);
             var antigo = e.ResponsavelUsuarioId;
             await tx.DefinirResponsavelAsync(destino.Id, antigo, ate, ct);
+            // So a troca feita pela ficha mostra os nomes no Historico ("Responsavel: Ana -> Bruno").
+            var nomeAntigo = evento == "responsavel_trocado" && antigo.HasValue ? (await _store.UsuarioDaEquipeAsync(antigo.Value, ct))?.Nome : null;
             await tx.EventoAsync(evento, new
             {
-                de = antigo, para = destino.Id, motivo, visivelAte = antigo.HasValue ? ate : (DateTimeOffset?)null,
+                de = antigo, para = destino.Id, motivo, deNome = nomeAntigo, paraNome = evento == "responsavel_trocado" ? destino.Nome : null,
+                visivelAte = antigo.HasValue ? ate : (DateTimeOffset?)null,
                 proximoPassoId = e.ProximoPasso?.Id, proximoPasso = e.ProximoPasso == null ? null : new { e.ProximoPasso.Tipo, e.ProximoPasso.Data }
             }, autor.Id, ct);
 

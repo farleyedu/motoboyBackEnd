@@ -253,8 +253,12 @@ SELECT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.etapas) e
             {
                 try { detalhe = JsonSerializer.Deserialize<JsonElement>(c.Detalhe); } catch (JsonException) { }
             }
+            var isenta = c.Status == StatusCobrancaComercial.Isenta;
             return new CobrancaDto(c.Id, c.Tipo, c.Descricao, c.Valor, c.Vencimento, c.Status, c.Meio, c.PagoEm, c.PagoVia, c.ValorPago, c.ValorExcedente,
-                divida != null, dias, aberta, c.IdIntentAtual, comprovante, detalhe, c.CreatedAt, aberta ? c.ExpiraEm : null, divida != null);
+                divida != null, dias, aberta, c.IdIntentAtual, comprovante, detalhe, c.CreatedAt, aberta ? c.ExpiraEm : null, divida != null,
+                isenta ? c.ValorOriginal : null, isenta ? c.IsentaMotivo : null,
+                isenta && c.Tipo == TiposCobranca.Ciclo && c.Vencimento >= FusoComercial.InicioDeHoje(DateTimeOffset.UtcNow),
+                c.Status == StatusCobrancaComercial.Paga ? c.BaixaForma : null, c.Status == StatusCobrancaComercial.Paga ? c.BaixaObservacao : null);
         }
 
         /// <summary>Comprovante = o pagamento aprovado no MP (id, meio, cartao final) ou a baixa manual. Nada de dado do pagador.</summary>
@@ -1104,6 +1108,13 @@ UPDATE solicitacao_compra SET status = @S, decidido_por = @U, decidido_em = NOW(
         public async Task<CobrancaDto> BaixaManualAsync(Guid cobrancaId, BaixaManualRequest r, int? usuarioId, CancellationToken ct = default)
         {
             var motivo = string.IsNullOrWhiteSpace(r.Motivo) ? null : r.Motivo.Trim();
+            var forma = string.IsNullOrWhiteSpace(r.Forma) ? null : r.Forma.Trim().ToLowerInvariant();
+            if (forma != null && !FormasDeBaixa.Todas.Contains(forma))
+                throw PagamentoException.Invalida("Escolha pix_direto, dinheiro, transferencia ou outro.", "forma");
+            var pagoEm = LerPagoEm(r.PagoEm);
+            var observacao = string.IsNullOrWhiteSpace(r.Observacao) ? null : r.Observacao.Trim();
+            if (observacao is { Length: > 300 }) observacao = observacao[..300];
+
             await using var cx = await _db.OpenConnectionAsync(ct);
             Guid loja;
             await using (var tx = await cx.BeginTransactionAsync(ct))
@@ -1111,15 +1122,36 @@ UPDATE solicitacao_compra SET status = @S, decidido_por = @U, decidido_em = NOW(
                 var c = await AssinaturaSql.CobrancaAsync(cx, tx, cobrancaId, true, ct) ?? throw PagamentoException.NaoEncontrado("Cobrança não encontrada.");
                 if (c.Status == StatusCobrancaComercial.Paga) throw new PagamentoException(PagamentoCodigos.JaPago, 409, "Esta cobrança já foi paga.");
                 if (c.Status == StatusCobrancaComercial.Cancelada) throw PagamentoException.Estado("Esta cobrança foi cancelada.", c.Status);
+                if (c.Status == StatusCobrancaComercial.Isenta) throw PagamentoException.Estado("Esta cobrança está isenta: não há o que receber.", c.Status);
                 loja = c.IdEstabelecimento;
-                await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "comercial_cobranca", c.Id.ToString(), "baixa_manual", "usuario", usuarioId, new { motivo, c.Valor }, ct);
+                await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "comercial_cobranca", c.Id.ToString(), "baixa_manual", "usuario", usuarioId, new { motivo, c.Valor, forma, pagoEm, observacao }, ct);
                 await AssinaturaSql.ConfirmarPagamentoAsync(cx, tx, c.Id, c.Valor, "manual", null, null, "usuario", usuarioId, ct);
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE comercial_cobranca SET pago_em = COALESCE(@PagoEm, pago_em), baixa_forma = @Forma, baixa_observacao = @Obs WHERE id = @Id AND status = 'paga'",
+                    new { c.Id, PagoEm = pagoEm, Forma = forma, Obs = observacao ?? motivo }, tx, cancellationToken: ct));
+                await APIBack.Acompanhamento.Implantacao.JornadaDaLoja.RegistrarAsync(cx, tx, loja, usuarioId, $"Paga por fora: {JornadaCobranca.Nome(c)}",
+                    JornadaCobranca.Juntar(JornadaCobranca.Reais(c.Valor), forma == null ? null : FormasDeBaixa.Nome(forma), observacao ?? motivo), ct);
                 await tx.CommitAsync(ct);
             }
             // Pix ainda aberto desta cobranca: cancelado no MP (se for pago mesmo assim, vira excedente).
             await AssinaturaOperacoes.CancelarPagamentosDaCobrancaAsync(cx, _pix, _logger, cobrancaId, loja, ct);
             await LimparAsync(loja, ct);
             return await CobrancaAsync(cobrancaId, ct);
+        }
+
+        /// <summary>AAAA-MM-DD (meio-dia, para o dia nao mudar de fuso) ou data e hora ISO 8601. Nao aceita data futura.</summary>
+        internal static DateTimeOffset? LerPagoEm(string? texto)
+        {
+            if (string.IsNullOrWhiteSpace(texto)) return null;
+            var t = texto.Trim();
+            DateTimeOffset valor;
+            if (DateOnly.TryParseExact(t, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dia))
+                valor = new DateTimeOffset(dia.Year, dia.Month, dia.Day, 12, 0, 0, TimeSpan.Zero);
+            else if (!DateTimeOffset.TryParse(t, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out valor))
+                throw PagamentoException.Invalida("Informe a data do pagamento como AAAA-MM-DD.", "pagoEm");
+            if (FusoComercial.Data(valor) > FusoComercial.Data(DateTimeOffset.UtcNow))
+                throw PagamentoException.Invalida("A data do pagamento não pode ser no futuro.", "pagoEm");
+            return valor;
         }
     }
 }

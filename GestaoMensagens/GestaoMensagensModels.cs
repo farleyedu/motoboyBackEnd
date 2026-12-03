@@ -64,6 +64,21 @@ namespace APIBack.GestaoMensagens
         public const string EstadoInvalido = "ESTADO_INVALIDO";
         public const string MensagemNaoEncontrada = "MENSAGEM_NAO_ENCONTRADA";
         public const string FalhaNaMeta = "FALHA_NA_META";
+        public const string ContatoExiste = "CONTATO_EXISTE";
+        public const string ContatoDaLoja = "CONTATO_DA_LOJA";
+    }
+
+    public static class PapeisContato
+    {
+        public const string Dono = "dono", Gerente = "gerente", Caixa = "caixa", Financeiro = "financeiro", Outro = "outro";
+        public static readonly string[] Todos = { Dono, Gerente, Caixa, Financeiro, Outro };
+    }
+
+    public static class OrigensContato
+    {
+        public const string Usuario = "usuario", Gestao = "gestao";
+        /// <summary>Id de contato salvo pela Gestao: g:{uuid}. Usuario da loja usa o id numerico dele.</summary>
+        public const string PrefixoId = "g:";
     }
 
     /// <summary>Erro de regra com status HTTP (403/404/409/422) e o proximo passo para quem enviava.</summary>
@@ -89,11 +104,15 @@ namespace APIBack.GestaoMensagens
     public sealed record ModeloEnvio(Guid? Id, string? Nome, IReadOnlyList<string>? Variaveis, string? SufixoBotaoUrl);
 
     /// <param name="Canal">painel | numero:{canalId} | pessoal</param>
-    /// <param name="ContatoId">Loja: id do usuario da loja. Oportunidade: omitido ou "principal" (telefone do lead).</param>
+    /// <param name="ContatoId">Loja: id do usuario da loja ou "g:{uuid}" (contato salvo pela Gestao). Oportunidade: omitido ou "principal" (telefone do lead).</param>
+    /// <param name="TelefoneAvulso">Numero digitado na hora (E.164), sem salvar. Nunca junto com <paramref name="ContatoId"/>. So para loja.</param>
     /// <param name="Finalidade">utilidade (padrao) | marketing. Marketing exige modelo, consentimento e ausencia de opt-out.</param>
     public sealed record EnviarMensagemRequest(
         Guid? LojaId, Guid? OportunidadeId, string? ContatoId, string? Canal, string? Texto, ModeloEnvio? Modelo,
-        string? ChaveIdempotencia, string? Finalidade, bool ConsentimentoMarketing, long? ChamadoId);
+        string? ChaveIdempotencia, string? Finalidade, bool ConsentimentoMarketing, long? ChamadoId, string? TelefoneAvulso = null);
+
+    /// <summary>Corpo do POST /api/gestao/estabelecimentos/{id}/contatos.</summary>
+    public sealed record SalvarContatoRequest(string? Nome, string? Papel, string? TelefoneE164);
 
     // ---- dominio ---------------------------------------------------------------------------------------------------------
 
@@ -103,7 +122,9 @@ namespace APIBack.GestaoMensagens
         public Guid ReferenciaRelacionamento => LojaId ?? OportunidadeId!.Value;
     }
 
-    public sealed record ContatoAlvo(string Id, string Nome, string? TelefoneE164, bool Confirmado);
+    /// <param name="Papel">dono | gerente | caixa | financeiro | outro. Usuario sem papel conhecido na loja vem nulo.</param>
+    /// <param name="Origem">usuario = veio do cadastro da loja; gestao = salvo pela ficha (pode ser tirado).</param>
+    public sealed record ContatoAlvo(string Id, string Nome, string? TelefoneE164, bool Confirmado, string? Papel = null, string Origem = OrigensContato.Usuario);
 
     public sealed record CanalGestao(
         Guid GestaoCanalId, Guid CanalId, string PhoneNumberId, string NumeroE164, string Nome, string Finalidade, int? DonoUsuarioId, bool Ativo,
@@ -164,5 +185,6 @@ namespace APIBack.GestaoMensagens
 
     public sealed record MensagemDto(
         Guid Id, string Direcao, string Via, string Estado, string? Canal, string? Texto, string? Modelo, string? Finalidade, string? ReferenciaExterna,
-        string? ErroCodigo, string? ErroDetalhe, long? ChamadoId, string? LinkWhatsapp, bool Repetida, string? Aviso, DateTimeOffset CriadoEm);
+        string? ErroCodigo, string? ErroDetalhe, long? ChamadoId, string? LinkWhatsapp, bool Repetida, string? Aviso, DateTimeOffset CriadoEm,
+        string? TelefoneE164 = null, bool Avulso = false);
 }

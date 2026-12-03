@@ -108,6 +108,8 @@ namespace APIBack.Acompanhamento.Relacionamento
         public UsuarioEquipeDto? Responsavel { get; set; }
         public long Versao { get; set; }
         public ProximoPassoDto? ProximoPasso { get; set; }
+        /// <summary>Todos os combinados abertos, do mais proximo ao mais distante (ProximoPasso e o primeiro). Hoje o banco aceita um aberto por loja, entao tem 0 ou 1.</summary>
+        public List<ProximoPassoDto> ProximosPassos { get; set; } = new();
         public EsperaRespostaDto Espera { get; set; } = new(false, null, null, null);
         public MarcacaoDto? Marcacao { get; set; }
         public VisaoAnteriorDto? VisaoAnterior { get; set; }
@@ -221,6 +223,14 @@ namespace APIBack.Acompanhamento.Relacionamento
 
     public sealed class AssumirRequest
     {
+        public long? VersaoEsperada { get; set; }
+        public string? Motivo { get; set; }
+    }
+
+    /// <summary>Troca quem cuida da loja (qualquer pessoa da equipe). VersaoEsperada: a que a tela viu; se mudou, 409 VERSAO_MUDOU.</summary>
+    public sealed class TrocarResponsavelRequest
+    {
+        public int UsuarioId { get; set; }
         public long? VersaoEsperada { get; set; }
         public string? Motivo { get; set; }
     }

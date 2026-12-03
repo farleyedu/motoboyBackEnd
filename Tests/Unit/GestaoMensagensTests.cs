@@ -38,6 +38,25 @@ public class GestaoMensagensTests
             l == Loja ? new AlvoMensagem("loja", Loja, null, "Loja X") : o == Lead ? new AlvoMensagem("oportunidade", null, Lead, "Lead Y") : null);
         public Task<IReadOnlyList<ContatoAlvo>> ContatosAsync(AlvoMensagem a, CancellationToken ct) => Task.FromResult<IReadOnlyList<ContatoAlvo>>(
             a.Tipo == "loja" ? ContatosLoja : new[] { new ContatoAlvo("principal", "Lead Y", Fone, true) });
+        public List<(Guid Loja, string Nome, string Papel, string Telefone, int Autor)> Salvos = new();
+        public List<string> Tirados = new();
+        public Task<ContatoAlvo?> SalvarContatoAsync(Guid loja, string nome, string papel, string telefone, int autor, CancellationToken ct)
+        {
+            var chave = GestaoMensagensRegras.ChaveTelefone(telefone);
+            if (ContatosLoja.Any(c => GestaoMensagensRegras.ChaveTelefone(c.TelefoneE164) == chave)) return Task.FromResult<ContatoAlvo?>(null);
+            Salvos.Add((loja, nome, papel, telefone, autor));
+            var criado = new ContatoAlvo($"g:{Guid.NewGuid()}", nome, telefone, true, papel, OrigensContato.Gestao);
+            ContatosLoja.Add(criado);
+            return Task.FromResult<ContatoAlvo?>(criado);
+        }
+        public Task<string?> RemoverContatoAsync(Guid loja, Guid contato, int autor, CancellationToken ct)
+        {
+            var achado = ContatosLoja.FirstOrDefault(c => c.Id == $"g:{contato}");
+            if (achado == null) return Task.FromResult<string?>(null);
+            ContatosLoja.Remove(achado);
+            Tirados.Add(achado.Nome);
+            return Task.FromResult<string?>(achado.Nome);
+        }
         public Task<IReadOnlyList<CanalGestao>> CanaisAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<CanalGestao>>(Canais);
         public Task<DateTimeOffset?> UltimaEntradaAsync(Guid canal, string chave, CancellationToken ct) => Task.FromResult(
             Mensagens.Where(m => m.Direcao == DirecaoMensagem.Entrada && m.CanalId == canal && m.TelefoneChave == chave).Select(m => (DateTimeOffset?)m.CriadoEm).DefaultIfEmpty().Max());
@@ -550,5 +569,125 @@ public class GestaoMensagensTests
         Assert.NotNull(GestaoMensagensRegras.ErroVariaveis(1, new[] { " " }));
         Assert.NotNull(GestaoMensagensRegras.ErroVariaveis(2, new[] { "a" }));
         Assert.NotNull(GestaoMensagensRegras.ErroVariaveis(1, new[] { "a    b" }));
+    }
+
+    // ------------------------------------------------------------------------------------- contatos salvos pela ficha
+
+    private const string FoneNovo = "+5534988887777";
+
+    [Fact]
+    public async Task Contato_salvo_entra_na_lista_com_papel_e_origem_da_gestao()
+    {
+        var c = new Cenario();
+        var criado = await c.Service.SalvarContatoAsync(c.AtorAna, Loja, new SalvarContatoRequest("  Julia ", "Caixa", FoneNovo), default);
+
+        Assert.StartsWith(OrigensContato.PrefixoId, criado.Id);
+        Assert.Equal(OrigensContato.Gestao, criado.Origem);
+        Assert.Equal(PapeisContato.Caixa, criado.Papel);
+        var salvo = Assert.Single(c.Store.Salvos);
+        Assert.Equal(("Julia", "caixa", FoneNovo, Ana), (salvo.Nome, salvo.Papel, salvo.Telefone, salvo.Autor));
+    }
+
+    [Fact]
+    public async Task Contato_com_numero_que_ja_e_de_alguem_da_loja_da_409_e_diz_quem()
+    {
+        var c = new Cenario();
+        var ex = await Falha(() => c.Service.SalvarContatoAsync(c.AtorAna, Loja, new SalvarContatoRequest("Outro nome", "gerente", "+5534999990001"), default));
+        Assert.Equal(409, ex.Status);
+        Assert.Equal(CodigosGestaoMensagem.ContatoExiste, ex.Codigo);
+        Assert.Contains("Dono", ex.Message);
+        Assert.Empty(c.Store.Salvos);
+    }
+
+    [Theory]
+    [InlineData("J", "caixa", FoneNovo)]
+    [InlineData("Julia", "chefe", FoneNovo)]
+    [InlineData("Julia", "caixa", "123")]
+    [InlineData(null, "caixa", FoneNovo)]
+    public async Task Contato_com_nome_papel_ou_telefone_invalido_da_422(string? nome, string papel, string telefone)
+    {
+        var c = new Cenario();
+        var ex = await Falha(() => c.Service.SalvarContatoAsync(c.AtorAna, Loja, new SalvarContatoRequest(nome, papel, telefone), default));
+        Assert.Equal(422, ex.Status);
+        Assert.Empty(c.Store.Salvos);
+    }
+
+    [Fact]
+    public async Task Tirar_contato_so_vale_para_os_salvos_pela_gestao()
+    {
+        var c = new Cenario();
+        var criado = await c.Service.SalvarContatoAsync(c.AtorAna, Loja, new SalvarContatoRequest("Julia", "caixa", FoneNovo), default);
+
+        var usuario = await Falha(() => c.Service.RemoverContatoAsync(c.AtorAna, Loja, "10", default));
+        Assert.Equal(400, usuario.Status);
+        Assert.Equal(CodigosGestaoMensagem.ContatoDaLoja, usuario.Codigo);
+
+        await c.Service.RemoverContatoAsync(c.AtorAna, Loja, criado.Id, default);
+        Assert.Equal("Julia", Assert.Single(c.Store.Tirados));
+
+        var denovo = await Falha(() => c.Service.RemoverContatoAsync(c.AtorAna, Loja, criado.Id, default));
+        Assert.Equal(404, denovo.Status);
+    }
+
+    [Fact]
+    public async Task Contato_salvo_nao_cria_ambiguidade_no_envio_sem_contato()
+    {
+        var c = new Cenario();
+        await c.Service.SalvarContatoAsync(c.AtorAna, Loja, new SalvarContatoRequest("Julia", "caixa", FoneNovo), default);
+        await c.Recebida(CanalA, "wamid.in1");
+
+        var enviada = await c.Enviar(c.AtorAna, $"numero:{CanalA}");   // sem contatoId: continua indo para o usuario da loja
+        Assert.Equal(EstadoMensagem.Enviado, enviada.Estado);
+    }
+
+    // ------------------------------------------------------------------------------------- numero avulso
+
+    private Task<MensagemDto> EnviarAvulso(Cenario c, string? avulso, string? contato = null, Guid? loja = null, Guid? lead = null)
+    {
+        var modelo = c.Modelo(CanalA);
+        return c.Service.EnviarAsync(c.AtorAna, new EnviarMensagemRequest(lead == null ? loja ?? Loja : null, lead, contato, $"numero:{CanalA}", null,
+            new ModeloEnvio(modelo.Id, null, new[] { "Dono", "aviso" }, null), Guid.NewGuid().ToString("N"), null, false, null, avulso), default);
+    }
+
+    [Fact]
+    public async Task Numero_avulso_recebe_a_mensagem_aparece_nela_e_nao_e_salvo()
+    {
+        var c = new Cenario();
+        var m = await EnviarAvulso(c, FoneNovo);
+
+        Assert.Equal(EstadoMensagem.Enviado, m.Estado);
+        Assert.True(m.Avulso);
+        Assert.Equal(FoneNovo, m.TelefoneE164);
+        Assert.Single(c.Meta.Enviados);
+        Assert.Empty(c.Store.Salvos);
+        Assert.Single(c.Store.ContatosLoja);
+    }
+
+    [Fact]
+    public async Task Numero_avulso_junto_com_contato_da_400()
+    {
+        var c = new Cenario();
+        var ex = await Falha(() => EnviarAvulso(c, FoneNovo, contato: "10"));
+        Assert.Equal(400, ex.Status);
+        Assert.Empty(c.Meta.Enviados);
+    }
+
+    [Fact]
+    public async Task Numero_avulso_so_vale_para_loja_e_com_telefone_valido()
+    {
+        var c = new Cenario();
+        Assert.Equal(422, (await Falha(() => EnviarAvulso(c, FoneNovo, lead: Lead))).Status);
+        Assert.Equal(422, (await Falha(() => EnviarAvulso(c, "12345"))).Status);
+        Assert.Empty(c.Meta.Enviados);
+    }
+
+    [Fact]
+    public async Task Opcoes_com_telefone_avulso_mostram_a_janela_daquele_numero()
+    {
+        var c = new Cenario();
+        var o = await c.Service.OpcoesAsync(c.AtorAna, Loja, null, null, default, FoneNovo);
+        Assert.Equal(FoneNovo, o.Contato.TelefoneE164);
+        var ex = await Falha(() => c.Service.OpcoesAsync(c.AtorAna, Loja, null, "10", default, FoneNovo));
+        Assert.Equal(400, ex.Status);
     }
 }

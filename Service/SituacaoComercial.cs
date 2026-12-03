@@ -171,7 +171,11 @@ namespace APIBack.Service
         // Estado financeiro da assinatura (separado da situacao): em_dia | em_atraso | encerrada; nulo = sem assinatura.
         // So informa: nada e bloqueado por pagamento. SuspensaEm continua no contrato e e sempre nulo.
         string? Financeiro = null,
-        DateTimeOffset? SuspensaEm = null);
+        DateTimeOffset? SuspensaEm = null,
+        // Quem bloqueou, quando e por que (nulo = a loja nao esta bloqueada).
+        SituacaoBloqueioDto? Bloqueio = null);
+
+    public sealed record SituacaoBloqueioDto(string? Motivo, string? Por, DateTimeOffset? Em);
 
     /// <summary>
     /// acao: iniciar_operacao | ativar | bloquear | desbloquear. Motivo sempre opcional.
@@ -343,6 +347,10 @@ SELECT COALESCE(CAST(@Modulo AS modulo_enum) = ANY (" + ModulosVigentes.Sql("e")
         private async Task<SituacaoComercialDto> AplicarAsync(Guid estabelecimentoId, AcaoSituacaoRequest request, int? usuarioId, string origem, CancellationToken ct)
         {
             var acao = (request.Acao ?? string.Empty).Trim().ToLowerInvariant();
+            // Bloquear uma loja sem dizer por que nao pode: o motivo aparece para quem abrir a ficha depois.
+            var motivoDoBloqueio = string.IsNullOrWhiteSpace(request.Motivo) ? null : request.Motivo.Trim();
+            if (acao == "bloquear" && (motivoDoBloqueio == null || motivoDoBloqueio.Length < 3))
+                throw new SituacaoComercialException(400, "MOTIVO_OBRIGATORIO", "Diga o motivo do bloqueio (ao menos 3 letras).");
             if (acao == "iniciar_operacao") await ExigirProntidaoAsync(estabelecimentoId, origem == OrigensSituacao.Gestao, ct);
             await using var connection = await _dataSource.OpenConnectionAsync(ct);
             await using var tx = await connection.BeginTransactionAsync(ct);
@@ -351,7 +359,12 @@ SELECT COALESCE(CAST(@Modulo AS modulo_enum) = ANY (" + ModulosVigentes.Sql("e")
             var semTeste = acao == "iniciar_operacao" && origem == OrigensSituacao.Loja &&
                 await AtivacaoDireta.PelaLojaAsync(connection, tx, estabelecimentoId, usuarioId, DateTimeOffset.UtcNow, ct);
             if (!semTeste)
+            {
                 await AplicarNaTransacaoAsync(connection, tx, estabelecimentoId, request, usuarioId, origem, AcoesInternas.Nenhuma, ct);
+                if (acao is "bloquear" or "desbloquear")
+                    await JornadaDaLoja.RegistrarAsync(connection, tx, estabelecimentoId, usuarioId, acao == "bloquear" ? "Loja bloqueada" : "Loja desbloqueada",
+                        acao == "bloquear" ? motivoDoBloqueio : null, ct);
+            }
 
             var resultado = await LerAsync(connection, tx, estabelecimentoId, ct)
                 ?? throw new SituacaoComercialException(404, "ESTABELECIMENTO_NAO_ENCONTRADO", "Estabelecimento não encontrado.");
@@ -596,6 +609,7 @@ SELECT id, acao, situacao_antes AS SituacaoAntes, situacao_depois AS SituacaoDep
             public int MotoboysContratados { get; set; }
             public DateTime? BloqueadoEm { get; set; }
             public string? BloqueadoMotivo { get; set; }
+            public string? BloqueadoPorNome { get; set; }
         }
 
         private static async Task<SituacaoComercialDto?> LerAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid id, CancellationToken ct, bool forUpdate = false)
@@ -607,7 +621,8 @@ SELECT id, acao, situacao_antes AS SituacaoAntes, situacao_depois AS SituacaoDep
             var sql = @"
 SELECT e.id, e.situacao_comercial AS SituacaoComercial, e.operacao_iniciada_em AS OperacaoIniciadaEm, e.teste_termina_em AS TesteTerminaEm,
        e.plano_comercial AS PlanoComercial, e.motoboys_base AS MotoboysBase, " + MotoboyLimites.SqlContratados + @" AS MotoboysContratados,
-       e.bloqueado_em AS BloqueadoEm, e.bloqueado_motivo AS BloqueadoMotivo
+       e.bloqueado_em AS BloqueadoEm, e.bloqueado_motivo AS BloqueadoMotivo,
+       (SELECT COALESCE(u.nome, u.email) FROM usuario u WHERE u.id = e.bloqueado_por) AS BloqueadoPorNome
   FROM estabelecimentos e WHERE e.id = @Id;";
             var row = await connection.QuerySingleOrDefaultAsync<Row>(new CommandDefinition(sql, new { Id = id }, tx, cancellationToken: ct));
             if (row == null) return null;
@@ -627,7 +642,11 @@ SELECT e.id, e.situacao_comercial AS SituacaoComercial, e.operacao_iniciada_em A
                 string.Equals(row.SituacaoComercial, SituacoesComerciais.Teste, StringComparison.Ordinal)
                     ? ProntidaoRegras.DiasRestantes(Utc(row.TesteTerminaEm), DateTimeOffset.UtcNow)
                     : null,
-                financeiro);
+                financeiro,
+                null,
+                string.Equals(row.SituacaoComercial, SituacoesComerciais.Bloqueado, StringComparison.Ordinal)
+                    ? new SituacaoBloqueioDto(row.BloqueadoMotivo, row.BloqueadoPorNome, Utc(row.BloqueadoEm))
+                    : null);
         }
 
         /// <summary>

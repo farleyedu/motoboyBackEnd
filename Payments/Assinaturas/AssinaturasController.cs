@@ -183,6 +183,11 @@ namespace APIBack.Payments.Assinaturas
         public Task<IActionResult> Retomar(Guid id, [FromBody] GestaoMotivoRequest? body) =>
             Gestao(u => _gestao.RetomarAsync(id, body ?? new GestaoMotivoRequest(), u, HttpContext.RequestAborted));
 
+        /// <summary>"Encerrar o teste agora": cobra a primeira mensalidade hoje e o plano escolhido passa a valer. 400 sem plano escolhido; 409 fora do teste.</summary>
+        [HttpPost("api/gestao/estabelecimentos/{id:guid}/assinatura/encerrar-teste")]
+        public Task<IActionResult> EncerrarTeste(Guid id) =>
+            Gestao(u => _gestao.EncerrarTesteAsync(id, u, HttpContext.RequestAborted));
+
         [HttpPost("api/gestao/estabelecimentos/{id:guid}/extras")]
         public Task<IActionResult> Extra(Guid id, [FromBody] GestaoExtraRequest body) =>
             Gestao(u => _gestao.ExtraAsync(id, body ?? new GestaoExtraRequest(), u, HttpContext.RequestAborted));
@@ -194,6 +199,14 @@ namespace APIBack.Payments.Assinaturas
         [HttpPost("api/gestao/comercial/cobrancas/{id:guid}/vencimento")]
         public Task<IActionResult> Vencimento(Guid id, [FromBody] GestaoVencimentoRequest body) =>
             Gestao(u => _gestao.VencimentoAsync(id, body ?? new GestaoVencimentoRequest(), u, HttpContext.RequestAborted));
+
+        [HttpPost("api/gestao/comercial/cobrancas/{id:guid}/isentar")]
+        public Task<IActionResult> Isentar(Guid id, [FromBody] IsentarCobrancaRequest? body) =>
+            Gestao(u => _gestao.IsentarAsync(id, body ?? new IsentarCobrancaRequest(), u, HttpContext.RequestAborted));
+
+        [HttpPost("api/gestao/comercial/cobrancas/{id:guid}/isentar/desfazer")]
+        public Task<IActionResult> DesfazerIsencao(Guid id) =>
+            Gestao(u => _gestao.DesfazerIsencaoAsync(id, u, HttpContext.RequestAborted));
 
         [HttpPost("api/gestao/comercial/cobrancas/{id:guid}/valor")]
         public Task<IActionResult> Valor(Guid id, [FromBody] GestaoValorCobrancaRequest body) =>
