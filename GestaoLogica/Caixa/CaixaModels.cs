@@ -38,9 +38,11 @@ public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descr
 /// Eixo financeiro, independente do operacional: <c>Pagamento</c> = <see cref="PagamentoDoPedido"/> (pago, a_receber ou
 /// recebivel_externo), <c>FormaPrevista</c> = din, pix, deb, cre ou nulo (a forma combinada NÃO confirma recebimento) e
 /// <c>Responsavel</c> = quem cobra o que falta: caixa, motoboy (acerta depois) ou ifood. Nulo quando o pedido já está pago.
+/// <c>Conciliacao</c> = <c>"pendente"</c> quando o cliente pagou em Pix/cartão e a loja não tem conta de maquininha (Pagamento = pago); senão nulo.
 /// </summary>
 public sealed record PedidoEmAberto(string Numero, string Onde, decimal Valor, string Situacao, string? Dia = null, int PedidoId = 0,
-    string? Pagamento = null, string? FormaPrevista = null, string? Responsavel = null, string? Modalidade = null, int? MotoboyId = null);
+    string? Pagamento = null, string? FormaPrevista = null, string? Responsavel = null, string? Modalidade = null, int? MotoboyId = null,
+    string? Conciliacao = null);
 
 public sealed record AjusteFechamento(Guid Id, DateTimeOffset Em, int Por, decimal ContadoAnterior, decimal ContadoNovo, string Motivo,
     string? PorNome = null);
@@ -56,12 +58,13 @@ public sealed record FechamentoDto(string Id, DateOnly Dia, int Operador, DateTi
 /// <param name="AprovadoPorNome">Fechado por aprovação do gerente: quem aprovou.</param>
 /// <param name="Turno">1 no primeiro caixa do dia; 2, 3… quando o dia abriu de novo depois de fechar (novo turno).</param>
 /// <param name="FitaDoDia">Só do 2º turno em diante: a fita do dia inteiro (todos os turnos), para vendas e resultado do dia. <c>Fita</c> é sempre só do turno (a gaveta).</param>
+/// <param name="ContaMaquininha">A loja tem conta recebível <c>maquininha</c> ativa para conciliar Pix/cartão. Falso: o pagamento vale e fica "Maquininha a conciliar".</param>
 /// <param name="Anteriores">Fechamentos que saíram do dia: turnos encerrados e fechamentos desfeitos (reabertos), do mais antigo ao mais novo.</param>
 public sealed record CaixaDoDia(DateOnly Dia, bool Aberto, DateTimeOffset? AbertoEm, int? Por, decimal Fundo, IReadOnlyList<LinhaFita> Fita,
     IReadOnlyList<PedidoEmAberto> PedidosEmAberto, FechamentoDto? Fechamento, string? PorNome = null, decimal? FundoOriginal = null,
     IReadOnlyList<CorrecaoFundoDto>? CorrecoesFundo = null, int SolicitacoesPendentes = 0, EnvioDoFechamento? Aguardando = null,
     DevolucaoDoFechamento? Devolvido = null, string? AprovadoPorNome = null, int Turno = 1, IReadOnlyList<FechamentoAnterior>? Anteriores = null,
-    bool AprovacaoPendente = false, IReadOnlyList<LinhaFita>? FitaDoDia = null);
+    bool AprovacaoPendente = false, IReadOnlyList<LinhaFita>? FitaDoDia = null, bool ContaMaquininha = false);
 
 /// <summary>
 /// Que dia o caixa está rodando. <c>Dia</c> = dia em operação (o do caixa aberto; sem caixa aberto, o da virada); <c>DiaDoCalendario</c>

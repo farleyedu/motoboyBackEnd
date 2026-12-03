@@ -105,6 +105,19 @@ public static class VendaRegras
             .Select(g => new ParcelaVenda(g.Key.Forma, g.Sum(p => p.Valor), g.Key.FormaConfirmada, g.Key.Recebida)).ToList();
     }
 
+    /// <summary>
+    /// Conta, recebimento e pendência de uma parte Pix/débito/crédito que o cliente pagou. Pix com conta cai recebido; cartão fica a receber
+    /// da operadora (não do cliente). Sem conta de maquininha: "Maquininha a conciliar" (recebido, salvo cartão que o motoboy ainda confere no
+    /// acerto) e a pendência <see cref="VendaDoPedido.PendenciaSemContaMaquininha"/>; sem nenhuma conta, só a pendência. Nunca "falta cobrar".
+    /// </summary>
+    public static (Guid? Conta, bool Recebido, string? Pendencia) ContaDigital(string forma, Guid? maquininha, Guid? aConciliar, bool comMotoboy)
+    {
+        var pendencia = maquininha == null ? VendaDoPedido.PendenciaSemContaMaquininha : null;
+        var conta = maquininha ?? aConciliar;
+        var recebido = forma == Pix ? conta.HasValue : maquininha == null && aConciliar.HasValue && !comMotoboy;
+        return (conta, recebido, pendencia);
+    }
+
     private static string Chave(string? texto)
     {
         var t = (texto ?? "").Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
@@ -182,8 +195,10 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
                 // Pago antes e o caixa fechou nesse meio tempo: sem conta para receber agora, mas nunca "falta cobrar".
                 VendaRegras.Din when pagoAntes && contas.Gaveta != null => ((Guid?)null, false, VendaRegras.PagoAntesSemCaixa),
                 VendaRegras.Din => ((Guid?)null, false, contas.Gaveta == null ? "sem_conta_caixa" : "caixa_fechado"),
-                VendaRegras.Pix => (contas.Maquininha, contas.Maquininha.HasValue, contas.Maquininha == null ? "sem_conta_maquininha" : null),
-                VendaRegras.Deb or VendaRegras.Cre => (contas.Maquininha, false, contas.Maquininha == null ? "sem_conta_maquininha" : null),
+                // Cliente pagou em Pix/cartão: a dívida dele acabou. Com a maquininha cadastrada o recebível é dela (a operadora deve, não o cliente).
+                // Sem ela, o valor vai para "Maquininha a conciliar" (maquininha própria não vinculada); sem nem essa conta, fica a pendência
+                // sem_conta_maquininha, que o Caixa não cobra do cliente (CaixaService.LinhasAReceber).
+                VendaRegras.Pix or VendaRegras.Deb or VendaRegras.Cre => VendaRegras.ContaDigital(p.Forma!, contas.Maquininha, contas.AConciliar, motoboyId.HasValue),
                 VendaRegras.Ifood => (contas.Ifood, false, contas.Ifood == null ? "sem_conta_ifood" : null),
                 _ => ((Guid?)null, false, "forma_desconhecida"),
             };
@@ -301,6 +316,15 @@ SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabel
     public const string SubtipoMotoboys = "motoboys";
 
     /// <summary>
+    /// Conta recebível "Maquininha a conciliar": onde cai Pix/cartão pago na maquininha própria da loja quando ela ainda não cadastrou a
+    /// conta <c>maquininha</c>. O cliente pagou (nada a cobrar dele); o que falta é conciliar com a adquirente. Não exige banco nem adquirente.
+    /// </summary>
+    public const string SubtipoAConciliar = "maquininha_pendente", NomeAConciliar = "Maquininha a conciliar";
+
+    /// <summary>Pendência da venda: Pix/cartão pago sem conta de maquininha cadastrada. Nunca entra em "A receber" do cliente.</summary>
+    public const string PendenciaSemContaMaquininha = "sem_conta_maquininha";
+
+    /// <summary>
     /// Conta do que o cliente pagou antes da entrega. Fica negativa enquanto o pedido não conclui: é dinheiro que já entrou, mas ainda é devido
     /// ao cliente. Não é faturamento; vira venda na conclusão e volta ao cliente no cancelamento.
     /// </summary>
@@ -308,7 +332,7 @@ SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabel
 
     public static string ChaveAdiantamento(int pedidoId) => $"adiantamento:{pedidoId}";
 
-    private static async Task<(Guid? Gaveta, bool CaixaAberto, Guid? Maquininha, Guid? Ifood, Guid? Motoboys, Guid? Adiantamentos)> Contas(NpgsqlConnection c,
+    private static async Task<(Guid? Gaveta, bool CaixaAberto, Guid? Maquininha, Guid? Ifood, Guid? Motoboys, Guid? Adiantamentos, Guid? AConciliar)> Contas(NpgsqlConnection c,
         NpgsqlTransaction tx, Guid loja, DateOnly hoje)
     {
         Guid? gaveta = null;
@@ -325,7 +349,7 @@ SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabel
         async Task<Guid?> Recebivel(string subtipo) => await c.ExecuteScalarAsync<Guid?>(@"SELECT id FROM gestao_contas
  WHERE estabelecimento_id = @loja AND tipo = 'recebivel' AND subtipo = @subtipo AND ativo ORDER BY criado_em, id LIMIT 1;",
             new { loja, subtipo }, tx);
-        return (gaveta, aberto, await Recebivel("maquininha"), await Recebivel("ifood"), await Recebivel(SubtipoMotoboys), await Recebivel(SubtipoAdiantamentos));
+        return (gaveta, aberto, await Recebivel("maquininha"), await Recebivel("ifood"), await Recebivel(SubtipoMotoboys), await Recebivel(SubtipoAdiantamentos), await Recebivel(SubtipoAConciliar));
     }
 
     private static Task<bool> Existe(NpgsqlConnection c, NpgsqlTransaction tx, string tabela) =>

@@ -313,11 +313,8 @@ VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @c
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await DiaAberto(c, loja, hoje);
         var contas = await ContasDoCaixa(c, loja, null, ct);
-        Guid? maquininha = null;
-        if (partes.Any(p => p.Forma != FormaCaixa.Dinheiro))
-            maquininha = await c.ExecuteScalarAsync<Guid?>(@"SELECT id FROM gestao_contas
- WHERE estabelecimento_id = @loja AND tipo = 'recebivel' AND subtipo = 'maquininha' AND ativo ORDER BY criado_em, id LIMIT 1", new { loja })
-                ?? throw new GestaoException("SEM_CONTA", "Cadastre a maquininha no Financeiro antes de receber em Pix ou cartão.", 409);
+        // Pix/cartão sem conta de maquininha: o pagamento vale e vai para "Maquininha a conciliar"; nunca volta a cobrar o cliente.
+        Guid? maquininha = partes.Any(p => p.Forma != FormaCaixa.Dinheiro) ? await DestinoDoPagamentoDigital(c, loja, usuario, ct) : null;
         Guid DestinoDe(string f) => f == FormaCaixa.Dinheiro ? contas.Gaveta : maquininha!.Value;
 
         await using var tx = await c.BeginTransactionAsync(ct);
@@ -431,6 +428,7 @@ VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @c
         (await c.QueryAsync<LinhaVenda>(SqlVendas + @"
    AND a.dados->>'motoboyId' IS NULL AND s.status_registro = 'a_receber' AND (s.conta_id IS NULL OR s.conta_id = @gaveta)
    AND NOT coalesce(a.dados->'pendencias' @> '[""pago_antes_sem_caixa""]'::jsonb, false)
+   AND NOT coalesce(a.dados->'pendencias' @> '[""sem_conta_maquininha""]'::jsonb, false)
    AND (CAST(@pedido AS text) IS NULL OR a.origem_id = @pedido)
  ORDER BY a.data_fato, s.linha", new { loja, desde = _relogio.GetUtcNow().AddDays(-DiasDePendencia), gaveta, pedido }, tx))
             .Select(l => { l.Liquido = CaixaRegras.SaldoDaLinha(l.Liquido, l.JaLiquidado); return l; })

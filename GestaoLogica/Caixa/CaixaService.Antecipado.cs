@@ -40,7 +40,7 @@ public sealed partial class CaixaService
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await DiaAberto(c, loja, hoje);
         await GarantirContaAdiantamentos(c, loja, usuario, ct);
-        var destino = await DestinoDoAdiantamento(c, loja, forma, ct);
+        var destino = await DestinoDoAdiantamento(c, loja, usuario, forma, ct);
         await using var tx = await c.BeginTransactionAsync(ct);
 
         var temMotoboy = await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM information_schema.columns
@@ -85,7 +85,7 @@ UPDATE pedido SET status_pagamento = 'Pago', tipo_pagamento = @tipo, troco = @tr
         if (total <= 0) return;
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await GarantirContaAdiantamentos(c, loja, usuario, ct);
-        var destino = await DestinoDoAdiantamento(c, loja, forma, ct);
+        var destino = await DestinoDoAdiantamento(c, loja, usuario, forma, ct);
         await using var tx = await c.BeginTransactionAsync(ct);
         var jaTem = await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM gestao_acontecimentos a
  WHERE a.estabelecimento_id = @loja AND a.origem_tipo = 'pedido' AND a.origem_id = @id AND a.corrige_id IS NULL AND a.tipo IN (@tipo, 'venda'))",
@@ -110,11 +110,42 @@ UPDATE pedido SET status_pagamento = 'Pago', tipo_pagamento = @tipo, troco = @tr
         }, ct);
     }
 
-    /// <summary>Dinheiro vai para a gaveta; Pix e cartão, para a maquininha. Sem maquininha cadastrada, recusa antes de marcar o pedido como pago.</summary>
-    private async Task<Guid> DestinoDoAdiantamento(NpgsqlConnection c, Guid loja, string forma, CancellationToken ct) =>
-        forma == FormaCaixa.Dinheiro ? (await ContasDoCaixa(c, loja, null, ct)).Gaveta
-            : await ContaRecebivel(c, null, loja, "maquininha")
-              ?? throw new GestaoException("SEM_CONTA", "Cadastre a maquininha no Financeiro antes de receber em Pix ou cartão.", 409);
+    /// <summary>Dinheiro vai para a gaveta; Pix e cartão, para a maquininha (ou para "Maquininha a conciliar" quando a loja não a cadastrou).</summary>
+    private async Task<Guid> DestinoDoAdiantamento(NpgsqlConnection c, Guid loja, int usuario, string forma, CancellationToken ct) =>
+        forma == FormaCaixa.Dinheiro ? (await ContasDoCaixa(c, loja, null, ct)).Gaveta : await DestinoDoPagamentoDigital(c, loja, usuario, ct);
+
+    /// <summary>
+    /// Onde entra o Pix/cartão que o cliente pagou na maquininha da loja: a conta <c>maquininha</c> se existe; senão "Maquininha a conciliar"
+    /// (criada na hora, sem exigir banco nem adquirente). O pagamento do cliente vale de qualquer jeito; só a conciliação fica pendente.
+    /// </summary>
+    private async Task<Guid> DestinoDoPagamentoDigital(NpgsqlConnection c, Guid loja, int usuario, CancellationToken ct)
+    {
+        if (await ContaRecebivel(c, null, loja, "maquininha") is { } real) return real;
+        var subtipo = APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar;
+        if (await ContaRecebivel(c, null, loja, subtipo) is { } existente) return existente;
+        try { await CriarContaAConciliar(loja, usuario, ct); }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            throw new GestaoException("SEM_CONTA", "A conta de conciliação da maquininha não existe: aplique a migração do Caixa.", 409);
+        }
+        return await ContaRecebivel(c, null, loja, subtipo)
+            ?? throw new GestaoException("SEM_CONTA", "A conta de conciliação da maquininha não existe: aplique a migração do Caixa.", 409);
+    }
+
+    private Task CriarContaAConciliar(Guid loja, int usuario, CancellationToken ct) => livro.CriarConta(loja, usuario, new ContaRequest
+    {
+        ChaveIdempotencia = "caixa:maquininha-a-conciliar", Tipo = TipoConta.Recebivel, Subtipo = APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar,
+        Nome = APIBack.GestaoLogica.Vendas.VendaDoPedido.NomeAConciliar,
+    }, ct);
+
+    /// <summary>Na abertura do caixa: deixa a conta pronta para a venda concluída cair nela. Sem a migração, segue sem (a venda usa a pendência).</summary>
+    private async Task TentarGarantirContaAConciliar(NpgsqlConnection c, Guid loja, int usuario, CancellationToken ct)
+    {
+        if (await ContaRecebivel(c, null, loja, "maquininha") is not null
+            || await ContaRecebivel(c, null, loja, APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar) is not null) return;
+        try { await CriarContaAConciliar(loja, usuario, ct); }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation) { }
+    }
 
     private static Task<Guid?> ContaRecebivel(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja, string subtipo) =>
         c.ExecuteScalarAsync<Guid?>(@"SELECT id FROM gestao_contas

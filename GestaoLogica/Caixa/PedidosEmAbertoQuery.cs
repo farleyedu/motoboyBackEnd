@@ -35,7 +35,7 @@ public static class PedidosEmAbertoQuery
         public string? Modalidade { get; set; }
     }
 
-    public static async Task<IReadOnlyList<PedidoEmAberto>> Carregar(NpgsqlConnection c, Guid loja, CancellationToken ct)
+    public static async Task<IReadOnlyList<PedidoEmAberto>> Carregar(NpgsqlConnection c, Guid loja, bool contaMaquininha, CancellationToken ct)
     {
         var colunas = (await c.QueryAsync<string>(new CommandDefinition(@"
 SELECT column_name::text FROM information_schema.columns
@@ -68,10 +68,10 @@ SELECT p.id AS Id, p.status_pedido AS Status, p.value::text AS Valor, p.data_ped
  WHERE p.id_estabelecimento = @loja AND COALESCE(p.status_pedido, 1) = ANY(@status)
  ORDER BY p.id", new { loja, status = StatusAbertos }, cancellationToken: ct));
 
-        return linhas.Select(Traduzir).ToList();
+        return linhas.Select(l => Traduzir(l, contaMaquininha)).ToList();
     }
 
-    private static PedidoEmAberto Traduzir(Linha l)
+    private static PedidoEmAberto Traduzir(Linha l, bool contaMaquininha)
     {
         var ifood = !string.IsNullOrWhiteSpace(l.NumeroIfood) || l.Origem == "ifood";
         var numero = !string.IsNullOrWhiteSpace(l.NumeroIfood) ? $"#{l.NumeroIfood!.Trim()}" : $"#{l.Id}";
@@ -80,7 +80,8 @@ SELECT p.id AS Id, p.status_pedido AS Status, p.value::text AS Valor, p.data_ped
         var (pagamento, forma, responsavel) = CaixaRegras.SituacaoDoPagamento(l.StatusPagamento, l.TipoPagamento, ifood, l.PendenteIfood,
             l.MotoboyResponsavel.HasValue);
         return new PedidoEmAberto(numero, Onde(l, ifood), CaixaRegras.R2(valor), StatusPedidoExtensions.ToApiKey(l.Status), DiaOriginal(l.DataPedido),
-            l.Id, pagamento, forma, responsavel, ModalidadeDe(l, ifood), l.MotoboyResponsavel);
+            l.Id, pagamento, forma, responsavel, ModalidadeDe(l, ifood), l.MotoboyResponsavel,
+            CaixaRegras.Conciliacao(pagamento, forma, ifood, l.TipoPagamento, contaMaquininha));
     }
 
     /// <summary>

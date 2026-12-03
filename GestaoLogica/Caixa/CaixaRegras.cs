@@ -9,6 +9,11 @@ namespace APIBack.GestaoLogica.Caixa;
 public static class PagamentoDoPedido
 {
     public const string Pago = "pago", AReceber = "a_receber", RecebivelExterno = "recebivel_externo";
+    /// <summary>
+    /// Conciliação é outro eixo, independente de dever ou não ao cliente: <c>pendente</c> = o cliente já pagou em Pix/cartão e a loja ainda não
+    /// tem conta de maquininha para conciliar com a adquirente. Nunca faz o pedido voltar a ser <c>a_receber</c>.
+    /// </summary>
+    public const string ConciliacaoPendente = "pendente";
     public const string ResponsavelCaixa = "caixa", ResponsavelMotoboy = "motoboy", ResponsavelIfood = "ifood";
 }
 
@@ -33,6 +38,15 @@ public static class CaixaRegras
             return (PagamentoDoPedido.Pago, forma, null);
         return (PagamentoDoPedido.AReceber, forma, comMotoboy ? PagamentoDoPedido.ResponsavelMotoboy : PagamentoDoPedido.ResponsavelCaixa);
     }
+
+    /// <summary>
+    /// "Cliente pagou, conciliação pendente": pedido pago em Pix/débito/crédito (não online, não iFood) e a loja sem conta de maquininha.
+    /// Só descreve a pendência da loja; quem decide se o cliente deve é <see cref="SituacaoDoPagamento"/>. Nulo = nada a conciliar.
+    /// </summary>
+    public static string? Conciliacao(string pagamento, string? forma, bool ifood, string? tipoPagamento, bool contaMaquininha) =>
+        pagamento == PagamentoDoPedido.Pago && !ifood && !contaMaquininha && !APIBack.GestaoLogica.Vendas.VendaRegras.PagoOnline(tipoPagamento)
+        && forma is APIBack.GestaoLogica.Vendas.VendaRegras.Pix or APIBack.GestaoLogica.Vendas.VendaRegras.Deb or APIBack.GestaoLogica.Vendas.VendaRegras.Cre
+            ? PagamentoDoPedido.ConciliacaoPendente : null;
 
     public static readonly int[] Notas = { 200, 100, 50, 20, 10, 5, 2 };
 
@@ -133,8 +147,8 @@ public static class AcertoRegras
     {
         (TipoConta.Recebivel, APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoMotoboys, StatusLancamento.AReceber) => ParteAcerto.Dinheiro,
         (TipoConta.Recebivel, "ifood", _) => ParteAcerto.Ifood,
-        (TipoConta.Recebivel, "maquininha", StatusLancamento.AReceber) => ParteAcerto.CartaoManual,
-        (TipoConta.Recebivel, "maquininha", _) => ParteAcerto.Integracao,
+        (TipoConta.Recebivel, "maquininha" or APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar, StatusLancamento.AReceber) => ParteAcerto.CartaoManual,
+        (TipoConta.Recebivel, "maquininha" or APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar, _) => ParteAcerto.Integracao,
         _ => ParteAcerto.Outro,
     };
 

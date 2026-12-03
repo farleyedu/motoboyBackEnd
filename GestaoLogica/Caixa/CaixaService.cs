@@ -159,7 +159,9 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         var emOperacao = await DiaEmOperacao(c, loja, ct);
         if (dia > emOperacao && dia > await HojeDoCalendario(loja, ct)) return null;
         var row = await Dia(c, loja, dia);
-        if (row is null) return new CaixaDoDia(dia, false, null, null, 0, Array.Empty<LinhaFita>(), Array.Empty<PedidoEmAberto>(), null);
+        var contaMaquininha = await ContaRecebivel(c, null, loja, "maquininha") is not null;
+        if (row is null) return new CaixaDoDia(dia, false, null, null, 0, Array.Empty<LinhaFita>(), Array.Empty<PedidoEmAberto>(), null,
+            ContaMaquininha: contaMaquininha);
         var contas = await ContasDoCaixa(c, loja, null, ct);
         var correcoes = await CorrecoesDoFundo(c, loja, dia);
         var fundo = correcoes.Count == 0 ? row.Fundo : correcoes[^1].FundoNovo;
@@ -176,11 +178,11 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         }
         // Pedido em aberto é pendência de hoje: dia fechado ou passado não reconstrói o que estava ativo (o banco guarda só o status atual).
         var emAberto = row.FechadoEm is null && dia == emOperacao
-            ? await PedidosEmAbertoQuery.Carregar(c, loja, ct) : Array.Empty<PedidoEmAberto>();
+            ? await PedidosEmAbertoQuery.Carregar(c, loja, contaMaquininha, ct) : Array.Empty<PedidoEmAberto>();
         return new CaixaDoDia(dia, aberto, Utc(row.AbertoEm), row.AbertoPor, fundo, fita, emAberto,
             row.FechadoEm is null ? null : await Fechamento(c, loja, row), row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
             row.FechadoEm is null ? EnvioDe(row) : null, row.FechadoEm is null ? DevolucaoDe(row) : null, row.AprovadoPorNome,
-            row.Turno, await Anteriores(c, loja, dia), AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: fitaDoDia);
+            row.Turno, await Anteriores(c, loja, dia), AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: fitaDoDia, ContaMaquininha: contaMaquininha);
     }
 
     public async Task<CaixaDoDia> Abrir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, AbrirCaixaRequest req, CancellationToken ct)
@@ -196,6 +198,8 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
             var contas = await ContasDoCaixa(c, loja, usuario, ct);
             // A partir da 6C5 o dinheiro da entrega com motoboy espera o acerto nesta conta (VendaDoPedido usa se existir).
             await GarantirContaMotoboys(c, loja, usuario, ct);
+            // Sem conta de maquininha a loja abre do mesmo jeito; Pix/cartão pagos caem em "Maquininha a conciliar" (ver DestinoDoPagamentoDigital).
+            await TentarGarantirContaAConciliar(c, loja, usuario, ct);
             var gaveta = await Saldo(loja, contas.Gaveta, ct);
             // Abrir põe a gaveta no fundo de troco: o que falta vem do cofre, o que sobra vai para ele.
             var acerto = CaixaRegras.R2(req.Fundo - gaveta);
@@ -525,7 +529,7 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             .Select(k => k.Id).ToHashSet();
         string DestinoDe(Guid? conta) => conta is not { } k ? "outro" : k == gaveta ? FormaDestino.Gaveta : motoboys.Contains(k) ? FormaDestino.Motoboy
             : adiantamentos.Contains(k) ? FormaDestino.Adiantamento
-            : contasDoLivro.FirstOrDefault(x => x.Id == k)?.Subtipo switch { "maquininha" => FormaDestino.Maquininha, "ifood" => FormaDestino.Ifood, _ => "outro" };
+            : contasDoLivro.FirstOrDefault(x => x.Id == k)?.Subtipo switch { "maquininha" or APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar => FormaDestino.Maquininha, "ifood" => FormaDestino.Ifood, _ => "outro" };
         static int? PedidoDaOrigem(AcontecimentoDto a) =>
             a.Origem is { Tipo: "pedido" } o && int.TryParse(o.Id, out var id) ? id : null;
         var pedidoDaVenda = acontecimentos.Where(a => a.Tipo == "venda").Select(a => (a.Id, Pedido: PedidoDaOrigem(a)))
