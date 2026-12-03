@@ -36,7 +36,14 @@ namespace APIBack.Automation.Dtos
         public bool TemFalha { get; set; }
         public APIBack.Atendimento.Chat.PedidoAtivoDto? PedidoAtivo { get; set; }
         public int PedidosAtivos { get; set; }
+        /// <summary>Usuario (usuario.id) de quem atende; <see cref="IdAgenteAtribuido"/> e agentes.id. Compare o usuario logado com ESTE.</summary>
         public int? AgenteUsuarioId { get; set; }
+        /// <summary>A janela de 24 h do WhatsApp esta aberta (texto livre e midia permitidos).</summary>
+        public bool JanelaAberta { get; set; }
+        /// <summary>O cliente nunca escreveu neste numero: nao ha janela.</summary>
+        public bool ClienteNuncaEscreveu { get; set; }
+        /// <summary>livre, somente_template ou bloqueado: o que o servidor aceita enviar agora.</summary>
+        public string ModoEnvio { get; set; } = "bloqueado";
     }
 
     public class ConversationDetailsDto
@@ -49,6 +56,8 @@ namespace APIBack.Automation.Dtos
         public string? ClienteNumero { get; set; }
         public string Estado { get; set; } = string.Empty;
         public int? IdAgenteAtribuido { get; set; }
+        /// <summary>usuario.id de quem atende (IdAgenteAtribuido e agentes.id).</summary>
+        public int? AgenteUsuarioId { get; set; }
         public string? AgenteNome { get; set; }
         public int QtdNaoLidas { get; set; }
         public DateTime? DataPrimeiraMensagem { get; set; }

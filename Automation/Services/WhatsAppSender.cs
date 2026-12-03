@@ -154,7 +154,7 @@ namespace APIBack.Automation.Services
         /// <paramref name="sufixoBotaoUrl"/> preenche o {{1}} do primeiro botao de URL. Uma tentativa so: repetir poderia duplicar a mensagem.
         /// </summary>
         public Task<string?> SendTemplateAsync(Guid idConversa, string phoneNumberId, string numeroDestino, string nome, string idioma,
-            IReadOnlyList<string> corpo, string? sufixoBotaoUrl, Guid? idMensagem = null)
+            IReadOnlyList<string> corpo, string? sufixoBotaoUrl, Guid? idMensagem = null, bool incertoSemResposta = false)
         {
             var componentes = new List<object>();
             if (corpo.Count > 0)
@@ -169,7 +169,7 @@ namespace APIBack.Automation.Services
                 type = "template",
                 template = new { name = nome, language = new { code = idioma }, components = componentes }
             };
-            return SendPayloadAsync(idConversa, phoneNumberId, payload, "template", idMensagem, singleAttempt: true);
+            return SendPayloadAsync(idConversa, phoneNumberId, payload, "template", idMensagem, singleAttempt: true, incertoSemResposta: incertoSemResposta);
         }
 
         /// <summary>Erro da Meta que nao adianta repetir: ID do numero inexistente (100/33), token invalido (190) ou sem permissao (10, 200).</summary>

@@ -20,11 +20,6 @@ namespace APIBack.Automation.Infra
 {
     public class SqlConversationRepository : IConversationRepository
     {
-        private const string WindowExpiredReason = "Janela de 24 horas do WhatsApp expirada";
-        private const string WindowExpiredBlockCode = "whatsapp_window_expired";
-        /// <summary>Contato criado manualmente (ex.: tela de Clientes) que ainda nao mandou nenhuma mensagem: nunca
-        /// houve janela de 24h aberta, entao o atendente nao pode iniciar a conversa por aqui.</summary>
-        private const string NeverContactedBlockCode = "sem_mensagem_do_cliente";
         private static (bool PhoneNumberId, bool DisplayPhoneNumber)? _cachedWabaPhoneColumns;
 
         private const string SelectConversation = @"
@@ -54,7 +49,8 @@ SELECT c.id AS Id,
        CASE
            WHEN c.id_agente_atribuido IS NULL THEN NULL
            ELSE COALESCE(u.nome, CONCAT('Agente ', c.id_agente_atribuido::text))
-       END AS AgenteNome
+       END AS AgenteNome,
+       a.usuarioid AS AgenteUsuarioId
   FROM conversas c
   LEFT JOIN clientes cl ON cl.id = c.id_cliente
   LEFT JOIN agentes a ON a.id = c.id_agente_atribuido
@@ -244,7 +240,7 @@ ON CONFLICT (id) DO UPDATE SET
                 DataUltimaEntrada = conversa.UltimoUsuarioEm,
                 DataUltimaSaida = atualizado,
                 Janela24hInicio = criado,
-                Janela24hFim = conversa.Janela24hExpiraEm ?? criado.AddHours(24),
+                Janela24hFim = conversa.Janela24hExpiraEm, // so mensagem do cliente abre a janela; criar/atribuir/enviar nao
                 QtdNaoLidas = 0,
                 MotivoFechamento = conversa.MotivoFechamento,
                 FechadoPorId = conversa.FechadoPorId,
@@ -338,10 +334,10 @@ INSERT INTO conversas (
 )
 VALUES (
     @Id, @Id, @IdEstabelecimento, @IdCliente, 'whatsapp', 'aberto'::estado_conversa_enum,
-    'com_bot', @Quando, @Quando, @Quando, @Quando, @Quando + interval '24 hour', 1, @Quando, @Quando
+    'com_bot', @Quando, @Quando, @Agora, @Agora, @Agora + interval '24 hour', 1, @Quando, @Quando
 )
 ON CONFLICT (id) DO NOTHING;",
-                    new { Id = mensagem.IdConversa, IdEstabelecimento = idEstab.Value, IdCliente = idCliente, Quando = quando },
+                    new { Id = mensagem.IdConversa, IdEstabelecimento = idEstab.Value, IdCliente = idCliente, Quando = quando, Agora = DateTime.UtcNow },
                     tx);
             }
 
@@ -380,14 +376,14 @@ ON CONFLICT DO NOTHING;",
 UPDATE conversas
    SET data_primeira_mensagem = COALESCE(data_primeira_mensagem, @Quando),
        data_ultima_mensagem = GREATEST(COALESCE(data_ultima_mensagem, @Quando), @Quando),
-       data_ultima_entrada = CASE WHEN @Direcao = 'entrada' THEN @Quando ELSE data_ultima_entrada END,
+       data_ultima_entrada = CASE WHEN @Direcao = 'entrada' THEN @Agora ELSE data_ultima_entrada END,
        data_ultima_saida = CASE WHEN @Direcao = 'saida' THEN @Quando ELSE data_ultima_saida END,
-       janela_24h_inicio = CASE WHEN @Direcao = 'entrada' AND janela_24h_inicio IS NULL THEN @Quando ELSE janela_24h_inicio END,
-       janela_24h_fim = CASE WHEN @Direcao = 'entrada' THEN GREATEST(COALESCE(janela_24h_fim, @Quando + interval '24 hour'), @Quando + interval '24 hour') ELSE janela_24h_fim END,
+       janela_24h_inicio = CASE WHEN @Direcao = 'entrada' AND janela_24h_inicio IS NULL THEN @Agora ELSE janela_24h_inicio END,
+       janela_24h_fim = CASE WHEN @Direcao = 'entrada' THEN @Agora + interval '24 hour' ELSE janela_24h_fim END,
        qtd_nao_lidas = CASE WHEN @Direcao = 'entrada' THEN COALESCE(qtd_nao_lidas, 0) + 1 ELSE qtd_nao_lidas END,
        data_atualizacao = NOW()
  WHERE id = @IdConversa;",
-                new { IdConversa = mensagem.IdConversa, Quando = quando, Direcao = direcao },
+                new { IdConversa = mensagem.IdConversa, Quando = quando, Agora = DateTime.UtcNow, Direcao = direcao },
                 tx);
 
             await tx.CommitAsync();
@@ -452,7 +448,6 @@ VALUES (
         {
             const string sql = @"SELECT id FROM conversas WHERE id_cliente = @IdCliente AND id_estabelecimento = @IdEstabelecimento AND estado NOT IN ('fechado_automaticamente'::estado_conversa_enum, 'fechado_agente'::estado_conversa_enum, 'arquivada'::estado_conversa_enum) ORDER BY data_criacao DESC LIMIT 1;";
             await using var cx = new NpgsqlConnection(_connectionString);
-            await ExpireExpiredConversationsForEstablishmentAsync(cx, idEstabelecimento);
             return (await cx.ExecuteScalarAsync<Guid?>(sql, new { IdCliente = idCliente, IdEstabelecimento = idEstabelecimento })) ?? Guid.Empty;
         }
 
@@ -460,7 +455,6 @@ VALUES (
         {
             const string sql = @"SELECT id FROM conversas WHERE COALESCE(id_conversa_grupo, id) = @IdConversaGrupo AND id_estabelecimento = @IdEstabelecimento AND id <> COALESCE(id_conversa_grupo, id) AND estado NOT IN ('fechado_automaticamente'::estado_conversa_enum, 'fechado_agente'::estado_conversa_enum, 'arquivada'::estado_conversa_enum) ORDER BY COALESCE(data_ultima_mensagem, data_atualizacao, data_criacao) DESC LIMIT 1;";
             await using var cx = new NpgsqlConnection(_connectionString);
-            await ExpireExpiredConversationGroupAsync(cx, idConversaGrupo, idEstabelecimento);
             return (await cx.ExecuteScalarAsync<Guid?>(sql, new { IdConversaGrupo = idConversaGrupo, IdEstabelecimento = idEstabelecimento })) ?? Guid.Empty;
         }
 
@@ -557,12 +551,6 @@ VALUES (
         {
             await using var cx = new NpgsqlConnection(_connectionString);
             await cx.OpenAsync();
-            if (DateTime.UtcNow - _lastExpireRunAt >= ExpireThrottle)
-            {
-                await ExpireExpiredConversationsForEstablishmentAsync(cx, idEstabelecimento);
-                _lastExpireRunAt = DateTime.UtcNow;
-            }
-
             List<ConversationListItemDto> itens;
 
             if (idEstabelecimento.HasValue && IsCentral(idEstabelecimento.Value))
@@ -593,7 +581,7 @@ VALUES (
                 }
                 var listSql = SelectConversationListWithLastMessage
                     .Replace("COALESCE(m.criada_por, '') AS UltimaMensagemCriadaPor", "COALESCE(m.criada_por, '') AS UltimaMensagemCriadaPor, m.tipo::text AS UltimaMensagemTipo")
-                    .Replace("lm.UltimaMensagemCriadaPor", "lm.UltimaMensagemCriadaPor, lm.UltimaMensagemTipo, c.janela_24h_fim AS Janela24hFim, c.motivo_fechamento AS MotivoFechamento, " +
+                    .Replace("lm.UltimaMensagemCriadaPor", "lm.UltimaMensagemCriadaPor, lm.UltimaMensagemTipo, c.janela_24h_fim AS Janela24hFim, c.data_ultima_entrada AS DataUltimaEntrada, c.motivo_fechamento AS MotivoFechamento, " +
                         "a.usuarioid AS AgenteUsuarioId, " +
                         (pronto ? "esp.AguardandoDesde, COALESCE(fal.TemFalha, FALSE) AS TemFalha, cw.status AS CanalStatus"
                                 : "NULL::timestamptz AS AguardandoDesde, FALSE AS TemFalha, NULL::text AS CanalStatus"))
@@ -607,6 +595,8 @@ VALUES (
                 {
                     var (pedido, quantos) = abertos?.Da(row.Id, row.IdCliente, row.TelefoneCliente) ?? (null, 0);
                     var status = CanonicalStatus(row.StatusAtendimento, row.Estado, row.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot);
+                    var janela = JanelaWhatsApp.Calcular(status, row.IdAgenteAtribuido.HasValue, row.DataUltimaEntrada, row.Janela24hFim,
+                        row.CanalStatus is APIBack.Atendimento.StatusCanal.Inativo or APIBack.Atendimento.StatusCanal.Erro, agora);
                     return new ConversationListItemDto
                     {
                         Id = row.Id,
@@ -631,7 +621,10 @@ VALUES (
                         UltimaMensagemTipo = row.UltimaMensagemTipo,
                         AguardandoDesde = row.AguardandoDesde.HasValue ? DateTime.SpecifyKind(row.AguardandoDesde.Value, DateTimeKind.Utc) : null,
                         JanelaExpiraEm = row.Janela24hFim,
-                        MotivoBloqueio = MotivoBloqueio(status, row.DataUltimaMensagem, row.Janela24hFim, row.MotivoFechamento, row.CanalStatus, agora),
+                        JanelaAberta = janela.JanelaAberta,
+                        ClienteNuncaEscreveu = janela.ClienteNuncaEscreveu,
+                        ModoEnvio = janela.ModoEnvio,
+                        MotivoBloqueio = janela.MotivoBloqueio,
                         TemFalha = row.TemFalha,
                         PedidoAtivo = pedido,
                         PedidosAtivos = quantos,
@@ -650,16 +643,6 @@ VALUES (
                 itens = itens.Where(i => !string.Equals(i.Estado, "arquivada", StringComparison.OrdinalIgnoreCase)).ToList();
 
             return itens.OrderByDescending(i => i.UltimaMensagemData ?? i.DataUltimaMensagem ?? i.DataAtualizacao).ToList();
-        }
-
-        /// <summary>Por que a loja nao consegue escrever agora (mesmas regras do controle da conversa), ou null.</summary>
-        internal static string? MotivoBloqueio(string status, DateTime? ultimaMensagem, DateTime? janelaFim, string? motivoFechamento, string? canalStatus, DateTime agoraUtc)
-        {
-            if (!ultimaMensagem.HasValue) return NeverContactedBlockCode;
-            if (string.Equals(motivoFechamento, WindowExpiredReason, StringComparison.OrdinalIgnoreCase) && IsClosedStatus(status)) return WindowExpiredBlockCode;
-            if (janelaFim.HasValue && janelaFim.Value <= agoraUtc) return WindowExpiredBlockCode;
-            if (canalStatus is APIBack.Atendimento.StatusCanal.Inativo or APIBack.Atendimento.StatusCanal.Erro) return "whatsapp_desconectado";
-            return null;
         }
 
         /// <summary>Status canonico de atendimento (o mesmo da lista) para quem le a conversa por fora deste repositorio.</summary>
@@ -1131,7 +1114,6 @@ VALUES (
                 return null;
             }
 
-            await ExpireExpiredConversationGroupAsync(cx, exact.IdConversaGrupo, exact.IdEstabelecimento);
             return await ExactAsync(cx, id);
         }
 
@@ -1139,94 +1121,7 @@ VALUES (
         private Task<ConversationRow?> RootAsync(NpgsqlConnection cx, ConversationRow row) => cx.QueryFirstOrDefaultAsync<ConversationRow>(SelectConversation + " WHERE c.id = @Id LIMIT 1;", new { Id = row.IdConversaGrupo });
         private Task<ConversationRow?> OperationalAsync(NpgsqlConnection cx, Guid groupId) => cx.QueryFirstOrDefaultAsync<ConversationRow>(SelectConversation + " WHERE COALESCE(c.id_conversa_grupo, c.id) = @GroupId ORDER BY CASE WHEN c.id <> COALESCE(c.id_conversa_grupo, c.id) AND c.estado NOT IN ('fechado_automaticamente'::estado_conversa_enum, 'fechado_agente'::estado_conversa_enum, 'arquivada'::estado_conversa_enum) THEN 0 WHEN c.id <> COALESCE(c.id_conversa_grupo, c.id) THEN 1 ELSE 2 END, COALESCE(c.data_ultima_mensagem, c.data_atualizacao, c.data_criacao) DESC LIMIT 1;", new { GroupId = groupId });
 
-        private Task ExpireExpiredConversationsForEstablishmentAsync(NpgsqlConnection cx, Guid? idEstabelecimento)
-            => ExpireExpiredConversationsAsync(cx, idEstabelecimento, null);
-
-        private Task ExpireExpiredConversationGroupAsync(NpgsqlConnection cx, Guid groupId, Guid? idEstabelecimento = null)
-            => ExpireExpiredConversationsAsync(cx, idEstabelecimento, groupId);
-
-        private async Task ExpireExpiredConversationsAsync(NpgsqlConnection cx, Guid? idEstabelecimento, Guid? groupId)
-        {
-            var candidates = (await cx.QueryAsync<ExpiredConversationCandidateRow>(@"
-SELECT c.id AS Id,
-       COALESCE(c.id_conversa_grupo, c.id) AS IdConversaGrupo,
-       c.id_estabelecimento AS IdEstabelecimento,
-       c.estado::text AS Estado,
-       COALESCE(NULLIF(c.status_atendimento, ''), '') AS StatusAtendimento,
-       c.id_agente_atribuido AS IdAgenteAtribuido
-  FROM conversas c
- WHERE c.janela_24h_fim IS NOT NULL
-   AND c.janela_24h_fim <= NOW()
-   AND c.estado IN ('aberto'::estado_conversa_enum, 'em_atendimento'::estado_conversa_enum)
-   AND (@IdEstabelecimento IS NULL OR c.id_estabelecimento = @IdEstabelecimento)
-   AND (@GroupId IS NULL OR COALESCE(c.id_conversa_grupo, c.id) = @GroupId);",
-                new { IdEstabelecimento = idEstabelecimento, GroupId = groupId })).ToList();
-
-            if (candidates.Count == 0)
-            {
-                return;
-            }
-
-            var candidateIds = candidates.Select(candidate => candidate.Id).Distinct().ToArray();
-            var updatedIds = (await cx.QueryAsync<Guid>(@"
-UPDATE conversas
-   SET estado = 'fechado_automaticamente'::estado_conversa_enum,
-       status_atendimento = 'encerrada_inatividade',
-       motivo_fechamento = @Motivo,
-       fechado_por_id = NULL,
-       data_fechamento = COALESCE(data_fechamento, NOW()),
-       data_atualizacao = NOW()
- WHERE id = ANY(@Ids)
-   AND estado IN ('aberto'::estado_conversa_enum, 'em_atendimento'::estado_conversa_enum)
-RETURNING id;",
-                new { Ids = candidateIds, Motivo = WindowExpiredReason })).ToHashSet();
-
-            if (updatedIds.Count == 0)
-            {
-                return;
-            }
-
-            var now = DateTime.UtcNow;
-            var eventos = candidates
-                .Where(candidate => updatedIds.Contains(candidate.Id))
-                .Select(candidate => new
-                {
-                    Id = Guid.NewGuid(),
-                    IdConversa = candidate.Id,
-                    IdConversaGrupo = candidate.IdConversaGrupo,
-                    Tipo = "closed",
-                    Origem = "system",
-                    AtorUsuarioId = (int?)null,
-                    AtorAgenteId = (int?)null,
-                    AtorNome = (string?)null,
-                    StatusAnterior = CanonicalStatus(
-                        candidate.StatusAtendimento,
-                        candidate.Estado,
-                        candidate.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot),
-                    StatusNovo = "encerrada_inatividade",
-                    Motivo = WindowExpiredReason,
-                    TipoFechamento = "inatividade",
-                    Dados = (string?)null,
-                    DataCriacao = now
-                })
-                .ToArray();
-
-            if (eventos.Length == 0)
-            {
-                return;
-            }
-
-            await cx.ExecuteAsync(@"
-INSERT INTO conversa_eventos (
-    id, id_conversa, id_conversa_grupo, tipo, origem, ator_usuario_id, ator_agente_id,
-    ator_nome, status_anterior, status_novo, motivo, tipo_fechamento, dados, data_criacao
-)
-VALUES (
-    @Id, @IdConversa, @IdConversaGrupo, @Tipo, @Origem, @AtorUsuarioId, @AtorAgenteId,
-    @AtorNome, @StatusAnterior, @StatusNovo, @Motivo, @TipoFechamento, CAST(@Dados AS jsonb), @DataCriacao
-);",
-                eventos);
-        }
+        // A janela de 24 h da Meta so decide COMO responder (texto livre ou template); expirar nunca encerra o atendimento.
 
         private async Task<int> FecharConversasAbertasPorTelefoneInternalAsync(
             NpgsqlConnection cx,
@@ -1312,6 +1207,7 @@ UPDATE conversas c
                 Estado = CanonicalStatus(op.StatusAtendimento, op.Estado, op.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot),
                 IdAgenteAtribuido = op.IdAgenteAtribuido,
                 AgenteNome = op.AgenteNome,
+                AgenteUsuarioId = op.AgenteUsuarioId,
                 QtdNaoLidas = agg.UnreadCount,
                 DataPrimeiraMensagem = agg.FirstMessage ?? root.DataPrimeiraMensagem ?? root.DataCriacao,
                 DataUltimaMensagem = agg.LastMessage ?? op.DataUltimaMensagem ?? root.DataAtualizacao,
@@ -1339,6 +1235,7 @@ UPDATE conversas c
                 Estado = CanonicalStatus(op.StatusAtendimento, op.Estado, op.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot),
                 IdAgenteAtribuido = op.IdAgenteAtribuido,
                 AgenteNome = op.AgenteNome,
+                AgenteUsuarioId = op.AgenteUsuarioId,
                 QtdNaoLidas = agg.UnreadCount,
                 DataPrimeiraMensagem = agg.FirstMessage ?? root.DataPrimeiraMensagem ?? root.DataCriacao,
                 DataUltimaMensagem = agg.LastMessage ?? op.DataUltimaMensagem ?? root.DataAtualizacao,
@@ -1360,6 +1257,7 @@ UPDATE conversas c
             ClienteNumero = row.TelefoneCliente,
             Estado = CanonicalStatus(row.StatusAtendimento, row.Estado, row.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot),
             IdAgenteAtribuido = row.IdAgenteAtribuido,
+            AgenteUsuarioId = row.AgenteUsuarioId,
             AgenteNome = row.AgenteNome,
             QtdNaoLidas = row.QtdNaoLidas,
             DataPrimeiraMensagem = row.DataPrimeiraMensagem ?? row.DataCriacao,
@@ -1374,14 +1272,8 @@ UPDATE conversas c
         private async Task<ConversationControlDto> BuildControlAsync(NpgsqlConnection cx, ConversationRow row, Guid idEstabelecimento)
         {
             var status = CanonicalStatus(row.StatusAtendimento, row.Estado, row.IdAgenteAtribuido.HasValue ? ModoConversa.Humano : ModoConversa.Bot);
-            var windowExpired = IsWindowExpired(row.Janela24hFim);
             var closed = IsClosedStatus(status);
-            var manualReplyAllowed =
-                IsHumanStatus(status) &&
-                row.IdAgenteAtribuido.HasValue;
-            // Conversa criada so pelo cadastro manual do cliente (tela de Clientes): nunca chegou mensagem dele,
-            // entao nunca existiu janela de 24h, mesmo que um atendente assuma a conversa depois.
-            var neverContacted = !row.DataUltimaMensagem.HasValue;
+            var janela = JanelaWhatsApp.Calcular(status, row.IdAgenteAtribuido.HasValue, row.DataUltimaEntrada, row.Janela24hFim, false, DateTime.UtcNow);
             var unreadCount = IsCentral(idEstabelecimento) ? await GroupUnreadCountAsync(cx, row.IdConversaGrupo) : row.QtdNaoLidas;
             return new ConversationControlDto
             {
@@ -1389,17 +1281,20 @@ UPDATE conversas c
                 ClientId = row.IdCliente,
                 ConversationGroupId = row.IdConversaGrupo,
                 Status = status,
-                CanBotReply =
-                    string.Equals(status, "com_bot", StringComparison.OrdinalIgnoreCase) &&
-                    !closed &&
-                    !windowExpired &&
-                    !neverContacted,
-                CanManualReply = manualReplyAllowed && !closed && !windowExpired && !neverContacted,
-                SendBlockReasonCode = neverContacted ? NeverContactedBlockCode : ResolveSendBlockReasonCode(row, status),
+                // O robo tambem so responde dentro da janela, mas isso nao encerra nada.
+                CanBotReply = string.Equals(status, "com_bot", StringComparison.OrdinalIgnoreCase) && !closed && janela.JanelaAberta,
+                CanManualReply = janela.ModoEnvio == JanelaWhatsApp.Livre,
+                CanSendTemplate = janela.ModoEnvio is JanelaWhatsApp.Livre or JanelaWhatsApp.SomenteTemplate,
+                SendMode = janela.ModoEnvio,
+                WindowOpen = janela.JanelaAberta,
+                WindowExpiresAt = janela.JanelaExpiraEm,
+                CustomerNeverWrote = janela.ClienteNuncaEscreveu,
+                SendBlockReasonCode = janela.MotivoBloqueio,
                 AssignedAgentId = row.IdAgenteAtribuido,
+                AssignedUserId = row.AgenteUsuarioId,
                 AssignedAgentName = row.AgenteNome,
                 LastInteractionAt = row.DataUltimaMensagem ?? row.DataAtualizacao,
-                AutoCloseAt = row.Janela24hFim,
+                AutoCloseAt = null,
                 UnreadCount = unreadCount
             };
         }
@@ -1564,12 +1459,6 @@ UPDATE conversas c
         private static string NormalizeCloseType(string? closeType) => string.IsNullOrWhiteSpace(closeType) ? "manual" : closeType.Trim().ToLowerInvariant();
         private static bool IsHumanStatus(string status) => string.Equals(status, "em_andamento", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "aguardando_cliente", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "aguardando_interno", StringComparison.OrdinalIgnoreCase);
         private static bool IsClosedStatus(string status) => string.Equals(status, "encerrada_manual", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "encerrada_inatividade", StringComparison.OrdinalIgnoreCase);
-        private static bool IsWindowExpired(DateTime? expiresAt) => expiresAt.HasValue && expiresAt.Value <= DateTime.UtcNow;
-        private static string? ResolveSendBlockReasonCode(ConversationRow row, string status)
-            => string.Equals(status, "encerrada_inatividade", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(row.MotivoFechamento, WindowExpiredReason, StringComparison.OrdinalIgnoreCase)
-                ? WindowExpiredBlockCode
-                : null;
         private static ConversationContext? Deserialize(string? json) { try { return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<ConversationContext>(json); } catch { return null; } }
         private static ConversationEventDto ToEventDto(ConversationEventRow row) => new() { Id = row.Id, Type = row.Type ?? string.Empty, At = row.At, ActorName = row.ActorName, FromStatus = string.IsNullOrWhiteSpace(row.FromStatus) ? null : NormalizeStatus(row.FromStatus), ToStatus = string.IsNullOrWhiteSpace(row.ToStatus) ? null : NormalizeStatus(row.ToStatus), Reason = row.Reason, CloseType = row.CloseType, Source = row.Source, ActorUserId = row.ActorUserId, ActorAgentId = row.ActorAgentId, Data = DeserializeEventData(row.DataJson) };
         private static Dictionary<string, object?>? DeserializeEventData(string? json) { try { return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<Dictionary<string, object?>>(json); } catch { return null; } }
@@ -1601,6 +1490,7 @@ UPDATE conversas c
             public string? TelefoneCliente { get; set; }
             public string? ClienteNome { get; set; }
             public string? AgenteNome { get; set; }
+            public int? AgenteUsuarioId { get; set; }
         }
 
         private sealed class ConversationListRow
@@ -1615,6 +1505,7 @@ UPDATE conversas c
             public int QtdNaoLidas { get; set; }
             public DateTime? DataPrimeiraMensagem { get; set; }
             public DateTime? DataUltimaMensagem { get; set; }
+            public DateTime? DataUltimaEntrada { get; set; }
             public DateTime DataCriacao { get; set; }
             public DateTime DataAtualizacao { get; set; }
             public DateTime? DataFechamento { get; set; }

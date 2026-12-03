@@ -231,6 +231,18 @@ namespace APIBack.Automation.Controllers
         public async Task<IActionResult> EnviarMensagem(Guid id, [FromBody] SendConversationMessageRequest request)
             => await ExecuteManagementAsync(() => _managementService.SendMessageAsync(id, RequireEstabelecimento(), HttpContext.GetUserId(), HttpContext.GetUserNome(), request, ChaveDeEnvio()));
 
+        /// <summary>Templates aprovados pela Meta que esta conversa pode enviar (inclui quantidade de variaveis).</summary>
+        [HttpGet("{id:guid}/templates")]
+        [RequirePermission("WhatsApp", "enviar_mensagem")]
+        public async Task<IActionResult> ListarTemplates(Guid id)
+            => await ExecuteManagementAsync(() => _managementService.ListarTemplatesAsync(id, RequireEstabelecimento()));
+
+        /// <summary>Envia um template aprovado (unica modalidade fora da janela de 24 h; tambem vale dentro dela).</summary>
+        [HttpPost("{id:guid}/mensagens/template")]
+        [RequirePermission("WhatsApp", "enviar_mensagem")]
+        public async Task<IActionResult> EnviarTemplate(Guid id, [FromBody] SendConversationTemplateRequest request)
+            => await ExecuteManagementAsync(() => _managementService.SendTemplateAsync(id, RequireEstabelecimento(), HttpContext.GetUserId(), HttpContext.GetUserNome(), request, ChaveDeEnvio()));
+
         [HttpPost("{id:guid}/mensagens/midia")]
         [RequirePermission("WhatsApp", "enviar_mensagem")]
         public async Task<IActionResult> EnviarMidia(Guid id, [FromBody] SendConversationMediaRequest request)
@@ -272,7 +284,7 @@ namespace APIBack.Automation.Controllers
             return estabelecimentoId.Value;
         }
 
-        private async Task<IActionResult> ExecuteManagementAsync(Func<Task<ConversationActionResponseDto>> action)
+        private async Task<IActionResult> ExecuteManagementAsync<T>(Func<Task<T>> action)
         {
             try
             {

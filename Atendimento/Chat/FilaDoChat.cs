@@ -159,6 +159,8 @@ public sealed class FilaDoChatRepositorio(NpgsqlDataSource source, ILogger<FilaD
         public int? AgenteUsuarioId { get; set; }
         public string? AgenteNome { get; set; }
         public DateTime? AguardandoDesde { get; set; }
+        public DateTime? JanelaFim { get; set; }
+        public DateTime? UltimaEntrada { get; set; }
     }
 
     public async Task<ResumoDaFila?> ResumoAsync(Guid conversa, Guid loja)
@@ -170,6 +172,7 @@ public sealed class FilaDoChatRepositorio(NpgsqlDataSource source, ILogger<FilaD
             var linha = await cx.QuerySingleOrDefaultAsync<Linha>($@"
 SELECT c.id AS Id, c.id_cliente AS IdCliente, cl.telefone_e164 AS Telefone, c.status_atendimento AS StatusAtendimento, c.estado::text AS Estado,
        c.id_agente_atribuido AS IdAgenteAtribuido, a.usuarioid AS AgenteUsuarioId, u.nome AS AgenteNome,
+       c.janela_24h_fim AS JanelaFim, c.data_ultima_entrada AS UltimaEntrada,
        {(pronto ? "esp.AguardandoDesde" : "NULL::timestamptz")} AS AguardandoDesde
   FROM conversas c
   LEFT JOIN clientes cl ON cl.id = c.id_cliente
@@ -184,6 +187,7 @@ SELECT c.id AS Id, c.id_cliente AS IdCliente, cl.telefone_e164 AS Telefone, c.st
                 Estado = Automation.Infra.SqlConversationRepository.StatusCanonico(linha.StatusAtendimento, linha.Estado, linha.IdAgenteAtribuido.HasValue),
                 IdAgenteAtribuido = linha.IdAgenteAtribuido, AgenteUsuarioId = linha.AgenteUsuarioId, AgenteNome = linha.AgenteNome,
                 AguardandoDesde = linha.AguardandoDesde, PedidoAtivo = pedido, PedidosAtivos = quantos,
+                JanelaFim = linha.JanelaFim, UltimaEntrada = linha.UltimaEntrada,
             };
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)

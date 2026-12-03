@@ -32,6 +32,8 @@ namespace APIBack.GestaoMensagens
         /// <summary>Grava estado, referencia, erro e confirmacao. Com <paramref name="estadoEsperado"/>, so grava se o estado ainda for esse.</summary>
         Task<bool> AtualizarAsync(MensagemRegistro m, string? estadoEsperado, CancellationToken ct);
         Task<IReadOnlyList<MensagemRegistro>> HistoricoAsync(Guid? lojaId, Guid? oportunidadeId, int limite, CancellationToken ct);
+        /// <summary>Nome de quem enviou e cobranca (com a situacao de agora) de cada mensagem, em uma leitura por tipo.</summary>
+        Task<EnriquecimentoMensagens> EnriquecerAsync(IReadOnlyList<MensagemRegistro> mensagens, CancellationToken ct);
         // ---- retorno (webhook) ----
         Task<bool> CanalDaGestaoAsync(Guid canalId, CancellationToken ct);
         Task<MensagemRegistro?> UltimaSaidaAsync(Guid canalId, string telefoneChave, CancellationToken ct);
@@ -518,8 +520,39 @@ namespace APIBack.GestaoMensagens
         public async Task<IReadOnlyList<MensagemDto>> HistoricoAsync(AtorGestao ator, Guid? lojaId, Guid? oportunidadeId, CancellationToken ct)
         {
             ExigirEquipe(ator);
-            await ResolverAlvoAsync(lojaId, oportunidadeId, ct);
-            return (await _store.HistoricoAsync(lojaId, oportunidadeId, 200, ct)).Select(m => Dto(m)).ToList();
+            var (_, contatos) = await ResolverAlvoAsync(lojaId, oportunidadeId, ct);
+            var lista = await _store.HistoricoAsync(lojaId, oportunidadeId, 200, ct);
+            var mais = (await _store.EnriquecerAsync(lista, ct)) ?? EnriquecimentoMensagens.Vazio;
+            var canais = await _store.CanaisAsync(ct);
+            return lista.Select(m => DtoCompleto(m, contatos, canais, mais)).ToList();
+        }
+
+        /// <summary>Historico: acrescenta autor, contato, canal e cobranca. So o que da para provar; nome nunca e inventado.</summary>
+        private static MensagemDto DtoCompleto(MensagemRegistro m, IReadOnlyList<ContatoAlvo> contatos, IReadOnlyList<CanalGestao> canais, EnriquecimentoMensagens mais)
+        {
+            var saida = m.Direcao == DirecaoMensagem.Saida;
+            var contatoId = saida && !string.IsNullOrEmpty(m.ContatoRef) && m.ContatoRef != IdAvulso ? m.ContatoRef : null;
+            string? autor = null;
+            if (saida)
+            {
+                if (m.AutorUsuarioId is { } uid && mais.Autores.TryGetValue(uid, out var nome)) autor = nome;
+            }
+            else
+            {
+                // Entrada: so ha nome se o telefone for de um contato conhecido da loja.
+                var chave = m.TelefoneChave ?? R.ChaveTelefone(m.TelefoneE164);
+                if (chave != null) autor = contatos.FirstOrDefault(c => R.ChaveTelefone(c.TelefoneE164) == chave)?.Nome;
+            }
+            var canal = m.CanalId.HasValue ? canais.FirstOrDefault(c => c.CanalId == m.CanalId.Value)?.Nome : null;
+            var cobranca = mais.Cobrancas.TryGetValue(m.Id, out var cb) ? cb : ((Guid CobrancaId, string? Situacao)?)null;
+            return Dto(m, canalNome: canal) with
+            {
+                AutorNome = autor,
+                ContatoId = contatoId,
+                ContatoNome = contatoId == null ? null : contatos.FirstOrDefault(c => c.Id == contatoId)?.Nome,
+                CobrancaId = cobranca?.CobrancaId.ToString(),
+                CobrancaSituacao = cobranca?.Situacao
+            };
         }
 
         // ---- apoio ----------------------------------------------------------------------------------------------------------
@@ -570,6 +603,6 @@ namespace APIBack.GestaoMensagens
             m.Id, m.Direcao, m.Via, m.Estado, m.CanalId.HasValue ? $"{CanaisMensagem.PrefixoNumero}{m.CanalId}" : m.Via, m.Texto,
             m.ModeloNome, m.Finalidade, m.ReferenciaExterna, m.ErroCodigo, m.ErroDetalhe, m.ChamadoId, link, repetida,
             aviso ?? (m.Estado == EstadoMensagem.EnviadoPorFora ? "Enviado por fora, confirmado por uma pessoa. Sem recibo da Meta." : null), m.CriadoEm,
-            m.TelefoneE164, m.ContatoRef == IdAvulso);
+            m.TelefoneE164, m.ContatoRef == IdAvulso, CanalNome: canalNome);
     }
 }

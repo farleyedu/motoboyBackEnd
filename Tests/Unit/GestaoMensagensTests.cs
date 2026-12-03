@@ -76,6 +76,14 @@ public class GestaoMensagensTests
         public Task<bool> AtualizarAsync(MensagemRegistro m, string? esperado, CancellationToken ct) => Task.FromResult(true);
         public Task<IReadOnlyList<MensagemRegistro>> HistoricoAsync(Guid? l, Guid? o, int limite, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<MensagemRegistro>>(Mensagens.Where(m => (l != null && m.EstabelecimentoId == l) || (o != null && m.OportunidadeId == o)).ToList());
+        public Dictionary<int, string> Autores = new() { [Ana] = "Ana Souza", [Beto] = "Beto Lima" };
+        public Dictionary<Guid, (Guid CobrancaId, string? Situacao)> Cobrancas = new();
+        public int ChamadasEnriquecer;
+        public Task<EnriquecimentoMensagens> EnriquecerAsync(IReadOnlyList<MensagemRegistro> mensagens, CancellationToken ct)
+        {
+            ChamadasEnriquecer++;
+            return Task.FromResult(new EnriquecimentoMensagens(Autores, Cobrancas));
+        }
         public Task<bool> CanalDaGestaoAsync(Guid canal, CancellationToken ct) => Task.FromResult(Canais.Any(c => c.CanalId == canal));
         public Task<MensagemRegistro?> UltimaSaidaAsync(Guid canal, string chave, CancellationToken ct) => Task.FromResult(
             Mensagens.Where(m => m.Direcao == DirecaoMensagem.Saida && m.CanalId == canal && m.TelefoneChave == chave
@@ -689,5 +697,65 @@ public class GestaoMensagensTests
         Assert.Equal(FoneNovo, o.Contato.TelefoneE164);
         var ex = await Falha(() => c.Service.OpcoesAsync(c.AtorAna, Loja, null, "10", default, FoneNovo));
         Assert.Equal(400, ex.Status);
+    }
+
+    // ------------------------------------------------------------------------------------- mensagem completa (P3.2b)
+
+    [Fact]
+    public async Task Historico_traz_autor_contato_canal_e_entrada_com_nome_do_contato_conhecido()
+    {
+        var c = new Cenario();
+        await c.Recebida(CanalA, "wamid.in0");   // abre a janela; nao entra no historico (nada enviado antes)
+        var saida = await c.Enviar(c.AtorAna, $"numero:{CanalA}", "Oi", contato: "10");
+        await c.Recebida(CanalA, "wamid.in1");   // resposta ao envio: entra no historico da loja
+
+        var lista = await c.Service.HistoricoAsync(c.AtorAna, Loja, null, default);
+
+        var s = lista.Single(m => m.Id == saida.Id);
+        Assert.Equal("Ana Souza", s.AutorNome);
+        Assert.Equal("10", s.ContatoId);
+        Assert.Equal("Dono", s.ContatoNome);
+        Assert.Equal("Comercial", s.CanalNome);
+        Assert.Null(s.CobrancaId);
+        var e = lista.Single(m => m.Direcao == DirecaoMensagem.Entrada);
+        Assert.Equal("Dono", e.AutorNome);          // o telefone e do contato conhecido
+        Assert.Null(e.ContatoId);
+        Assert.Equal(1, c.Store.ChamadasEnriquecer); // uma leitura para a lista inteira
+    }
+
+    [Fact]
+    public async Task Historico_entrada_de_telefone_desconhecido_fica_sem_autor_e_envio_avulso_sem_contato()
+    {
+        var c = new Cenario();
+        var avulsa = await EnviarAvulso(c, FoneNovo);
+        await c.Recebida(CanalA, "wamid.in2", remetente: "5534988887777");   // responde o numero nao salvo
+
+        var lista = await c.Service.HistoricoAsync(c.AtorAna, Loja, null, default);
+
+        Assert.Null(lista.Single(m => m.Direcao == DirecaoMensagem.Entrada).AutorNome);
+        var a = lista.Single(m => m.Id == avulsa.Id);
+        Assert.True(a.Avulso);
+        Assert.Null(a.ContatoId);
+        Assert.Null(a.ContatoNome);
+        Assert.Equal("Ana Souza", a.AutorNome);
+    }
+
+    [Theory]
+    [InlineData("paga")]
+    [InlineData("isenta")]
+    [InlineData("aberta")]
+    public async Task Historico_le_a_situacao_da_cobranca_na_hora_e_nao_a_do_envio(string situacaoDepois)
+    {
+        var c = new Cenario();
+        var m = await c.Enviar(c.AtorAna, "painel", "Sua cobranca");
+        var cobranca = Guid.NewGuid();
+        c.Store.Cobrancas[m.Id] = (cobranca, "aberta");
+        Assert.Equal("aberta", (await c.Service.HistoricoAsync(c.AtorAna, Loja, null, default)).Single().CobrancaSituacao);
+
+        c.Store.Cobrancas[m.Id] = (cobranca, situacaoDepois);   // a cobranca mudou depois do envio
+        var lida = (await c.Service.HistoricoAsync(c.AtorAna, Loja, null, default)).Single();
+
+        Assert.Equal(cobranca.ToString(), lida.CobrancaId);
+        Assert.Equal(situacaoDepois, lida.CobrancaSituacao);
     }
 }

@@ -229,6 +229,35 @@ SELECT {Colunas} FROM gestao_mensagem
  ORDER BY criado_em DESC LIMIT @Limite", new { Loja = lojaId, Op = oportunidadeId, Limite = limite }, cancellationToken: ct))).ToList();
         }
 
+        public async Task<EnriquecimentoMensagens> EnriquecerAsync(IReadOnlyList<MensagemRegistro> mensagens, CancellationToken ct)
+        {
+            if (mensagens.Count == 0) return EnriquecimentoMensagens.Vazio;
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var usuarios = mensagens.Where(m => m.Direcao == DirecaoMensagem.Saida && m.AutorUsuarioId.HasValue).Select(m => m.AutorUsuarioId!.Value).Distinct().ToArray();
+            var autores = usuarios.Length == 0
+                ? new Dictionary<int, string>()
+                : (await cx.QueryAsync<(int Id, string? Nome)>(new CommandDefinition(
+                    "SELECT id, nome::text FROM usuario WHERE id = ANY(@Ids)", new { Ids = usuarios }, cancellationToken: ct)))
+                    .Where(u => !string.IsNullOrWhiteSpace(u.Nome)).ToDictionary(u => u.Id, u => u.Nome!);
+            var ids = mensagens.Where(m => m.Direcao == DirecaoMensagem.Saida).Select(m => m.Id).ToArray();
+            var cobrancas = new Dictionary<Guid, (Guid, string?)>();
+            if (ids.Length > 0)
+            {
+                try
+                {
+                    var linhas = await cx.QueryAsync<(Guid Mensagem, Guid Cobranca, string? Situacao)>(new CommandDefinition(@"
+SELECT e.id_mensagem, e.id_cobranca,
+       CASE WHEN c.status IN ('aberta', 'processando') AND c.vencimento < NOW() THEN 'vencida' ELSE c.status END
+  FROM comercial_envio e
+  JOIN comercial_cobranca c ON c.id = e.id_cobranca
+ WHERE e.id_mensagem = ANY(@Ids) AND e.id_cobranca IS NOT NULL", new { Ids = ids }, cancellationToken: ct));
+                    foreach (var l in linhas) cobrancas[l.Mensagem] = (l.Cobranca, l.Situacao);
+                }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable) { }
+            }
+            return new EnriquecimentoMensagens(autores, cobrancas);
+        }
+
         public async Task<bool> CanalDaGestaoAsync(Guid canalId, CancellationToken ct)
         {
             await using var cx = await _db.OpenConnectionAsync(ct);

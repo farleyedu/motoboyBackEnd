@@ -186,5 +186,16 @@ namespace APIBack.GestaoMensagens
     public sealed record MensagemDto(
         Guid Id, string Direcao, string Via, string Estado, string? Canal, string? Texto, string? Modelo, string? Finalidade, string? ReferenciaExterna,
         string? ErroCodigo, string? ErroDetalhe, long? ChamadoId, string? LinkWhatsapp, bool Repetida, string? Aviso, DateTimeOffset CriadoEm,
-        string? TelefoneE164 = null, bool Avulso = false);
+        string? TelefoneE164 = null, bool Avulso = false,
+        string? AutorNome = null, string? ContatoId = null, string? ContatoNome = null, string? CanalNome = null,
+        string? CobrancaId = null, string? CobrancaSituacao = null);
+
+    /// <summary>Lido em lote para a lista inteira do historico (uma consulta por tipo, sem N+1).</summary>
+    /// <param name="Autores">usuario.id -> nome de quem da Gestao enviou.</param>
+    /// <param name="Cobrancas">mensagem.id -> cobranca que ela levou e a situacao dela agora (aberta, vencida, paga, isenta, cancelada).</param>
+    public sealed record EnriquecimentoMensagens(
+        IReadOnlyDictionary<int, string> Autores, IReadOnlyDictionary<Guid, (Guid CobrancaId, string? Situacao)> Cobrancas)
+    {
+        public static readonly EnriquecimentoMensagens Vazio = new(new Dictionary<int, string>(), new Dictionary<Guid, (Guid, string?)>());
+    }
 }

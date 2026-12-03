@@ -65,6 +65,9 @@ public sealed class ResumoDaFila
     public DateTime? AguardandoDesde { get; set; }
     public PedidoAtivoDto? PedidoAtivo { get; set; }
     public int PedidosAtivos { get; set; }
+    /// <summary>Ultima mensagem recebida do cliente (relogio do servidor); a janela de 24 h conta daqui.</summary>
+    public DateTime? JanelaFim { get; set; }
+    public DateTime? UltimaEntrada { get; set; }
 }
 
 public sealed class MensagemEncontradaDto

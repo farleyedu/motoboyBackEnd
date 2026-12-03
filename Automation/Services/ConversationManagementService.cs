@@ -16,7 +16,7 @@ namespace APIBack.Automation.Services
     public class ConversationManagementService : IConversationCloser
     {
         private const string WhatsAppWindowExpiredCode = "whatsapp_window_expired";
-        private const string WhatsAppWindowExpiredMessage = "A janela de 24 horas do WhatsApp expirou. A Meta nao permite iniciar uma nova conversa por aqui apos esse prazo.";
+        private const string WhatsAppWindowExpiredMessage = "A janela de 24 horas do WhatsApp esta fechada. Fora dela so e possivel enviar um template aprovado pela Meta.";
 
         private static readonly HashSet<string> StatusAbertos = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -62,6 +62,7 @@ namespace APIBack.Automation.Services
         private readonly ArquivosDoChatRepositorio? _arquivos;
         private readonly ConversaAnexoService? _anexos;
         private readonly IPessoasDaLoja? _pessoas;
+        private readonly APIBack.Atendimento.Templates.ITemplateRepository? _templates;
 
         public ConversationManagementService(
             IConversationRepository conversationRepository,
@@ -78,8 +79,10 @@ namespace APIBack.Automation.Services
             ReacoesDoChat? reacoes = null,
             ArquivosDoChatRepositorio? arquivos = null,
             ConversaAnexoService? anexos = null,
-            IPessoasDaLoja? pessoas = null)
+            IPessoasDaLoja? pessoas = null,
+            APIBack.Atendimento.Templates.ITemplateRepository? templates = null)
         {
+            _templates = templates;
             _envios = envios;
             _reacoes = reacoes;
             _arquivos = arquivos;
@@ -141,7 +144,8 @@ namespace APIBack.Automation.Services
             }
 
             var meuAgente = actorUserId is > 0 ? await _agenteService.ObterAgentePorUsuarioIdAsync(actorUserId.Value) : null;
-            var passando = meuAgente?.Id != agente.Id && !(request?.IdAgente is not > 0 && request?.IdUsuario is not > 0);
+            // Passar = o responsavel novo e outra pessoa que nao quem clicou. Assumir para si mesmo nunca e transferencia.
+            var passando = meuAgente?.Id != agente.Id;
             if (passando && _pessoas != null)
             {
                 var usuarioDoAgente = await _agenteService.ObterUsuarioDoAgenteAsync(agente.Id);
@@ -150,25 +154,28 @@ namespace APIBack.Automation.Services
             }
 
             var donoAtual = controleAtual.AssignedAgentId;
+            // Ja e dele e ja esta em atendimento humano: clique repetido, nada muda e nada e registrado.
+            if (donoAtual == agente.Id && StatusHumanos.Contains(controleAtual.Status))
+                return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
+
             if (donoAtual.HasValue && donoAtual != agente.Id && donoAtual != meuAgente?.Id && request?.Forcar != true)
                 throw JaAssumida(controleAtual.AssignedAgentName, donoAtual.Value);
 
-            if (donoAtual != agente.Id)
+            var updated = await _conversationRepository.AtribuirConversaSeAsync(requestedConversationId, agente.Id, donoAtual, idEstabelecimento);
+            if (!updated)
             {
-                var updated = await _conversationRepository.AtribuirConversaSeAsync(requestedConversationId, agente.Id, donoAtual, idEstabelecimento);
-                if (!updated)
-                {
-                    // Outra pessoa mexeu entre a leitura e a gravacao: quem ficou com ela e dito na resposta.
-                    var agora = await _conversationRepository.ObterControleConversaAsync(requestedConversationId, idEstabelecimento)
-                        ?? throw new ConversationManagementException(404, "Conversa nao encontrada.");
-                    if (agora.AssignedAgentId == agente.Id) return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
-                    throw JaAssumida(agora.AssignedAgentName, agora.AssignedAgentId ?? 0);
-                }
+                // Outra pessoa mexeu entre a leitura e a gravacao: quem ficou com ela e dito na resposta.
+                var agora = await _conversationRepository.ObterControleConversaAsync(requestedConversationId, idEstabelecimento)
+                    ?? throw new ConversationManagementException(404, "Conversa nao encontrada.");
+                if (agora.AssignedAgentId == agente.Id) return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
+                throw JaAssumida(agora.AssignedAgentName, agora.AssignedAgentId ?? 0);
             }
 
+            var usuarioNovo = await _agenteService.ObterUsuarioDoAgenteAsync(agente.Id);
             var dados = new Dictionary<string, object?>
             {
                 ["assignedAgentId"] = agente.Id,
+                ["assignedUserId"] = usuarioNovo,
                 ["assignedAgentName"] = agente.Nome
             };
             if (passando) dados["passedToName"] = agente.Nome;
@@ -188,7 +195,6 @@ namespace APIBack.Automation.Services
                 agente.Id,
                 dados);
 
-
             return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
         }
 
@@ -206,6 +212,10 @@ namespace APIBack.Automation.Services
         {
             var controleAtual = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
             EnsureNotClosed(controleAtual);
+
+            // Ja esta com o robo e sem responsavel: clique repetido, nada muda e nada e registrado.
+            if (string.Equals(controleAtual.Status, "com_bot", StringComparison.OrdinalIgnoreCase) && !controleAtual.AssignedAgentId.HasValue)
+                return await BuildResponseAsync(requestedConversationId, idEstabelecimento);
 
             var updated = await _conversationRepository.VoltarParaBotAsync(requestedConversationId, idEstabelecimento);
             if (!updated)
@@ -376,11 +386,6 @@ namespace APIBack.Automation.Services
                 throw new ConversationManagementException(409, "Conversa ja esta aberta.");
             }
 
-            if (string.Equals(controleAtual.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
-            }
-
             var updated = await _conversationRepository.ReabrirConversaAsync(requestedConversationId, idEstabelecimento);
             if (!updated)
             {
@@ -491,8 +496,92 @@ namespace APIBack.Automation.Services
                 chaveDeEnvio, "Falha ao enviar mensagem pelo WhatsApp");
         }
 
+        /// <summary>Templates aprovados pela Meta que esta conversa pode enviar (do numero em que ela vive), com as variaveis de cada um.</summary>
+        public async Task<IReadOnlyList<ConversationTemplateDto>> ListarTemplatesAsync(Guid requestedConversationId, Guid idEstabelecimento)
+        {
+            var controle = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
+            var conversa = await _conversationRepository.ObterPorIdAsync(controle.ConversationId, idEstabelecimento)
+                ?? throw new ConversationManagementException(404, "Conversa nao encontrada.");
+            var aprovados = await TemplatesAprovadosAsync(conversa);
+            return aprovados.Select(Para).ToList();
+        }
+
+        public async Task<ConversationActionResponseDto> SendTemplateAsync(
+            Guid requestedConversationId,
+            Guid idEstabelecimento,
+            int? actorUserId,
+            string? actorName,
+            SendConversationTemplateRequest? request,
+            string? chaveDeEnvio = null)
+        {
+            if (request == null || (request.TemplateId == Guid.Empty && string.IsNullOrWhiteSpace(request.Nome)))
+                throw new ConversationManagementException(422, "Escolha o template.", "TEMPLATE_OBRIGATORIO");
+
+            var controle = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
+            var conversa = await _conversationRepository.ObterPorIdAsync(controle.ConversationId, idEstabelecimento)
+                ?? throw new ConversationManagementException(404, "Conversa nao encontrada.");
+            var aprovados = await TemplatesAprovadosAsync(conversa);
+            var escolhido = request.TemplateId != Guid.Empty
+                ? aprovados.FirstOrDefault(t => t.Id == request.TemplateId)
+                : aprovados.FirstOrDefault(t => string.Equals(t.Nome, request.Nome!.Trim(), StringComparison.Ordinal)
+                    && (string.IsNullOrWhiteSpace(request.Idioma) || string.Equals(t.Idioma, request.Idioma.Trim(), StringComparison.OrdinalIgnoreCase)));
+            if (escolhido == null)
+                throw new ConversationManagementException(422, "Este template nao esta aprovado para o numero desta conversa.", "TEMPLATE_INDISPONIVEL");
+
+            var detalhe = Para(escolhido);
+            var variaveis = (request.Variaveis ?? new List<string>()).Select(v => v?.Trim() ?? string.Empty).ToList();
+            if (variaveis.Count != detalhe.QuantidadeVariaveis || variaveis.Any(string.IsNullOrEmpty))
+                throw new ConversationManagementException(422, $"O template pede {detalhe.QuantidadeVariaveis} variavel(is) preenchida(s).", "TEMPLATE_VARIAVEIS");
+            var sufixo = string.IsNullOrWhiteSpace(request.BotaoUrlVariavel) ? null : request.BotaoUrlVariavel.Trim();
+            if (detalhe.BotaoUrlVariavel != (sufixo != null))
+                throw new ConversationManagementException(422, detalhe.BotaoUrlVariavel ? "Preencha a parte variavel do botao de link." : "Este template nao tem botao de link variavel.", "TEMPLATE_VARIAVEIS");
+
+            var texto = System.Text.RegularExpressions.Regex.Replace(detalhe.Corpo ?? detalhe.Nome, @"\{\{\s*(\d+)\s*\}\}",
+                m => int.TryParse(m.Groups[1].Value, out var n) && n >= 1 && n <= variaveis.Count ? variaveis[n - 1] : m.Value);
+            var modelo = new ModeloDeEnvio(escolhido.Nome, escolhido.Idioma, variaveis, sufixo);
+            return await EnviarDaLojaAsync(requestedConversationId, idEstabelecimento, actorName,
+                new PedidoDeEnvio("template", texto, null, null, null, texto, "template", null,
+                    Impressao("template", $"{escolhido.Id}|{string.Join("\u001f", variaveis)}|{sufixo}", null, null), modelo),
+                chaveDeEnvio, "Falha ao enviar template pelo WhatsApp");
+        }
+
+        private async Task<IReadOnlyList<APIBack.Atendimento.Templates.TemplateWhatsapp>> TemplatesAprovadosAsync(Conversation conversa)
+        {
+            if (_templates == null) return Array.Empty<APIBack.Atendimento.Templates.TemplateWhatsapp>();
+            var canalId = conversa.IdCanal;
+            if (canalId == null)
+                canalId = (await _canais.ObterPrimeiroUsavelAsync(conversa.IdEstabelecimento))?.Id;
+            if (canalId == null) return Array.Empty<APIBack.Atendimento.Templates.TemplateWhatsapp>();
+            var todos = await _templates.ListarAsync(conversa.IdEstabelecimento, canalId.Value, null);
+            return todos.Where(t => t.IdEstabelecimento == conversa.IdEstabelecimento
+                    && t.Situacao == APIBack.Atendimento.Templates.SituacaoTemplate.Enviado
+                    && string.Equals(t.StatusMeta, APIBack.Atendimento.Templates.StatusMeta.Aprovado, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(t => t.Nome).ToList();
+        }
+
+        private static ConversationTemplateDto Para(APIBack.Atendimento.Templates.TemplateWhatsapp t)
+        {
+            APIBack.Atendimento.Templates.TemplateConteudo? c = null;
+            try { c = System.Text.Json.JsonSerializer.Deserialize<APIBack.Atendimento.Templates.TemplateConteudo>(t.ConteudoJson, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)); } catch { }
+            var botao = c?.Botoes?.FirstOrDefault(b => string.Equals(b.Tipo, APIBack.Atendimento.Templates.TipoBotao.Url, StringComparison.OrdinalIgnoreCase));
+            return new ConversationTemplateDto
+            {
+                Id = t.Id, Nome = t.Nome, Idioma = t.Idioma, Categoria = t.Categoria,
+                Cabecalho = c?.Cabecalho, Corpo = c?.Corpo, Rodape = c?.Rodape,
+                CorpoExemplos = c?.CorpoExemplos ?? Array.Empty<string>(),
+                QuantidadeVariaveis = ContarVariaveis(c?.Corpo),
+                BotaoUrlVariavel = botao?.Url?.Contains("{{") == true,
+                BotaoUrlTexto = botao?.Texto,
+            };
+        }
+
+        private static int ContarVariaveis(string? corpo) =>
+            string.IsNullOrEmpty(corpo) ? 0 : System.Text.RegularExpressions.Regex.Matches(corpo, @"\{\{\s*(\d+)\s*\}\}").Select(m => m.Groups[1].Value).Distinct().Count();
+
+        private sealed record ModeloDeEnvio(string Nome, string Idioma, IReadOnlyList<string> Corpo, string? SufixoBotaoUrl);
+
         private sealed record PedidoDeEnvio(string TipoWa, string? Texto, string? Link, string? NomeArquivo, MidiaGuardada? Midia, string Conteudo,
-            string TipoOriginal, Guid? RespostaA, string Impressao);
+            string TipoOriginal, Guid? RespostaA, string Impressao, ModeloDeEnvio? Modelo = null);
 
         private static string Impressao(string tipo, string? texto, string? alvo, Guid? respostaA) =>
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
@@ -522,13 +611,16 @@ namespace APIBack.Automation.Services
             if (!StatusHumanos.Contains(controleAtual.Status))
                 throw new ConversationManagementException(409, "Envio manual so e permitido em atendimento humano aberto.");
 
-            if (!controleAtual.CanManualReply)
+            // Modalidade vem do servidor: texto livre e midia so com a janela aberta; template vale dentro e fora dela.
+            if (pedido.Modelo == null)
             {
-                if (string.Equals(controleAtual.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
+                if (controleAtual.SendMode == JanelaWhatsApp.SomenteTemplate)
                     throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
-
-                throw new ConversationManagementException(409, "Envio manual indisponivel para esta conversa no momento.");
+                if (!controleAtual.CanManualReply)
+                    throw new ConversationManagementException(409, "Envio manual indisponivel para esta conversa no momento.", controleAtual.SendBlockReasonCode);
             }
+            else if (!controleAtual.CanSendTemplate)
+                throw new ConversationManagementException(409, "Envio de template indisponivel para esta conversa no momento.", controleAtual.SendBlockReasonCode);
 
             var conversaOperacional = await _conversationRepository.ObterPorIdAsync(controleAtual.ConversationId);
             if (conversaOperacional == null)
@@ -541,7 +633,7 @@ namespace APIBack.Automation.Services
             var (displayPhone, phoneNumberId) = await ResolverNumeroDeEnvioAsync(conversaOperacional);
 
             string? contexto = null;
-            if (pedido.RespostaA is Guid citada)
+            if (pedido.RespostaA is Guid citada && pedido.Modelo == null)
             {
                 if (_envios == null) throw new ConversationManagementException(503, "Responder citando ainda nao esta disponivel.");
                 var (existe, provedor) = await _envios.CitavelAsync(idEstabelecimento, controleAtual.ConversationId, citada);
@@ -585,7 +677,7 @@ namespace APIBack.Automation.Services
                 DataEnvio = agora,
                 CriadaPor = criadoPor,
                 TipoOriginal = pedido.TipoOriginal,
-                Tipo = MessageTypeMapper.MapType(pedido.TipoOriginal, DirecaoMensagem.Saida, criadoPor),
+                Tipo = MessageTypeMapper.MapType(pedido.Modelo != null ? "text" : pedido.TipoOriginal, DirecaoMensagem.Saida, criadoPor),
                 Status = "fila",
                 AutorTipo = AutorDaMensagem.Humano,
                 RespostaA = pedido.RespostaA,
@@ -612,8 +704,12 @@ namespace APIBack.Automation.Services
             string status;
             try
             {
-                await _whatsAppSender.EnviarDoAtendimentoAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, pedido.TipoWa, pedido.Texto, pedido.Link,
-                    pedido.NomeArquivo, contexto, idMensagem);
+                if (pedido.Modelo != null)
+                    await _whatsAppSender.SendTemplateAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, pedido.Modelo.Nome, pedido.Modelo.Idioma,
+                        pedido.Modelo.Corpo, pedido.Modelo.SufixoBotaoUrl, idMensagem, incertoSemResposta: true);
+                else
+                    await _whatsAppSender.EnviarDoAtendimentoAsync(mensagem.IdConversa, phoneNumberId, numeroDestino, pedido.TipoWa, pedido.Texto, pedido.Link,
+                        pedido.NomeArquivo, contexto, idMensagem);
                 await _messageService.AtualizarStatusAsync(idMensagem, MessageStatusMapper.Enviada);
                 await Concluir("enviada");
                 status = MessageStatusMapper.Enviada;
@@ -670,7 +766,7 @@ namespace APIBack.Automation.Services
             EnsureNotClosed(controle);
             if (!StatusHumanos.Contains(controle.Status) || !controle.CanManualReply)
             {
-                if (string.Equals(controle.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
+                if (StatusHumanos.Contains(controle.Status) && controle.SendMode == JanelaWhatsApp.SomenteTemplate)
                     throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
                 throw new ConversationManagementException(409, "Reagir so e permitido em atendimento humano aberto.");
             }
@@ -716,7 +812,7 @@ namespace APIBack.Automation.Services
             }
 
             var controle = await EnsureControlAsync(requestedConversationId, idEstabelecimento);
-            if (string.Equals(controle.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
+            if (!controle.WindowOpen)
             {
                 throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
             }
@@ -779,7 +875,7 @@ namespace APIBack.Automation.Services
         {
             var control=await EnsureControlAsync(requestedConversationId,establishmentId);
             EnsureNotClosed(control);
-            if(control.SendBlockReasonCode==WhatsAppWindowExpiredCode) throw new ConversationManagementException(409,WhatsAppWindowExpiredMessage,WhatsAppWindowExpiredCode);
+            if(!control.WindowOpen) throw new ConversationManagementException(409,WhatsAppWindowExpiredMessage,WhatsAppWindowExpiredCode);
             var conversation=await _conversationRepository.ObterPorIdAsync(control.ConversationId) ?? throw new ConversationManagementException(404,"Conversa nao encontrada.");
             var destination=await _clienteRepository.ObterTelefoneClienteAsync(conversation.IdCliente,conversation.IdEstabelecimento);
             if(string.IsNullOrWhiteSpace(destination))throw new ConversationManagementException(422,"Telefone do cliente nao encontrado.");
@@ -798,7 +894,7 @@ namespace APIBack.Automation.Services
         public async Task SendOperationalReactionAsync(Guid id,Guid establishmentId,string providerId,string emoji)
         {
             var control=await EnsureControlAsync(id,establishmentId);EnsureNotClosed(control);
-            if(control.SendBlockReasonCode==WhatsAppWindowExpiredCode)throw new ConversationManagementException(409,WhatsAppWindowExpiredMessage,WhatsAppWindowExpiredCode);
+            if(!control.WindowOpen)throw new ConversationManagementException(409,WhatsAppWindowExpiredMessage,WhatsAppWindowExpiredCode);
             var conversation=await _conversationRepository.ObterPorIdAsync(control.ConversationId)??throw new ConversationManagementException(404,"Conversa nao encontrada.");
             var destination=await _clienteRepository.ObterTelefoneClienteAsync(conversation.IdCliente,conversation.IdEstabelecimento);
             var (_,phone)=await ResolverNumeroDeEnvioAsync(conversation);
@@ -822,11 +918,6 @@ namespace APIBack.Automation.Services
             if (StatusAbertos.Contains(controle.Status))
             {
                 return;
-            }
-
-            if (string.Equals(controle.SendBlockReasonCode, WhatsAppWindowExpiredCode, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ConversationManagementException(409, WhatsAppWindowExpiredMessage, WhatsAppWindowExpiredCode);
             }
 
             throw new ConversationManagementException(409, "Conversa encerrada. Reabra antes de continuar.");

@@ -82,7 +82,8 @@ namespace APIBack.Atendimento
                 aguardandoDesde = resumo?.AguardandoDesde,
                 pedidoAtivo = resumo?.PedidoAtivo,
                 pedidosAtivos = resumo?.PedidosAtivos,
-                dono = Dono(resumo)
+                dono = Dono(resumo),
+                envio = Envio(resumo)
             }, comResumo: true);
         }
 
@@ -111,8 +112,27 @@ namespace APIBack.Atendimento
             aguardandoDesde = resumo?.AguardandoDesde,
             pedidoAtivo = resumo?.PedidoAtivo,
             pedidosAtivos = resumo?.PedidosAtivos,
-            dono = Dono(resumo)
+            dono = Dono(resumo),
+            envio = Envio(resumo)
         };
+
+        /// <summary>
+        /// Disponibilidade de envio (mesma regra do controle da conversa): modo livre/somente_template/bloqueado, janela aberta e quando expira.
+        /// Nulo = o resumo nao veio: a tela consulta o controle da conversa.
+        /// </summary>
+        private static object? Envio(ResumoDaFila? resumo)
+        {
+            if (resumo == null) return null;
+            var j = APIBack.Automation.Services.JanelaWhatsApp.Calcular(resumo.Estado, resumo.IdAgenteAtribuido.HasValue, resumo.UltimaEntrada, resumo.JanelaFim, false, DateTime.UtcNow);
+            return new
+            {
+                modo = j.ModoEnvio,
+                janelaAberta = j.JanelaAberta,
+                janelaExpiraEm = j.JanelaExpiraEm.HasValue ? DateTime.SpecifyKind(j.JanelaExpiraEm.Value, DateTimeKind.Utc) : (DateTime?)null,
+                clienteNuncaEscreveu = j.ClienteNuncaEscreveu,
+                motivoBloqueio = j.MotivoBloqueio
+            };
+        }
 
         /// <summary>Quem atende agora (nulo = ninguem, ou o resumo nao veio: a tela consulta a lista).</summary>
         private static object? Dono(ResumoDaFila? resumo) =>
