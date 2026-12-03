@@ -52,7 +52,7 @@ namespace APIBack.Service
 
         public async Task<CreatedPedidoDto> CreateAsync(Guid estabelecimentoId, int actorUserId, CreatePedidoRequest request, string? idempotencyKey, bool autoAtribuir = true)
         {
-            var order = await BuildAsync(estabelecimentoId, request, idempotencyKey);
+            var order = await BuildAsync(estabelecimentoId, request, idempotencyKey, exigirLojaAberta: true);
             // Valida o endereço antes de criar o pedido: metadados inválidos não podem deixar um pedido criado com resposta de erro.
             if (order.ClienteId.HasValue && !string.IsNullOrWhiteSpace(order.Estado)) ClienteEnderecoRules.Validate(AddressInput(order, request));
             var created = await _queue.CreatePedidoAsync(estabelecimentoId, actorUserId, order);
@@ -85,6 +85,8 @@ namespace APIBack.Service
             if (balcao.Itens is not { Count: > 0 } || balcao.Itens.Any(item => item?.ProdutoId is not { } id || id == Guid.Empty))
                 throw new DeliveryDomainException(422, "INVALID_ORDER", "Venda de balcão: escolha produtos do cardápio.");
             var restaurant = await _restaurant.GetAsync(estabelecimentoId);
+            // Venda nova de balcao e pedido novo: loja fechada (horario ou pausa) nao recebe, nem pelo Caixa.
+            await ExigirLojaAbertaAsync(estabelecimentoId, restaurant);
             if (restaurant?.Latitude is not { } latitude || restaurant.Longitude is not { } longitude)
                 throw new DeliveryDomainException(409, "LOJA_SEM_LOCAL", "Cadastre o endereço da loja em Configurações antes de vender no balcão.");
 
@@ -154,7 +156,8 @@ namespace APIBack.Service
                 throw new DeliveryDomainException(422, "INVALID_REQUEST", "pedidoId invalido.");
             }
             // Editar nao cria: a chave de idempotencia nao se aplica.
-            var order = (await BuildAsync(estabelecimentoId, request, idempotencyKey: null)) with { OrigemRef = null };
+            // Editar pedido existente nunca depende de a loja estar aberta.
+            var order = (await BuildAsync(estabelecimentoId, request, idempotencyKey: null, exigirLojaAberta: false)) with { OrigemRef = null };
             var updated = await _queue.UpdatePedidoAsync(estabelecimentoId, actorUserId, pedidoId, order);
             await SaveAddressAsync(estabelecimentoId, order, request);
             return updated;
@@ -189,7 +192,7 @@ namespace APIBack.Service
         }
 
         /// <summary>Valida, precifica e aplica as regras do estabelecimento; devolve o pedido pronto para gravar.</summary>
-        internal async Task<ManualOrder> BuildAsync(Guid estabelecimentoId, CreatePedidoRequest? request, string? idempotencyKey)
+        internal async Task<ManualOrder> BuildAsync(Guid estabelecimentoId, CreatePedidoRequest? request, string? idempotencyKey, bool exigirLojaAberta = true)
         {
             if (request == null)
             {
@@ -212,36 +215,29 @@ namespace APIBack.Service
                 request.PrevisaoMinutos = delivery.DefaultDeliveryMinutes;
             }
 
-            // So nas origens estritas (cliente/IA, sem atendente controlando): o horario SEMPRE vale (sem horario cadastrado a loja
-            // esta fechada) e a loja decide se o pedido entra direto como Pendente ou precisa de confirmacao.
+            // Loja fechada (fora do horario, sem horario cadastrado ou com os pedidos pausados) nao recebe pedido NOVO em nenhuma origem: nem o do
+            // atendente. So o simulador (pedido de teste da implantacao) fica de fora. Pedido que ja existe segue operavel: editar nao passa
+            // por aqui, e o pedido que o cardapio ja recebeu com a loja aberta pode ser aceito depois do fechamento.
+            // Nas origens estritas (cliente/IA) a loja ainda decide se o pedido entra direto como Pendente ou precisa de confirmacao.
+            // iFood: o pedido ja foi aceito pela plataforma (o cliente pagou la), entao e pedido RECEBIDO, nunca barrado pela loja fechada; o
+            // painel so o mostra e a loja decide aceitar ou recusar. A importacao oficial do iFood nem passa por aqui; isto vale para quem a chame.
+            var verificaLoja = exigirLojaAberta && origin != PedidoOrigem.Simulador && origin != PedidoOrigem.Ifood && !request.JaRecebidoComLojaAberta;
+            if (verificaLoja) await ExigirLojaAbertaAsync(estabelecimentoId, restaurant);
             bool? forcarRascunho = null;
-            var abertura = rules.EnforceStoreRules || origin == PedidoOrigem.Atendente
-                ? await _horarios.AvaliarAberturaAsync(estabelecimentoId, DateTimeOffset.UtcNow)
-                : null;
-            if (rules.EnforceStoreRules)
+            if (rules.EnforceStoreRules && delivery is { AutoConfirmarPedidos: false })
             {
-                if (abertura is { Dentro: false }) throw LojaFechada(abertura);
-                if (delivery is { AutoConfirmarPedidos: false })
-                {
-                    forcarRascunho = true;
-                }
+                forcarRascunho = true;
             }
 
-            // Pedido manual (atendente) nao e barrado pelo horario (so pela situacao comercial): vira aviso para o atendente.
-            string? avisoHorario = null;
             var zonas = await _zonas.ListAtivasOrdenadasAsync(estabelecimentoId);
             if (origin == PedidoOrigem.Atendente)
             {
                 // Só entrega precisa de área: retirada/balcão não tem distância nem taxa. Zona ativa vale como área (igual à Prontidão).
                 if (PedidoModalidade.Normalize(request.Modalidade) != PedidoModalidade.Retirada)
                     ExigirRaioECoordenada(restaurant, zonas.Count);
-                if (abertura is { Dentro: false })
-                    avisoHorario = abertura.Motivo == HorarioRegras.SemHorario
-                        ? "A loja está sem horário de funcionamento cadastrado: pedidos de clientes ficam recusados até cadastrar o horário ou abrir a loja."
-                        : "A loja está fora do horário de funcionamento: pedidos de clientes ficam recusados até abrir.";
             }
 
-            var manual = ManualOrderRules.Validate(request);
+            var manual = ManualOrderRules.Validate(request, restaurant);
             // Fase 3c (D14): todo pedido, de qualquer origem, fica ligado a um cliente de verdade
             // (acha pelo telefone ou cria um novo); nunca mais nome/telefone soltos no pedido.
             var clienteId = await _clientes.ResolverOuCriarAsync(estabelecimentoId, manual.TelefoneCliente, manual.NomeCliente);
@@ -255,7 +251,7 @@ namespace APIBack.Service
                         "Informe os itens do pedido: esta origem calcula o preco a partir do cardapio.");
                 }
                 // Formato antigo (items em texto + valor digitado): mantido como esta; so avisos.
-                var legacy = OrderCoreRules.Evaluate(restaurant, manual.Value, manual.Latitude, manual.Longitude, rules, feeOverride: null, zonas);
+                var legacy = OrderCoreRules.Evaluate(restaurant, manual.Value, manual.Latitude, manual.Longitude, rules, feeOverride: null, zonas, ignorarPausa: !verificaLoja);
                 return manual with
                 {
                     Origem = origin,
@@ -263,7 +259,7 @@ namespace APIBack.Service
                     ConversaId = request.ConversaId,
                     ClienteId = clienteId,
                     Rascunho = forcarRascunho ?? request.Rascunho,
-                    Avisos = ComAviso(legacy.Warnings, avisoHorario)
+                    Avisos = legacy.Warnings
                 };
             }
 
@@ -284,7 +280,7 @@ namespace APIBack.Service
                     .ToDictionary(product => product.Id);
 
             var priced = PedidoPricing.Price(request.Itens, products, rules.AllowFreeLines);
-            var evaluation = OrderCoreRules.Evaluate(restaurant, priced.Subtotal, manual.Latitude, manual.Longitude, rules, request.TaxaEntrega, zonas);
+            var evaluation = OrderCoreRules.Evaluate(restaurant, priced.Subtotal, manual.Latitude, manual.Longitude, rules, request.TaxaEntrega, zonas, ignorarPausa: !verificaLoja);
             var total = decimal.Round(priced.Subtotal + evaluation.DeliveryFee, 2);
             if (total > OrderCoreRules.MaxMoney)
             {
@@ -306,7 +302,7 @@ namespace APIBack.Service
                 Value = total,
                 Items = LegacyItemsJson(priced.Lines),
                 TipoPagamento = OrderCoreRules.NormalizePayment(manual.TipoPagamento),
-                Avisos = ComAviso(evaluation.Warnings, avisoHorario)
+                Avisos = evaluation.Warnings
             };
         }
 
@@ -324,10 +320,19 @@ namespace APIBack.Service
                 preco = line.PrecoUnitario + line.Adicionais.Sum(a => a.Preco)
             }), Json);
 
-        private static IReadOnlyList<string> ComAviso(IReadOnlyList<string> avisos, string? extra) =>
-            extra == null ? avisos : avisos.Concat(new[] { extra }).ToList();
+        /// <summary>
+        /// A regra unica de "pode entrar pedido novo": dentro do horario (excecoes, abertura e fechamento feitos pelo painel valem) E com os
+        /// pedidos nao pausados. Mesmo estado que o Caixa usa para abrir. Recusa com 409 e o caminho para resolver.
+        /// </summary>
+        private async Task ExigirLojaAbertaAsync(Guid estabelecimentoId, RestaurantSettingsDto? restaurant)
+        {
+            var abertura = await _horarios.AvaliarAberturaAsync(estabelecimentoId, DateTimeOffset.UtcNow);
+            if (abertura is { Dentro: false }) throw LojaFechada(abertura);
+            if (restaurant is { AceitaPedidos: false })
+                throw ErrosOperacionais.Excecao(ErrosOperacionais.StoreNotAccepting, "O estabelecimento nao esta aceitando pedidos no momento.");
+        }
 
-        /// <summary>Cliente/IA fora do horario: 409 STORE_CLOSED. Detalhes (motivo, quando abre, como resolver) so para o dono.</summary>
+        /// <summary>Loja fechada para pedido novo: 409 STORE_CLOSED. Detalhes (motivo, quando abre, como resolver) so para o dono.</summary>
         private static DeliveryDomainException LojaFechada(AberturaLoja abertura)
         {
             var dados = new Dictionary<string, object?> { ["motivo"] = abertura.Motivo, ["abreEm"] = abertura.ProximaAbertura };

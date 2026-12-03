@@ -231,6 +231,13 @@ namespace APIBack.DTOs.Delivery
 
     public sealed class CreatePedidoRequest
     {
+        /// <summary>
+        /// Interno (nunca vem do cliente: fora do JSON): o pedido ja foi recebido com a loja aberta (ex.: pedido do cardapio web que o
+        /// atendente so aceita depois do fechamento). Dispensa a trava de "loja fechada" que vale para pedido NOVO.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool JaRecebidoComLojaAberta { get; set; }
+
         public bool EnderecoPrincipal { get; set; }
         public string? ApelidoEndereco { get; set; }
         /// <summary>O cliente aceitou receber os avisos de rastreio (saiu da loja e motoboy chegando).</summary>

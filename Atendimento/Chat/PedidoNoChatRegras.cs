@@ -84,7 +84,7 @@ public static class TrocaDeEnderecoRegras
         }
         if (r.Latitude is not { } lat || r.Longitude is not { } lng)
             throw new DeliveryDomainException(422, "COORDENADA_OBRIGATORIA", "Localização obrigatória: busque o endereço ou clique no mapa.");
-        if (!double.IsFinite(lat) || lat is < -90 or > 90 || !double.IsFinite(lng) || lng is < -180 or > 180 || (lat == 0 && lng == 0))
+        if (!APIBack.Service.Endereco.CoordenadaRules.Valida(lat, lng))
             throw new DeliveryDomainException(422, "COORDENADA_OBRIGATORIA", "Localização inválida.");
         // Mesmo texto que a criação do pedido monta (ManualOrderRules), para a rota e a impressão lerem igual.
         var texto = complemento == null ? $"{rua}, {numero} – {bairro}" : $"{rua}, {numero} ({complemento}) – {bairro}";
@@ -100,8 +100,7 @@ public static class TrocaDeEnderecoRegras
         var regras = PedidoOrigem.Rules(PedidoOrigem.Atendente); // só avisos: aqui ninguém é barrado por pedido mínimo ou loja fechada
         var conta = OrderCoreRules.Evaluate(loja, subtotal, lat, lng, regras, feeOverride: null, zonas);
         var raio = loja.RaioEntregaKm is > 0 ? loja.RaioEntregaKm : null;
-        var ativas = zonas.Where(z => z.Ativo).ToList();
-        var fora = conta.DistanceKm is { } d && (raio is { } r ? d > (double)r : ativas.Count > 0 && OrderCoreRules.ResolveZone(ativas, d) == null);
+        var fora = APIBack.Service.Endereco.CoberturaRules.ForaDaArea(raio, zonas, conta.DistanceKm);
         return new AvaliacaoDeEndereco(conta.DeliveryFee, conta.DistanceKm, fora, raio);
     }
 

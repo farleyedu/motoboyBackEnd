@@ -38,6 +38,8 @@ public sealed partial class CaixaService
         var hoje = await SoHoje(loja, req.Dia, ct);
 
         await using var c = await dataSource.OpenConnectionAsync(ct);
+        // Cobrar pedido em operação é venda nova do expediente atual: não entra em Caixa de expediente que já passou.
+        if (await AvaliarAtraso(c, loja, ct) is { Atrasado: true } atrasado) throw ErroAtrasado(DateOnly.FromDateTime(atrasado.Row.Dia));
         await DiaAberto(c, loja, hoje);
         await GarantirContaAdiantamentos(c, loja, usuario, ct);
         var destino = await DestinoDoAdiantamento(c, loja, usuario, forma, ct);

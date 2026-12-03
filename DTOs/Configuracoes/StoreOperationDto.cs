@@ -24,6 +24,8 @@ public sealed class StoreOperationDto
     /// <summary>Fechada e a loja pode abrir manualmente agora (situacao teste/ativo e prontidao obrigatoria ok).</summary>
     public bool PodeAbrir { get; set; }
     public bool PodeFechar { get; set; }
+    /// <summary>Expediente efetivo agora (dia operacional, virada, inicio, fim previsto e prorrogacao). Fonte unica para os modulos.</summary>
+    public ExpedienteEfetivoDto? Expediente { get; set; }
 }
 
 public sealed class OpenStoreTodayRequest

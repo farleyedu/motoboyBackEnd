@@ -96,6 +96,8 @@ RETURNING id;",
             }
 
             await transaction.CommitAsync();
+            // Vínculo com o expediente (dia operacional): fora da transação e sem poder derrubar o pedido que já foi criado.
+            await PedidoDiaOperacional.GravarAsync(_dataSource, estabelecimentoId, pedidoId, DateTimeOffset.UtcNow);
             return ToCreatedDto(pedidoId, status, order, jaExistia: false);
         }
 

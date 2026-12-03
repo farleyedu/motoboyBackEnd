@@ -644,6 +644,8 @@ namespace APIBack.Service
                 TipoPagamento = pedido.PagamentoOnline ? CardapioPagamentoRules.FormaPagamentoDoPedido(pedido.MetodoOnline) : pedido.FormaPagamento,
                 Observacoes = observacoes,
                 Origem = PedidoOrigem.CardapioWeb,
+                // O pedido entrou no cardápio com a loja aberta: aceitar depois do fechamento é operar pedido existente.
+                JaRecebidoComLojaAberta = true,
                 // O cliente escolheu no cardápio: entrega vai para motoboy, retirada não.
                 Modalidade = EhEntrega(pedido) ? APIBack.Model.Delivery.PedidoModalidade.Delivery : APIBack.Model.Delivery.PedidoModalidade.Retirada,
                 OrigemRef = pedido.Codigo,

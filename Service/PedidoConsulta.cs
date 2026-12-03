@@ -19,6 +19,8 @@ namespace APIBack.Service
         public string[] Preparo { get; init; } = Array.Empty<string>();
         public string? De { get; init; }
         public string? Ate { get; init; }
+        /// <summary>Dia operacional (AAAA-MM-DD): vale o vínculo do pedido com o expediente; sem ele (pedido antigo), a data do pedido.</summary>
+        public string? DiaOperacional { get; init; }
         /// <summary>Busca por numero (quando so digitos curtos) ou por texto.</summary>
         public int? BuscaId { get; init; }
         public string? BuscaDigitos { get; init; }
@@ -112,6 +114,7 @@ namespace APIBack.Service
                 Preparo = ValidateKeys(request.Preparo, new[] { "awaiting_acceptance", "accepted", "preparing", "ready" }),
                 De = de,
                 Ate = ate,
+                DiaOperacional = Date(request.DiaOperacional, "diaOperacional"),
                 BuscaId = buscaId,
                 BuscaDigitos = digitos,
                 BuscaLike = like,

@@ -18,21 +18,11 @@ namespace APIBack.Service
         public static readonly IReadOnlyList<string> Origens = new[] { Geocodificada, Pino, Gps };
 
         public static bool NoBrasil(double latitude, double longitude) =>
-            double.IsFinite(latitude) && double.IsFinite(longitude)
-            && latitude is >= -34.0 and <= 6.0
-            && longitude is >= -74.5 and <= -28.0;
+            APIBack.Service.Endereco.CoordenadaRules.NoBrasil(latitude, longitude);
 
-        /// <summary>Distancia em km entre dois pontos (haversine).</summary>
-        public static double DistanciaKm(double lat1, double lng1, double lat2, double lng2)
-        {
-            const double raioDaTerraKm = 6371.0;
-            static double Rad(double g) => g * Math.PI / 180.0;
-            var dLat = Rad(lat2 - lat1);
-            var dLng = Rad(lng2 - lng1);
-            var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2)
-                    + Math.Cos(Rad(lat1)) * Math.Cos(Rad(lat2)) * Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
-            return 2 * raioDaTerraKm * Math.Asin(Math.Min(1, Math.Sqrt(a)));
-        }
+        /// <summary>Distancia em km entre dois pontos (haversine). Implementacao unica: CoordenadaRules.</summary>
+        public static double DistanciaKm(double lat1, double lng1, double lat2, double lng2) =>
+            APIBack.Service.Endereco.CoordenadaRules.DistanciaKm(lat1, lng1, lat2, lng2);
 
         /// <summary>Mensagem de erro, ou nulo quando o ponto e aceitavel.</summary>
         public static string? Validar(double? latitude, double? longitude, string? origem, double? lojaLatitude, double? lojaLongitude, decimal? raioKm)

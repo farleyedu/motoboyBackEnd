@@ -22,6 +22,11 @@ public interface ICaixaService
     Task<CaixaDoDia> RegistrarMovimento(Guid loja, int usuario, GestaoPapeis.Acesso acesso, MovimentoCaixaRequest req, CancellationToken ct);
     Task<ConferenciaDaContagem> ConferirContagem(Guid loja, int usuario, DateOnly dia, ContagemCaixa contagem, CancellationToken ct);
     Task<CaixaDoDia> Fechar(Guid loja, int usuario, GestaoPapeis.Acesso acesso, FecharCaixaRequest req, CancellationToken ct);
+    // Caixa atrasado (expediente anterior), prorrogação e regularização (CaixaService.Atraso.cs).
+    Task<CaixaDoDia> Regularizar(Guid loja, int usuario, GestaoPapeis.Acesso acesso, RegularizarCaixaRequest req, CancellationToken ct);
+    Task<ProrrogacaoDoCaixa> Prorrogar(Guid loja, int usuario, GestaoPapeis.Acesso acesso, ProrrogarCaixaRequest req, CancellationToken ct);
+    /// <summary>Recusa (409 CAIXA_ATRASADO) venda e movimento novos quando o Caixa aberto é de um expediente anterior.</summary>
+    Task ExigirNaoAtrasado(Guid loja, CancellationToken ct);
     Task<IReadOnlyList<FechamentoDto>> Fechamentos(Guid loja, DateOnly mes, CancellationToken ct);
     Task<FechamentoDto> AjustarFechamento(Guid loja, int usuario, DateOnly dia, AjustarFechamentoRequest req, CancellationToken ct);
     Task<DateOnly> Hoje(Guid loja, CancellationToken ct);
@@ -51,7 +56,7 @@ public interface ICaixaService
     Task<IReadOnlyList<FechamentoAguardando>> Aguardando(Guid loja, CancellationToken ct);
     Task<CaixaDoDia> DecidirFechamento(Guid loja, int usuario, GestaoPapeis.Acesso acesso, DateOnly dia, DecisaoDoFechamentoRequest req, CancellationToken ct);
     // Abrir de novo depois de fechar: novo turno ou reabrir o mesmo (CaixaService.Turnos.cs).
-    Task<OperacaoDoCaixa> Operacao(Guid loja, CancellationToken ct);
+    Task<OperacaoDoCaixa> Operacao(Guid loja, CancellationToken ct, GestaoPapeis.Acesso? acesso = null);
     Task<CaixaDoDia> NovoTurno(Guid loja, int usuario, GestaoPapeis.Acesso acesso, NovoTurnoRequest req, CancellationToken ct);
     Task<CaixaDoDia> Reabrir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, ReabrirCaixaRequest req, CancellationToken ct);
 }
@@ -146,9 +151,11 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         await c.ExecuteScalarAsync<DateTime?>("SELECT max(dia) FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND fechado_em IS NULL",
             new { loja }) is { } aberto ? DateOnly.FromDateTime(aberto) : await DiaPelaVirada(c, loja, ct);
 
-    /// <summary>O dia de operação pelo relógio: a data da loja descontada a virada (05:00 → até as 04:59 ainda é o dia anterior).</summary>
-    private async Task<DateOnly> DiaPelaVirada(NpgsqlConnection c, Guid loja, CancellationToken ct) =>
-        AcontecimentoRegras.DiaLocal(_relogio.GetUtcNow() - (await LerConfig(c, loja)).Virada, await livro.Fuso(loja, ct));
+    /// <summary>
+    /// O dia de operação pelo relógio: o do expediente em andamento (inclusive a madrugada de um turno que virou a meia-noite) ou, fora dele, a
+    /// data da loja descontada a virada (05:00 → até as 04:59 ainda é o dia anterior). Sem horário cadastrado vale só a virada.
+    /// </summary>
+    private Task<DateOnly> DiaPelaVirada(NpgsqlConnection c, Guid loja, CancellationToken ct) => DiaOperacionalAgora(c, loja, ct);
 
     private async Task<DateOnly> HojeDoCalendario(Guid loja, CancellationToken ct) =>
         AcontecimentoRegras.DiaLocal(_relogio.GetUtcNow(), await livro.Fuso(loja, ct));
@@ -214,12 +221,26 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
             };
             GestaoPapeis.ValidarPublicacao(acesso, pedido, hoje, hoje);
             await using var tx = await c.BeginTransactionAsync(ct);
-            var r = await livro.Publicar(c, tx, loja, usuario, pedido, ct);
-            await c.ExecuteAsync(@"
+            // Duas aberturas ao mesmo tempo (dois aparelhos, refresh, reconexão): uma de cada vez por loja. A segunda vê o que a primeira
+            // fez: o mesmo dia devolve o caixa que já abriu; outro dia aberto recusa (nunca dois caixas abertos incompatíveis).
+            await c.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@chave, 0))", new { chave = $"caixa:{loja}" }, tx);
+            var aberto = await c.ExecuteScalarAsync<DateTime?>(
+                "SELECT min(dia) FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND fechado_em IS NULL AND dia <> @dia",
+                new { loja, dia = hoje.ToDateTime(TimeOnly.MinValue) }, tx);
+            if (aberto is { } outro)
+                throw new GestaoException("CAIXA_ABERTO_OUTRO_DIA", $"O caixa de {outro:dd/MM} ainda está aberto: feche esse caixa antes de abrir o de {hoje:dd/MM}.", 409);
+            if (await c.ExecuteScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND dia = @dia)",
+                    new { loja, dia = hoje.ToDateTime(TimeOnly.MinValue) }, tx))
+                await tx.RollbackAsync(ct);
+            else
+            {
+                var r = await livro.Publicar(c, tx, loja, usuario, pedido, ct);
+                await c.ExecuteAsync(@"
 INSERT INTO gestao_caixa_dias (estabelecimento_id, dia, fundo, aberto_por, aberto_em, abertura_id)
 VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
-                new { loja, dia = hoje.ToDateTime(TimeOnly.MinValue), req.Fundo, usuario, agora = _relogio.GetUtcNow(), id = r.Id }, tx);
-            await tx.CommitAsync(ct);
+                    new { loja, dia = hoje.ToDateTime(TimeOnly.MinValue), req.Fundo, usuario, agora = _relogio.GetUtcNow(), id = r.Id }, tx);
+                await tx.CommitAsync(ct);
+            }
         }
         return (await CarregarDia(loja, hoje, ct))!;
     }
@@ -230,16 +251,20 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
         var hoje = await SoHoje(loja, req.Dia, ct);
         if (string.IsNullOrWhiteSpace(req.ChaveIdempotencia)) throw Invalido("Envie a chave de idempotência.");
         Contas contas;
+        object horario;
         await using (var c = await dataSource.OpenConnectionAsync(ct))
         {
+            // Movimento novo (sangria, suprimento, pagamento, devolução) não entra em Caixa de expediente que já passou.
+            if (await AvaliarAtraso(c, loja, ct) is { Atrasado: true } atrasado) throw ErroAtrasado(DateOnly.FromDateTime(atrasado.Row.Dia));
             await DiaAberto(c, loja, hoje);
             contas = await ContasDoCaixa(c, loja, null, ct);
+            horario = await AuditoriaDoHorario(c, loja, hoje, ct);
         }
         var gaveta = await Saldo(loja, contas.Gaveta, ct);
         CaixaRegras.ValidarMovimento(req.Tipo, req.Valor, gaveta);
         var motivo = string.IsNullOrWhiteSpace(req.Motivo) ? null : req.Motivo.Trim();
         var agora = _relogio.GetUtcNow();
-        var dados = JsonSerializer.SerializeToElement(new { movimento = req.Tipo, motivo, referencia = req.Referencia, dia = hoje }, Json);
+        var dados = JsonSerializer.SerializeToElement(new { movimento = req.Tipo, motivo, referencia = req.Referencia, dia = hoje, auditoria = horario }, Json);
 
         if (req.Tipo == MovimentoCaixa.Devolucao && await VendaParaEstornar(loja, hoje, req.Referencia, req.Valor, contas.Gaveta, ct) is { } venda)
         {
@@ -361,7 +386,7 @@ SELECT s.id, a.id, coalesce(s.descricao, a.descricao),
         return new ConferenciaDaContagem(esperado, contado, CaixaRegras.Diferenca(esperado, contado));
     }
 
-    public async Task<CaixaDoDia> Fechar(Guid loja, int usuario, GestaoPapeis.Acesso acesso, FecharCaixaRequest req, CancellationToken ct)
+    private async Task<CaixaDoDia> FecharDia(Guid loja, int usuario, GestaoPapeis.Acesso acesso, FecharCaixaRequest req, CancellationToken ct)
     {
         var hoje = await SoHoje(loja, req.Dia, ct);
         var contado = CaixaRegras.TotalContado(req.Contagem);
@@ -693,7 +718,13 @@ INSERT INTO gestao_caixas (estabelecimento_id, conta_gaveta_id, conta_cofre_id) 
     {
         var hoje = await Hoje(loja, ct);
         if (dia == hoje) return hoje;
-        if (dia > hoje) throw Invalido($"O dia em operação ainda é {hoje:dd/MM}: feche o caixa dele antes de abrir {dia:dd/MM}.");
+        if (dia > hoje)
+        {
+            // Caixa esquecido aberto de um expediente anterior: código estável para o front levar a pessoa a conferir e fechar.
+            await using var c = await dataSource.OpenConnectionAsync(ct);
+            if (await AvaliarAtraso(c, loja, ct) is { Atrasado: true } atrasado) throw ErroAtrasado(DateOnly.FromDateTime(atrasado.Row.Dia));
+            throw Invalido($"O dia em operação ainda é {hoje:dd/MM}: feche o caixa dele antes de abrir {dia:dd/MM}.");
+        }
         throw new GestaoException("DIA_PASSADO", $"O dia em operação agora é {hoje:dd/MM}. Para corrigir {dia:dd/MM}, ajuste o fechamento.", 409);
     }
 

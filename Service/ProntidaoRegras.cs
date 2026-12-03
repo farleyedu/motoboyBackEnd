@@ -117,9 +117,7 @@ namespace APIBack.Service
 
         /// <summary>Coordenada valida: nao nula, finita, dentro do globo e diferente de 0/0.</summary>
         public static bool CoordenadaValida(double? latitude, double? longitude) =>
-            latitude.HasValue && longitude.HasValue && double.IsFinite(latitude.Value) && double.IsFinite(longitude.Value)
-            && Math.Abs(latitude.Value) <= 90 && Math.Abs(longitude.Value) <= 180
-            && !(latitude.Value == 0 && longitude.Value == 0);
+            APIBack.Service.Endereco.CoordenadaRules.Valida(latitude, longitude);
 
         public static bool UfValida(string? uf) => uf is { Length: 2 } && uf.All(char.IsLetter);
 

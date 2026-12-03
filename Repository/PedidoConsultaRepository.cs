@@ -47,7 +47,8 @@ namespace APIBack.Repository
             var externalSchema = _externalSchemaKnown || await connection.ExecuteScalarAsync<bool>("SELECT to_regclass('ifood_order_links') IS NOT NULL AND to_regclass('ifood_order_snapshots') IS NOT NULL");
             if (externalSchema) _externalSchemaKnown = true;
             var nativeDate = await PedidoColumnTypes.IsNativeDateAsync(connection, null, "data_pedido");
-            var (where, parameters) = BuildWhere(estabelecimentoId, filtro, origemExpr, externalSchema, nativeDate);
+            var (where, parameters) = BuildWhere(estabelecimentoId, filtro, origemExpr, externalSchema, nativeDate,
+                filtro.DiaOperacional != null && await PedidoDiaOperacional.ExisteColunaAsync(connection));
             if (filtro.ConversaId.HasValue)
             {
                 // Pedidos da conversa: os ligados a ela (coluna do nucleo) e os feitos pelo telefone do cliente dela.
@@ -265,7 +266,7 @@ SELECT i.id::text AS ItemId, i.produto_id AS ProdutoId, i.nome AS Nome, i.quanti
             return detail;
         }
 
-        internal static (string Where, DynamicParameters Parameters) BuildWhere(Guid estabelecimentoId, PedidoFiltro filtro, string origemExpr, bool externalSchema, bool nativeDate = false)
+        internal static (string Where, DynamicParameters Parameters) BuildWhere(Guid estabelecimentoId, PedidoFiltro filtro, string origemExpr, bool externalSchema, bool nativeDate = false, bool diaOperacionalColuna = false)
         {
             var clauses = new List<string> { "p.id_estabelecimento = @EstabelecimentoId" };
             var parameters = new DynamicParameters();
@@ -297,15 +298,34 @@ AND (cardinality(@Preparo::text[])=0 OR iss.preparation_state=ANY(@Preparo)))
             // Coluna date/timestamp: comparacao direta em faixa [De, Ate+1), que usa o indice (id_estabelecimento, data_pedido)
             // e mantem a mesma semantica do texto AAAA-MM-DD no fuso da sessao. Coluna de texto (legado): comparacao textual
             // em AAAA-MM-DD; datas legadas dd/MM/AAAA nao casam com o periodo (ficam de fora quando ele e informado).
-            if (filtro.De != null)
+            if (filtro.DiaOperacional != null)
             {
-                clauses.Add(nativeDate ? "p.data_pedido >= CAST(@De AS date)" : "LEFT(p.data_pedido::text, 10) >= @De");
-                parameters.Add("De", filtro.De);
+                // Dia operacional (expediente): o pedido feito depois da meia-noite de um expediente que virou a noite pertence ao dia dele,
+                // nao a data do calendario. Vale o vinculo gravado na criacao; pedido antigo (sem vinculo) cai na data do pedido, nunca e reescrito.
+                // A faixa em data_pedido ([D, D+2)) so existe para usar o indice; o vinculo e quem decide.
+                if (diaOperacionalColuna)
+                {
+                    clauses.Add("COALESCE(p.dia_operacional::text, LEFT(p.data_pedido::text, 10)) = @DiaOperacional");
+                    if (nativeDate) clauses.Add("p.data_pedido >= CAST(@DiaOperacional AS date) AND p.data_pedido < CAST(@DiaOperacional AS date) + 2");
+                }
+                else
+                    clauses.Add(nativeDate
+                        ? "p.data_pedido >= CAST(@DiaOperacional AS date) AND p.data_pedido < CAST(@DiaOperacional AS date) + 1"
+                        : "LEFT(p.data_pedido::text, 10) = @DiaOperacional");
+                parameters.Add("DiaOperacional", filtro.DiaOperacional);
             }
-            if (filtro.Ate != null)
+            else
             {
-                clauses.Add(nativeDate ? "p.data_pedido < CAST(@Ate AS date) + 1" : "LEFT(p.data_pedido::text, 10) <= @Ate");
-                parameters.Add("Ate", filtro.Ate);
+                if (filtro.De != null)
+                {
+                    clauses.Add(nativeDate ? "p.data_pedido >= CAST(@De AS date)" : "LEFT(p.data_pedido::text, 10) >= @De");
+                    parameters.Add("De", filtro.De);
+                }
+                if (filtro.Ate != null)
+                {
+                    clauses.Add(nativeDate ? "p.data_pedido < CAST(@Ate AS date) + 1" : "LEFT(p.data_pedido::text, 10) <= @Ate");
+                    parameters.Add("Ate", filtro.Ate);
+                }
             }
             if (filtro.BuscaLike != null)
             {

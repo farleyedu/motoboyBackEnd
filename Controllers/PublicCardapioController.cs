@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using APIBack.DTOs.Cardapio;
 using APIBack.DTOs.Common;
 using APIBack.Service;
+using APIBack.Service.Endereco;
 using APIBack.Service.Interface;
 using APIBack.Payments.MercadoPago;
 using Microsoft.AspNetCore.Authorization;
@@ -21,6 +22,7 @@ namespace APIBack.Controllers
         private readonly ICardapioPedidoWebService _pedidosWeb;
         private readonly ICardapioPagamentoService? _pagamentos;
         private readonly IMemoryCache _cache;
+        private readonly IEnderecoService? _enderecos;
 
         // Cada busca de endereco custa uma chamada ao Google: sem este teto, qualquer script poderia gastar a cota.
         private const int MaximoDeBuscasPorJanela = 40;
@@ -31,8 +33,9 @@ namespace APIBack.Controllers
         private static readonly TimeSpan JanelaDeIdentificacoes = TimeSpan.FromMinutes(10);
 
         public PublicCardapioController(ICardapioPublicService service, ICardapioPedidoWebService pedidosWeb, IMemoryCache cache,
-            ICardapioPagamentoService? pagamentos = null)
+            ICardapioPagamentoService? pagamentos = null, IEnderecoService? enderecos = null)
         {
+            _enderecos = enderecos;
             _service = service;
             _pedidosWeb = pedidosWeb;
             _pagamentos = pagamentos;
@@ -62,6 +65,22 @@ namespace APIBack.Controllers
                 return NotFoundErrorResponse(ex.Message);
             }
         }
+
+        /// <summary>
+        /// CEP -> rua, bairro, cidade e UF (servico canonico, com cache). Substitui a chamada direta do navegador ao ViaCEP.
+        /// Status: ENCONTRADO, NAO_ENCONTRADO, CEP_INVALIDO, INDISPONIVEL (HTTP 200); 429 quando passa do limite.
+        /// </summary>
+        [HttpGet("cep/{cep}")]
+        public async Task<IActionResult> ConsultarCep(string cep, System.Threading.CancellationToken ct)
+        {
+            if (_enderecos == null) return StatusCode(503, ApiResponse<object>.Fail("Busca de CEP indisponivel.", "INDISPONIVEL"));
+            if (!PodeBuscarCep()) return StatusCode(429, ApiResponse<object>.Fail("Muitas buscas de CEP. Tente de novo em alguns minutos."));
+            return Ok(ApiResponse<CepResultado>.Ok(await _enderecos.ConsultarCepAsync(cep, ct)));
+        }
+
+        /// <summary>CEP e gratuito e vem do cache: o teto e maior que o da busca no mapa, so para barrar varredura.</summary>
+        private bool PodeBuscarCep() =>
+            LimitePublicoDoCardapio.Permitir(HttpContext, _cache, "busca-cep", 120, JanelaDeBuscas);
 
         [HttpPost("endereco-do-ponto")]
         public async Task<IActionResult> EnderecoDoPonto([FromBody] CardapioEnderecoDoPontoRequest? request)

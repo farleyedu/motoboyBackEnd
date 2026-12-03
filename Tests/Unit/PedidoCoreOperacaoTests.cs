@@ -12,7 +12,7 @@ using Xunit;
 
 namespace APIBack.Tests.Unit
 {
-    /// <summary>Regras de operacao do nucleo de pedidos: horario sempre vale para cliente/IA e o pedido manual de entrega exige raio e coordenada.</summary>
+    /// <summary>Regras de operacao do nucleo de pedidos: loja fechada (horario ou pausa) nao recebe pedido novo em canal nenhum, inclusive o manual; o pedido manual de entrega exige raio e coordenada.</summary>
     public class PedidoCoreOperacaoTests
     {
         private static readonly Guid P1 = Guid.NewGuid();
@@ -90,26 +90,50 @@ namespace APIBack.Tests.Unit
 
         // ---- pedido manual -----------------------------------------------------------------------------------------------
 
-        [Fact]
-        public async Task Pedido_manual_nao_e_barrado_pelo_horario_e_devolve_aviso()
+        // ---- pedido manual: tambem nao entra com a loja fechada ------------------------------------------------------------
+
+        [Theory]
+        [InlineData(HorarioRegras.SemHorario)]
+        [InlineData(HorarioRegras.ForaHorario)]
+        public async Task Pedido_manual_do_atendente_com_loja_fechada_e_recusado_como_os_outros_canais(string motivo)
         {
-            var (service, queue) = Create(CoreFixtures.Restaurant(), new AberturaLoja(false, HorarioRegras.SemHorario, null, "America/Sao_Paulo"));
+            var (service, queue) = Create(CoreFixtures.Restaurant(), new AberturaLoja(false, motivo, "hoje às 18:00", "America/Sao_Paulo"));
 
-            await service.CreateAsync(CoreFixtures.Est, 1, Estruturado(), null, autoAtribuir: false);
+            var ex = await Assert.ThrowsAsync<DeliveryDomainException>(() => service.CreateAsync(CoreFixtures.Est, 1, Estruturado(), null, autoAtribuir: false));
 
-            var aviso = Assert.Single(Salvo(queue).Avisos);
-            Assert.Contains("horário", aviso);
+            Assert.Equal("STORE_CLOSED", ex.Code);
+            queue.Verify(q => q.CreatePedidoAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<ManualOrder>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("atendente")]
+        [InlineData("cardapio_web")]
+        [InlineData("ia_whatsapp")]
+        public async Task Loja_pausada_nao_recebe_pedido_novo_em_nenhum_canal(string? origem)
+        {
+            var (service, queue) = Create(CoreFixtures.Restaurant(accepts: false));
+
+            var ex = await Assert.ThrowsAsync<DeliveryDomainException>(() => service.CreateAsync(CoreFixtures.Est, 1, Estruturado(origem), null, autoAtribuir: false));
+
+            Assert.Equal("STORE_NOT_ACCEPTING", ex.Code);
+            queue.Verify(q => q.CreatePedidoAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<ManualOrder>()), Times.Never);
         }
 
         [Fact]
-        public async Task Pedido_manual_fora_do_horario_avisa_que_cliente_nao_consegue_pedir()
+        public async Task Simulador_e_pedido_ja_recebido_com_a_loja_aberta_passam_com_a_loja_fechada()
         {
-            var (service, queue) = Create(CoreFixtures.Restaurant(), new AberturaLoja(false, HorarioRegras.ForaHorario, "hoje às 18:00", "America/Sao_Paulo"));
+            var fechada = new AberturaLoja(false, HorarioRegras.ForaHorario, "hoje às 18:00", "America/Sao_Paulo");
+            var (service, queue) = Create(CoreFixtures.Restaurant(), fechada);
 
-            await service.CreateAsync(CoreFixtures.Est, 1, Estruturado(), null, autoAtribuir: false);
+            await service.CreateAsync(CoreFixtures.Est, 1, Estruturado("simulador"), null, autoAtribuir: false);
+            var jaRecebido = Estruturado("cardapio_web");
+            jaRecebido.JaRecebidoComLojaAberta = true;
+            await service.CreateAsync(CoreFixtures.Est, 1, jaRecebido, "aceite-1", autoAtribuir: false);
 
-            Assert.Contains("fora do horário", Assert.Single(Salvo(queue).Avisos));
+            queue.Verify(q => q.CreatePedidoAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<ManualOrder>()), Times.Exactly(2));
         }
+
 
         [Fact]
         public async Task Pedido_manual_de_entrega_so_com_zona_ativa_e_aceito_mesmo_sem_raio()

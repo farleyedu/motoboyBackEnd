@@ -74,8 +74,40 @@ public sealed record CaixaDoDia(DateOnly Dia, bool Aberto, DateTimeOffset? Abert
 /// abre com a loja aberta); fechada, <c>MotivoLojaFechada</c> (SEM_HORARIO | FORA_HORARIO | PAUSADA) e <c>AvisoLojaFechada</c> dizem o
 /// que fazer. Sem a informação, <c>LojaAberta</c> vem verdadeiro e o servidor decide ao abrir.
 /// </summary>
+/// <param name="Atrasado">Caixa de um expediente anterior ainda aberto (nulo = nenhum). Enquanto existir, o servidor recusa venda e movimento novos
+/// (409 <c>CAIXA_ATRASADO</c>); conferir, receber pendências, acertar e fechar continuam.</param>
+/// <param name="Prorrogacao">Prorrogação autorizada ainda valendo para o Caixa aberto (nulo = nenhuma).</param>
+/// <param name="Acoes">O que quem chamou pode fazer agora, já com permissão e estado da loja.</param>
 public sealed record OperacaoDoCaixa(DateOnly Dia, DateOnly DiaDoCalendario, string ViradaDoDia, string Situacao, int Turno,
-    IReadOnlyList<FechamentoAguardando> Pendentes, bool LojaAberta = true, string? MotivoLojaFechada = null, string? AvisoLojaFechada = null);
+    IReadOnlyList<FechamentoAguardando> Pendentes, bool LojaAberta = true, string? MotivoLojaFechada = null, string? AvisoLojaFechada = null,
+    CaixaAtrasadoDto? Atrasado = null, ProrrogacaoDoCaixa? Prorrogacao = null, AcoesDoCaixa? Acoes = null);
+
+/// <summary>
+/// Caixa aberto de expediente anterior. <c>AtrasadoDesde</c> = quando deixou de ser o expediente em curso; <c>MinutosAberto</c> = desde a abertura;
+/// <c>Situacao</c> = <c>aberto</c> ou <c>aguardando</c> (fechamento esperando o gerente). Situação financeira resumida: <c>EsperadoNaGaveta</c>,
+/// pedidos ainda em operação, vendas a receber no Caixa e motoboys com entrega a acertar.
+/// </summary>
+public sealed record CaixaAtrasadoDto(DateOnly Dia, DateTimeOffset AbertoEm, DateTimeOffset AtrasadoDesde, int MinutosAtrasado, int MinutosAberto,
+    int OperadorId, string? OperadorNome, string Situacao, decimal EsperadoNaGaveta, int PedidosEmAberto, int RecebimentosPendentes,
+    int MotoboysComPendencia, int SolicitacoesPendentes, string DiaOperacionalAtual);
+
+/// <summary>Prorrogação do expediente de um Caixa aberto: até quando, quem autorizou e por quê.</summary>
+public sealed record ProrrogacaoDoCaixa(Guid Id, DateOnly Dia, DateTimeOffset Ate, DateTimeOffset FimPrevisto, int AutorizadoPor, string? AutorizadoPorNome,
+    DateTimeOffset AutorizadoEm, string Motivo);
+
+/// <summary>
+/// O que dá para fazer agora (permissão e estado já considerados). <c>AbrirNovoExpediente</c>, <c>NovoTurno</c>, <c>Reabrir</c> e <c>Prorrogar</c> são
+/// quatro coisas diferentes (ver <see cref="CaixaAtrasoRegras"/>). <c>MotivoBloqueio</c> explica por que não abre outro caixa.
+/// </summary>
+public sealed record AcoesDoCaixa(bool Conferir, bool Fechar, bool Regularizar, bool Prorrogar, bool AbrirNovoExpediente, bool NovoTurno, bool Reabrir,
+    string? MotivoBloqueio = null);
+
+/// <summary>Prorrogar o expediente do Caixa aberto de <c>Dia</c> até <c>Ate</c> (hora local da loja, "AAAA-MM-DDTHH:mm"). Só o gerente; justificativa obrigatória.</summary>
+public sealed record ProrrogarCaixaRequest(DateOnly Dia, string? Ate, string? Motivo);
+
+/// <summary>Fechar com conferência o Caixa de expediente anterior. <c>MotivoAtraso</c> (mínimo de 3 letras) fica na auditoria. Mesmas regras do fechamento.</summary>
+public sealed record RegularizarCaixaRequest(DateOnly Dia, ContagemCaixa Contagem, IReadOnlyDictionary<string, decimal>? Maquininha, string? Justificativa,
+    decimal Fica, string? MotivoAtraso);
 
 /// <summary>
 /// Um fechamento que saiu do dia. <c>Destino</c> = <c>novo_turno</c> (o fechamento vale; o dia abriu outro turno) ou <c>reaberto</c>
@@ -93,7 +125,10 @@ public sealed record ReabrirCaixaRequest(DateOnly Dia, string? Motivo);
 /// <summary>Configuração do caixa da loja, decidida pelo gerente.</summary>
 /// <param name="ToleranciaFechamento">Diferença (para mais ou para menos) que o operador fecha sozinho; acima disso vai para o gerente.</param>
 /// <param name="ViradaDoDia">"HH:mm" em que o dia de operação vira (padrão 05:00, de 00:00 a 08:00).</param>
-public sealed record ConfigDoCaixa(decimal ToleranciaFechamento, bool OperadorVeSaldo, string ViradaDoDia = "05:00")
+/// <param name="ViradaOpcoes">As quatro viradas que dá para escolher (00:00, 03:00, 05:00, 06:00).</param>
+/// <param name="ViradaPersonalizada">A virada gravada é antiga e não está entre as opções: continua valendo até alguém escolher uma opção.</param>
+public sealed record ConfigDoCaixa(decimal ToleranciaFechamento, bool OperadorVeSaldo, string ViradaDoDia = "05:00",
+    IReadOnlyList<string>? ViradaOpcoes = null, bool ViradaPersonalizada = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public TimeSpan Virada => TimeSpan.TryParse(ViradaDoDia, out var v) ? v : TimeSpan.FromHours(5);

@@ -58,22 +58,40 @@ namespace APIBack.Service
         internal static string ChavePonto(double latitude, double longitude) =>
             $"geo:r:{latitude.ToString("F5", CultureInfo.InvariantCulture)}:{longitude.ToString("F5", CultureInfo.InvariantCulture)}";
 
-        /// <summary>Reserva uma consulta no mes. False = limite atingido (ou contador com defeito): nao chame o Google.</summary>
-        private async Task<bool> PodeChamarGoogleAsync()
+        /// <summary>Falha do Google com causa conhecida (configuracao, quota ou provedor). Nao e "endereco nao encontrado".</summary>
+        private sealed class GeocodeFalha : Exception
         {
-            if (_contador == null) return true;
+            public string Causa { get; }
+            public GeocodeFalha(string causa, string mensagem) : base(mensagem) => Causa = causa;
+        }
+
+        /// <summary>Status do Google que indicam chave/API mal configurada (nao e problema do endereco).</summary>
+        internal static string CausaDoStatusGoogle(string? status) => status switch
+        {
+            "OVER_QUERY_LIMIT" or "OVER_DAILY_LIMIT" or "RESOURCE_EXHAUSTED" => GeocodeCausa.Quota,
+            "REQUEST_DENIED" or "INVALID_REQUEST" or "API_KEY_INVALID" or "PERMISSION_DENIED" => GeocodeCausa.Configuracao,
+            _ => GeocodeCausa.Provedor
+        };
+
+        /// <summary>
+        /// Reserva uma consulta no mes. Nulo = pode chamar o Google. Senao a causa: quota (limite do mes atingido) ou provedor
+        /// (contador com defeito). Nunca chame o Google quando voltar uma causa.
+        /// </summary>
+        private async Task<string?> ReservarGoogleAsync()
+        {
+            if (_contador == null) return null;
 
             try
             {
-                if (await _contador.TentarReservarAsync(ServicoContador, _limiteMensal)) return true;
+                if (await _contador.TentarReservarAsync(ServicoContador, _limiteMensal)) return null;
                 _logger.LogWarning("Geocodificacao: limite mensal de {Limite} consultas ao Google atingido; o Google nao sera chamado ate o proximo mes.", _limiteMensal);
+                return GeocodeCausa.Quota;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Geocodificacao: o contador mensal falhou; o Google nao sera chamado.");
+                return GeocodeCausa.Provedor;
             }
-
-            return false;
         }
 
         public async Task<(string Latitude, string Longitude)?> ObterCoordenadasAsync(string endereco)
@@ -96,13 +114,14 @@ namespace APIBack.Service
             if (string.IsNullOrWhiteSpace(_googleKey))
             {
                 _logger.LogWarning("Geocodificacao: Google:MapsApiKey nao configurada.");
-                return new("unavailable", null);
+                return new("unavailable", null, GeocodeCausa.Configuracao);
             }
 
             var chave = ChaveEndereco(endereco, cep);
             if (_cache != null && _cache.TryGetValue(chave, out GeocodeConsulta? guardada) && guardada != null) return guardada;
 
-            if (!await PodeChamarGoogleAsync()) return new("unavailable", null);
+            var bloqueio = await ReservarGoogleAsync();
+            if (bloqueio != null) return new("unavailable", null, bloqueio);
 
             try
             {
@@ -112,10 +131,15 @@ namespace APIBack.Service
                 _cache?.Set(chave, consulta, result == null ? TtlEnderecoNaoEncontrado : TtlEnderecoEncontrado);
                 return consulta;
             }
+            catch (GeocodeFalha falha)
+            {
+                _logger.LogWarning("Geocodificacao: Google falhou ({Causa}): {Mensagem}", falha.Causa, falha.Message);
+                return new("unavailable", null, falha.Causa);
+            }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Geocodificacao: Google falhou.");
-                return new("unavailable", null);
+                return new("unavailable", null, GeocodeCausa.Provedor);
             }
         }
 
@@ -130,17 +154,24 @@ namespace APIBack.Service
             && locationType is "ROOFTOP" or "RANGE_INTERPOLATED";
 
         public async Task<EnderecoReverso?> GeocodificarReversoAsync(double latitude, double longitude)
+            => (await ConsultarReversoAsync(latitude, longitude)).Endereco;
+
+        public async Task<ReversoConsulta> ConsultarReversoAsync(double latitude, double longitude)
         {
+            // Coordenada invalida nunca vai ao provedor (e nunca vira zero): nao e problema de servico, e dado ruim.
+            if (!APIBack.Service.Endereco.CoordenadaRules.Valida(latitude, longitude)) return new("not_found", null);
+
             if (string.IsNullOrWhiteSpace(_googleKey))
             {
                 _logger.LogWarning("Geocodificacao: Google:MapsApiKey nao configurada.");
-                return null;
+                return new("unavailable", null, GeocodeCausa.Configuracao);
             }
 
             var chave = ChavePonto(latitude, longitude);
-            if (_cache != null && _cache.TryGetValue(chave, out EnderecoReverso? guardado) && guardado != null) return guardado;
+            if (_cache != null && _cache.TryGetValue(chave, out EnderecoReverso? guardado) && guardado != null) return new("found", guardado);
 
-            if (!await PodeChamarGoogleAsync()) return null;
+            var bloqueio = await ReservarGoogleAsync();
+            if (bloqueio != null) return new("unavailable", null, bloqueio);
 
             try
             {
@@ -154,18 +185,33 @@ namespace APIBack.Service
                 if (!response.IsSuccessStatusCode)
                 {
                     _logger.LogWarning("Geocodificacao: Google (reverso) respondeu HTTP {Status}.", (int)response.StatusCode);
-                    return null;
+                    return new("unavailable", null, GeocodeCausa.Provedor);
                 }
 
-                var endereco = InterpretarReverso(await response.Content.ReadAsStringAsync(cts.Token));
-                if (endereco != null) _cache?.Set(chave, endereco, TtlEnderecoEncontrado);
-                return endereco;
+                var corpo = await response.Content.ReadAsStringAsync(cts.Token);
+                var status = StatusDoGoogle(corpo);
+                if (status != "OK" && status != "ZERO_RESULTS")
+                {
+                    _logger.LogError("Geocodificacao: Google (reverso) respondeu {Status}.", status);
+                    return new("unavailable", null, CausaDoStatusGoogle(status));
+                }
+
+                var endereco = InterpretarReverso(corpo);
+                if (endereco == null) return new("not_found", null);
+                _cache?.Set(chave, endereco, TtlEnderecoEncontrado);
+                return new("found", endereco);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Geocodificacao: Google (reverso) falhou.");
-                return null;
+                return new("unavailable", null, GeocodeCausa.Provedor);
             }
+        }
+
+        private static string? StatusDoGoogle(string corpo)
+        {
+            using var json = JsonDocument.Parse(corpo);
+            return json.RootElement.TryGetProperty("status", out var s) ? s.GetString() : null;
         }
 
         /// <summary>Le a resposta do Google (geocode reverso) e devolve rua, numero, bairro, cidade, UF e CEP quando existirem.</summary>
@@ -214,7 +260,14 @@ namespace APIBack.Service
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Geocodificacao: Google respondeu HTTP {Status}.", (int)response.StatusCode);
-                throw new HttpRequestException("Serviço de localização indisponível.");
+                // 401/403 = chave recusada; 429 = limite; o resto e problema do provedor.
+                var causaHttp = (int)response.StatusCode switch
+                {
+                    401 or 403 => GeocodeCausa.Configuracao,
+                    429 => GeocodeCausa.Quota,
+                    _ => GeocodeCausa.Provedor
+                };
+                throw new GeocodeFalha(causaHttp, "Serviço de localização indisponível.");
             }
 
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token));
@@ -227,7 +280,11 @@ namespace APIBack.Service
                 // problema de configuracao e precisam aparecer no log.
                 var mensagem = root.TryGetProperty("error_message", out var m) ? m.GetString() : null;
                 if (status == "ZERO_RESULTS") _logger.LogInformation("Geocodificacao: Google nao achou o endereco.");
-                else { _logger.LogError("Geocodificacao: Google respondeu {Status}: {Mensagem}", status, mensagem); throw new HttpRequestException("Serviço de localização indisponível."); }
+                else
+                {
+                    _logger.LogError("Geocodificacao: Google respondeu {Status}: {Mensagem}", status, mensagem);
+                    throw new GeocodeFalha(CausaDoStatusGoogle(status), "Serviço de localização indisponível.");
+                }
                 return null;
             }
 
@@ -250,6 +307,15 @@ namespace APIBack.Service
                 location.GetProperty("lng").GetDouble().ToString("F6", CultureInfo.InvariantCulture),
                 exata,
                 "google");
+        }
+
+        public async Task<GeocodeResultado?> BuscarAproximadoAsync(string endereco)
+        {
+            if (string.IsNullOrWhiteSpace(endereco)) return null;
+            var achado = await TentarAsync("Nominatim", () => BuscarNominatimAsync(endereco));
+            if (achado == null) return null;
+            // O OpenStreetMap acha a rua, nao a porta: nunca e exato.
+            return new GeocodeResultado(achado.Value.Latitude, achado.Value.Longitude, false, "nominatim");
         }
 
         private async Task<(string Latitude, string Longitude)?> TentarAsync(

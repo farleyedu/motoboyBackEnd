@@ -29,9 +29,8 @@ public static class ClienteEnderecoRules
         input.Apelido = Text(input.Apelido, "apelido", 60);
         input.Complemento = Text(input.Complemento, "complemento", 100);
         input.Referencia = Text(input.Referencia, "referência", 200);
-        if (input.Latitude.HasValue != input.Longitude.HasValue ||
-            (input.Latitude.HasValue && (!double.IsFinite(input.Latitude.Value) || !double.IsFinite(input.Longitude!.Value) ||
-                input.Latitude < -90 || input.Latitude > 90 || input.Longitude < -180 || input.Longitude > 180)))
+        // Ausente nunca vira zero; 0/0, fora do globo e nao finito sao recusados (CoordenadaRules).
+        if (APIBack.Service.Endereco.CoordenadaRules.ValidarPar(input.Latitude, input.Longitude) != null)
             throw new DeliveryDomainException(422, "INVALID_ADDRESS", "Localização inválida.");
         return input;
     }

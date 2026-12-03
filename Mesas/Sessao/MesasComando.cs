@@ -59,6 +59,26 @@ public sealed class MesasOperacao
 
     public void Avisar(Func<IMesasTempoReal, Task> aviso) => Avisos.Add(aviso);
 
+    /// <summary>
+    /// Mesa nova (sessao nova) so com a loja aberta: o mesmo estado oficial de "loja aberta" do Delivery e do Caixa (horario, excecoes,
+    /// abertura e fechamento do painel, pausa). Mesa que ja esta aberta segue sendo atendida, lancada e paga com a loja fechada.
+    /// </summary>
+    public async Task ExigirLojaAberta()
+    {
+        var estado = await APIBack.Repository.HorarioOperacaoRepository.LerEstadoAsync(C, Ctx.Loja, DateTimeOffset.UtcNow, Tx, Ct);
+        if (estado.AbertoAgora) return;
+        var mensagem = estado.MotivoFechada switch
+        {
+            "PAUSADA" => "A loja está com os pedidos pausados. Reative a loja antes de abrir uma mesa.",
+            "SEM_HORARIO" => "A loja ainda não tem horário de funcionamento. Cadastre o horário ou abra a loja antes de abrir uma mesa.",
+            _ => string.IsNullOrWhiteSpace(estado.ProximaAbertura)
+                ? "A loja está fechada. Abra a loja antes de abrir uma mesa."
+                : $"A loja está fechada (abre {estado.ProximaAbertura}). Abra a loja agora para abrir uma mesa antes disso.",
+        };
+        throw new MesasException("LOJA_FECHADA", mensagem, 409)
+        { Detalhes = new { motivo = estado.MotivoFechada, abreEm = estado.ProximaAbertura } };
+    }
+
     public async Task<JsonObject> Config()
     {
         if (_config is not null) return _config;

@@ -62,18 +62,24 @@ namespace APIBack.Service
     {
         public const int DefaultPrevisaoMinutos = 40;
 
-        public static ManualOrder Validate(CreatePedidoRequest? request)
+        /// <summary>
+        /// <paramref name="loja"/> so importa na retirada/balcao: sem endereco do cliente, o pedido fica no endereco e na posicao da
+        /// loja (o mesmo que a venda de balcao do Caixa faz) e nada de cobertura e exigido. Entrega continua exigindo endereco completo
+        /// e ponto valido.
+        /// </summary>
+        public static ManualOrder Validate(CreatePedidoRequest? request, RestaurantSettingsDto? loja = null)
         {
             if (request == null)
             {
                 throw Invalid("Corpo da requisicao obrigatorio.");
             }
 
+            var retirada = APIBack.Model.Delivery.PedidoModalidade.Normalize(request.Modalidade) == APIBack.Model.Delivery.PedidoModalidade.Retirada;
             var nome = Required(request.NomeCliente, "nome do cliente", 150);
-            var rua = Required(request.Rua, "rua", 200);
-            var numero = Required(request.Numero, "numero", 20);
-            var bairro = Required(request.Bairro, "bairro", 100);
-            var cidade = Required(request.Cidade, "cidade", 100);
+            var rua = retirada ? Optional(request.Rua, "rua", 200) : Required(request.Rua, "rua", 200);
+            var numero = retirada ? Optional(request.Numero, "numero", 20) : Required(request.Numero, "numero", 20);
+            var bairro = retirada ? Optional(request.Bairro, "bairro", 100) : Required(request.Bairro, "bairro", 100);
+            var cidade = retirada ? Optional(request.Cidade, "cidade", 100) : Required(request.Cidade, "cidade", 100);
             var complemento = Optional(request.Complemento, "complemento", 100);
             var telefone = Optional(request.TelefoneCliente, "telefone", 30);
             var estado = Optional(request.Estado, "estado", 2)?.ToUpperInvariant();
@@ -85,7 +91,7 @@ namespace APIBack.Service
             string? cep = null;
             if (!string.IsNullOrWhiteSpace(request.Cep))
             {
-                var digits = new string(request.Cep.Where(char.IsDigit).ToArray());
+                var digits = APIBack.Service.Endereco.CoordenadaRules.DigitosDoCep(request.Cep);
                 if (digits.Length != 8)
                 {
                     throw Invalid("CEP deve ter 8 digitos.");
@@ -93,18 +99,40 @@ namespace APIBack.Service
                 cep = $"{digits[..5]}-{digits[5..]}";
             }
 
-            if (!request.Latitude.HasValue || !request.Longitude.HasValue)
+            double latitude, longitude;
+            if (request.Latitude.HasValue || request.Longitude.HasValue || !retirada)
             {
-                throw Invalid("Localizacao obrigatoria: busque o endereco ou clique no mapa.");
+                if (!request.Latitude.HasValue || !request.Longitude.HasValue)
+                {
+                    throw Invalid("Localizacao obrigatoria: busque o endereco ou clique no mapa.");
+                }
+                // Ausente nunca vira zero; 0/0, fora do globo e nao finito sao recusados (CoordenadaRules).
+                if (!APIBack.Service.Endereco.CoordenadaRules.Valida(request.Latitude.Value, request.Longitude.Value))
+                {
+                    throw Invalid("Localizacao invalida.");
+                }
+                latitude = request.Latitude.Value;
+                longitude = request.Longitude.Value;
             }
-            var latitude = request.Latitude.Value;
-            var longitude = request.Longitude.Value;
-            if (!double.IsFinite(latitude) || latitude is < -90 or > 90
-                || !double.IsFinite(longitude) || longitude is < -180 or > 180
-                || (latitude == 0 && longitude == 0))
+            else
             {
-                throw Invalid("Localizacao invalida.");
+                // Retirada sem ponto: fica na posicao da loja. Sem posicao da loja nao ha ponto honesto para gravar.
+                if (loja == null || !APIBack.Service.Endereco.CoordenadaRules.Valida(loja.Latitude, loja.Longitude))
+                {
+                    throw ErrosOperacionais.Excecao(ErrosOperacionais.LojaSemCoordenada);
+                }
+                latitude = loja.Latitude!.Value;
+                longitude = loja.Longitude!.Value;
             }
+
+            if (retirada && rua == null)
+            {
+                rua = "Balcão";
+                numero ??= "s/n";
+                bairro ??= loja?.Bairro ?? "Balcão";
+                cidade ??= loja?.Cidade ?? string.Empty;
+            }
+            rua ??= string.Empty; numero ??= string.Empty; bairro ??= string.Empty; cidade ??= string.Empty;
 
             var value = request.Value ?? 0m;
             if (value < 0 || value > 100_000)
@@ -122,9 +150,11 @@ namespace APIBack.Service
                 throw Invalid("Previsao deve ficar entre 1 e 600 minutos.");
             }
 
-            var endereco = complemento == null
-                ? $"{rua}, {numero} – {bairro}"
-                : $"{rua}, {numero} ({complemento}) – {bairro}";
+            var endereco = retirada && rua == "Balcão"
+                ? "Balcão"
+                : complemento == null
+                    ? $"{rua}, {numero} – {bairro}"
+                    : $"{rua}, {numero} ({complemento}) – {bairro}";
 
             return new ManualOrder
             {

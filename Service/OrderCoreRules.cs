@@ -33,7 +33,8 @@ namespace APIBack.Service
             double longitude,
             PedidoOrigem.OriginRules rules,
             decimal? feeOverride,
-            IReadOnlyList<DeliveryZonaDto>? zonas = null)
+            IReadOnlyList<DeliveryZonaDto>? zonas = null,
+            bool ignorarPausa = false)
         {
             var warnings = new List<string>();
             void Violation(string code, string message, IReadOnlyDictionary<string, object?>? dados = null)
@@ -43,7 +44,8 @@ namespace APIBack.Service
                 warnings.Add(message);
             }
 
-            if (!settings.AceitaPedidos)
+            // ignorarPausa: pedido que a loja ja recebeu com os pedidos abertos (aceitar depois da pausa e operar pedido existente).
+            if (!settings.AceitaPedidos && !ignorarPausa)
             {
                 Violation(ErrosOperacionais.StoreNotAccepting, "O estabelecimento nao esta aceitando pedidos no momento.");
             }
@@ -66,6 +68,13 @@ namespace APIBack.Service
                     Violation(ErrosOperacionais.OutOfDeliveryRange,
                         $"Endereco fora do raio de entrega ({distance.Value:0.0} km, maximo {radius:0.0} km).",
                         new Dictionary<string, object?> { ["raioKm"] = radius, ["distanciaKm"] = Math.Round(distance.Value, 1) });
+                }
+                else if (radius <= 0 && APIBack.Service.Endereco.CoberturaRules.ForaDaArea(null, zonas, distance))
+                {
+                    // Loja que entrega so por zona: alem da ultima zona ativa tambem e fora da area.
+                    Violation(ErrosOperacionais.OutOfDeliveryRange,
+                        $"Endereco fora das zonas de entrega ({distance.Value:0.0} km).",
+                        new Dictionary<string, object?> { ["distanciaKm"] = Math.Round(distance.Value, 1) });
                 }
             }
 
@@ -125,21 +134,11 @@ namespace APIBack.Service
         }
 
         private static bool HasStorePosition(RestaurantSettingsDto settings) =>
-            settings.Latitude.HasValue && settings.Longitude.HasValue
-            && double.IsFinite(settings.Latitude.Value) && double.IsFinite(settings.Longitude.Value)
-            && !(settings.Latitude.Value == 0 && settings.Longitude.Value == 0);
+            APIBack.Service.Endereco.CoordenadaRules.Valida(settings.Latitude, settings.Longitude);
 
-        /// <summary>Distancia em linha reta (haversine), em km.</summary>
-        public static double DistanceKm(double lat1, double lon1, double lat2, double lon2)
-        {
-            static double Rad(double value) => value * Math.PI / 180d;
-            const double earthRadiusKm = 6371d;
-            var dLat = Rad(lat2 - lat1);
-            var dLon = Rad(lon2 - lon1);
-            var a = Math.Pow(Math.Sin(dLat / 2), 2)
-                + Math.Cos(Rad(lat1)) * Math.Cos(Rad(lat2)) * Math.Pow(Math.Sin(dLon / 2), 2);
-            return 2 * earthRadiusKm * Math.Asin(Math.Min(1d, Math.Sqrt(a)));
-        }
+        /// <summary>Distancia em linha reta (haversine), em km. Implementacao unica: <see cref="APIBack.Service.Endereco.CoordenadaRules"/>.</summary>
+        public static double DistanceKm(double lat1, double lon1, double lat2, double lon2) =>
+            APIBack.Service.Endereco.CoordenadaRules.DistanciaKm(lat1, lon1, lat2, lon2);
 
         private static readonly Dictionary<string, string> PaymentAliases = new(StringComparer.OrdinalIgnoreCase)
         {

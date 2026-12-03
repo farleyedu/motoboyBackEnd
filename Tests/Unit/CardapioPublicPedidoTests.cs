@@ -19,6 +19,10 @@ namespace APIBack.Tests.Unit
 {
     public class CardapioPublicPedidoTests
     {
+        /// <summary>O servico de localizacao devolve a consulta com status; o teste so diz o que o mapa achou.</summary>
+        private static GeocodeConsulta Consulta(GeocodeResultado? r) =>
+            new(r == null ? "not_found" : r.Exata ? "found" : "approximate", r);
+
         private static readonly Guid Estabelecimento = Guid.Parse("11111111-1111-1111-1111-111111111111");
         private static readonly Guid ProdutoId = Guid.Parse("44444444-4444-4444-4444-444444444444");
         private static readonly Guid GrupoBacon = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
@@ -77,8 +81,8 @@ namespace APIBack.Tests.Unit
                 Cardapio.Setup(c => c.CriarPedidoPublicoAsync(It.IsAny<CardapioPedidoPublico>()))
                     .Callback<CardapioPedidoPublico>(entity => Gravado = entity)
                     .ReturnsAsync(Guid.NewGuid());
-                Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()))
-                    .ReturnsAsync(new GeocodeResultado("-18,9186", "-48.2772", true, "google"));
+                Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()))
+                    .ReturnsAsync(Consulta(new GeocodeResultado("-18,9186", "-48.2772", true, "google")));
                 Waba.Setup(w => w.ObterDisplayPhoneParaServicoAsync(Estabelecimento, "cardapio_web")).ReturnsAsync("+55 34 3333-0000");
                 Confirmacao.Setup(c => c.IniciarConfirmacaoAsync(It.IsAny<CardapioPedidoPublico>(), It.IsAny<string>()))
                     .ReturnsAsync(new CardapioConfirmacaoDto { Modo = "codigo", Codigo = "4821" });
@@ -165,7 +169,7 @@ namespace APIBack.Tests.Unit
                 .ThrowsAsync(new DeliveryDomainException(403, "CLIENT_UNAUTHENTICATED", "Confirme seu WhatsApp."));
             Assert.Equal("CLIENT_UNAUTHENTICATED", (await Assert.ThrowsAsync<DeliveryDomainException>(() => f.Build().CriarPedidoAsync(Pedido()))).Code);
             Assert.Null(f.Gravado);
-            f.Localizacao.Verify(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+            f.Localizacao.Verify(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
             f.Enderecos.Verify(e => e.SaveAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<ClienteEnderecoRequest>()), Times.Never);
         }
 
@@ -305,7 +309,7 @@ namespace APIBack.Tests.Unit
         public async Task A_delivery_address_not_found_on_the_map_is_a_validation_error_and_nothing_is_saved()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>())).ReturnsAsync((GeocodeResultado?)null);
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>())).ReturnsAsync(Consulta(null));
 
             var erro = await Assert.ThrowsAsync<RequestValidationException>(() => fixture.Build().CriarPedidoAsync(Pedido()));
 
@@ -318,8 +322,8 @@ namespace APIBack.Tests.Unit
         public async Task An_approximate_point_is_refused_even_when_the_map_found_something()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()))
-                .ReturnsAsync(new GeocodeResultado("-18,9186", "-48.2772", false, "google"));
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()))
+                .ReturnsAsync(Consulta(new GeocodeResultado("-18,9186", "-48.2772", false, "google")));
 
             var erro = await Assert.ThrowsAsync<RequestValidationException>(() => fixture.Build().CriarPedidoAsync(Pedido()));
 
@@ -361,7 +365,7 @@ namespace APIBack.Tests.Unit
 
             await fixture.Build().CriarPedidoAsync(PedidoComPino(-18.9100, -48.2700, origem));
 
-            fixture.Localizacao.Verify(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+            fixture.Localizacao.Verify(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
             Assert.Contains($"\"precisao\":\"{origem}\"", fixture.Gravado!.EnderecoEntregaJson);
             Assert.Contains("-18.91", fixture.Gravado.EnderecoEntregaJson);
         }
@@ -403,8 +407,8 @@ namespace APIBack.Tests.Unit
         public async Task The_map_search_returns_the_exact_point_and_stops_at_the_first_exact_result()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()))
-                .ReturnsAsync(new GeocodeResultado("-18.918600", "-48.277200", true, "google"));
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()))
+                .ReturnsAsync(Consulta(new GeocodeResultado("-18.918600", "-48.277200", true, "google")));
 
             var r = await fixture.Build().LocalizarEnderecoAsync(new LocalizarCardapioEnderecoRequest
             {
@@ -414,15 +418,15 @@ namespace APIBack.Tests.Unit
             Assert.True(r.Encontrado);
             Assert.True(r.Exata);
             Assert.Equal(-18.9186, r.Latitude);
-            fixture.Localizacao.Verify(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Once);
+            fixture.Localizacao.Verify(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Once);
         }
 
         [Fact]
         public async Task When_no_search_reaches_the_number_the_best_point_is_the_starting_pin_and_it_is_not_exact()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()))
-                .ReturnsAsync(new GeocodeResultado("-18.920000", "-48.280000", false, "google"));
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()))
+                .ReturnsAsync(Consulta(new GeocodeResultado("-18.920000", "-48.280000", false, "google")));
 
             var r = await fixture.Build().LocalizarEnderecoAsync(new LocalizarCardapioEnderecoRequest
             {
@@ -444,7 +448,7 @@ namespace APIBack.Tests.Unit
                     Id = Estabelecimento, NomeFantasia = "Pizza Bom", Publicado = true, AceitaPedidos = true,
                     ModulosAtivosRaw = new[] { "cardapio", "cardapioweb" }, Latitude = -18.9186, Longitude = -48.2772
                 });
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>())).ThrowsAsync(new InvalidOperationException("mapa fora"));
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>())).ThrowsAsync(new InvalidOperationException("mapa fora"));
 
             var r = await fixture.Build().LocalizarEnderecoAsync(new LocalizarCardapioEnderecoRequest
             {
@@ -461,8 +465,8 @@ namespace APIBack.Tests.Unit
         public async Task Use_my_location_returns_the_address_of_the_point_and_refuses_points_outside_brazil()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarReversoAsync(-18.9186, -48.2772))
-                .ReturnsAsync(new EnderecoReverso("Rua das Flores", "120", "Centro", "Uberlandia", "MG", "38400-000"));
+            fixture.Localizacao.Setup(l => l.ConsultarReversoAsync(-18.9186, -48.2772))
+                .ReturnsAsync(new ReversoConsulta("found", new EnderecoReverso("Rua das Flores", "120", "Centro", "Uberlandia", "MG", "38400-000")));
             var service = fixture.Build();
 
             var r = await service.ObterEnderecoDoPontoAsync(new CardapioEnderecoDoPontoRequest { EstabelecimentoId = Estabelecimento, Latitude = -18.9186, Longitude = -48.2772 });
@@ -477,7 +481,7 @@ namespace APIBack.Tests.Unit
         public async Task A_map_service_failure_never_creates_an_order_without_a_position()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>())).ThrowsAsync(new InvalidOperationException("mapa fora"));
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>())).ThrowsAsync(new InvalidOperationException("mapa fora"));
 
             await Assert.ThrowsAsync<RequestValidationException>(() => fixture.Build().CriarPedidoAsync(Pedido()));
 
@@ -488,8 +492,8 @@ namespace APIBack.Tests.Unit
         public async Task Unreadable_coordinates_are_treated_as_address_not_found()
         {
             var fixture = new Fixture();
-            fixture.Localizacao.Setup(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()))
-                .ReturnsAsync(new GeocodeResultado("abc", "-48.2", true, "google"));
+            fixture.Localizacao.Setup(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()))
+                .ReturnsAsync(Consulta(new GeocodeResultado("abc", "-48.2", true, "google")));
 
             await Assert.ThrowsAsync<RequestValidationException>(() => fixture.Build().CriarPedidoAsync(Pedido()));
 
@@ -505,7 +509,7 @@ namespace APIBack.Tests.Unit
 
             Assert.Equal("retirada", fixture.Gravado!.TipoEntrega);
             Assert.Null(fixture.Gravado.EnderecoEntregaJson);
-            fixture.Localizacao.Verify(l => l.GeocodificarAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+            fixture.Localizacao.Verify(l => l.ConsultarEnderecoAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
         }
 
         [Theory]

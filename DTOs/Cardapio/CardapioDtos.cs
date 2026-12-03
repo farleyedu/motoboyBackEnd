@@ -265,6 +265,10 @@ namespace APIBack.DTOs.Cardapio
         public double? Longitude { get; set; }
         public double? CentroLatitude { get; set; }
         public double? CentroLongitude { get; set; }
+        /// <summary>ENCONTRADO, APROXIMADO, NAO_ENCONTRADO, INDISPONIVEL, CONFIGURACAO, QUOTA ou ENDERECO_INCOMPLETO (ver ResultadoLocalizacao).</summary>
+        public string? Status { get; set; }
+        /// <summary>Texto pronto para o cliente: bate com a causa (nao achou x mapa fora do ar).</summary>
+        public string? Mensagem { get; set; }
     }
 
     public class CardapioEnderecoDoPontoRequest
@@ -283,6 +287,9 @@ namespace APIBack.DTOs.Cardapio
         public string? Cidade { get; set; }
         public string? Uf { get; set; }
         public string? Cep { get; set; }
+        /// <summary>ENCONTRADO, NAO_ENCONTRADO, INDISPONIVEL, CONFIGURACAO ou QUOTA.</summary>
+        public string? Status { get; set; }
+        public string? Mensagem { get; set; }
     }
 
     /// <summary>

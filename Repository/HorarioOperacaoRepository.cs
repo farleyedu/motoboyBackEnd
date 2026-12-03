@@ -46,7 +46,12 @@ namespace APIBack.Repository
         }
 
         /// <summary>Grade semanal e excecoes (de ontem ate daqui a 8 dias) no modelo da regra unica.</summary>
-        private static async Task<HorarioSemana> LerSemanaAsync(NpgsqlConnection connection, Guid id, DateOnly hoje,
+        private static Task<HorarioSemana> LerSemanaAsync(NpgsqlConnection connection, Guid id, DateOnly hoje,
+            NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default) =>
+            LerSemanaAsync(connection, id, hoje.AddDays(-1), hoje.AddDays(8), transaction, cancellationToken);
+
+        /// <summary>Grade semanal e as excecoes entre <paramref name="de"/> e <paramref name="ate"/> (inclusive).</summary>
+        private static async Task<HorarioSemana> LerSemanaAsync(NpgsqlConnection connection, Guid id, DateOnly de, DateOnly ate,
             NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default)
         {
             var semanal = await connection.QueryAsync<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>(new CommandDefinition(
@@ -55,7 +60,7 @@ namespace APIBack.Repository
             var especiais = await connection.QueryAsync<(DateOnly Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>(new CommandDefinition(
                 @"SELECT data, fechado, abre_as, fecha_as FROM estabelecimento_horario_especial
  WHERE estabelecimento_id = @Id AND data BETWEEN @De AND @Ate;",
-                new { Id = id, De = hoje.AddDays(-1), Ate = hoje.AddDays(8) }, transaction, cancellationToken: cancellationToken));
+                new { Id = id, De = de, Ate = ate }, transaction, cancellationToken: cancellationToken));
             var linhas = semanal.ToList();
             return new HorarioSemana
             {
@@ -88,12 +93,25 @@ namespace APIBack.Repository
             return await LerEstadoAsync(connection, estabelecimentoId, null, cancellationToken);
         }
 
-        private async Task<StoreOperationDto> LerEstadoAsync(NpgsqlConnection connection, Guid id, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+        public async Task<HorarioSemana?> ObterSemanaAsync(Guid estabelecimentoId, DateOnly de, DateOnly ate)
+        {
+            await using var connection = await _dataSource.OpenConnectionAsync();
+            return await TabelasExistemAsync(connection) ? await LerSemanaAsync(connection, estabelecimentoId, de, ate) : null;
+        }
+
+        private Task<StoreOperationDto> LerEstadoAsync(NpgsqlConnection connection, Guid id, NpgsqlTransaction? transaction, CancellationToken cancellationToken) =>
+            LerEstadoAsync(connection, id, _clock.GetUtcNow(), transaction, cancellationToken);
+
+        /// <summary>
+        /// Estado oficial da loja num instante. Estatico para os modulos que ja tem a conexao (Mesas, Caixa) usarem a MESMA regra
+        /// de "loja aberta" e o mesmo expediente efetivo, sem repetir consulta nem criar outra regra.
+        /// </summary>
+        public static async Task<StoreOperationDto> LerEstadoAsync(NpgsqlConnection connection, Guid id, DateTimeOffset now, NpgsqlTransaction? transaction,
+            CancellationToken cancellationToken)
         {
             var aceita = await connection.QuerySingleOrDefaultAsync<bool?>(new CommandDefinition(
                 "SELECT COALESCE(aceita_pedidos, TRUE) FROM estabelecimentos WHERE id = @Id;", new { Id = id }, transaction, cancellationToken: cancellationToken));
             if (!aceita.HasValue) throw new DeliveryDomainException(404, "ESTABELECIMENTO_NOT_FOUND", "Estabelecimento não encontrado.");
-            var now = _clock.GetUtcNow();
             var fuso = await LerFusoAsync(connection, id, null, transaction, cancellationToken);
             var local = HorarioRegras.ParaHorarioLocal(now.UtcDateTime, fuso);
             var state = new StoreOperationDto
@@ -134,7 +152,64 @@ namespace APIBack.Repository
                 state.ComoResolver = erro.ComoResolver;
                 state.Correcao = erro.Correcao;
             }
+            var (virada, personalizada) = await LerViradaAsync(connection, id, transaction, cancellationToken);
+            var prorrogadoAte = await LerProrrogacaoAsync(connection, id, now, fuso, transaction, cancellationToken);
+            state.Expediente = MontarExpediente(semana, local, fuso, virada, personalizada, prorrogadoAte, state.Origem);
             return state;
+        }
+
+        /// <summary>Virada do dia operacional (gestao_caixa_config.virada_do_dia). Sem a tabela ou sem linha: o padrao de 05:00.</summary>
+        private static async Task<(TimeSpan Virada, bool Personalizada)> LerViradaAsync(NpgsqlConnection connection, Guid id,
+            NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+        {
+            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('gestao_caixa_config') IS NOT NULL;",
+                    transaction: transaction, cancellationToken: cancellationToken)))
+                return (ViradaOperacional.Padrao, false);
+            var gravada = await connection.QuerySingleOrDefaultAsync<TimeSpan?>(new CommandDefinition(
+                "SELECT virada_do_dia FROM gestao_caixa_config WHERE estabelecimento_id = @Id;", new { Id = id }, transaction, cancellationToken: cancellationToken));
+            var virada = gravada ?? ViradaOperacional.Padrao;
+            return (virada, !ViradaOperacional.EhOpcao(virada));
+        }
+
+        /// <summary>Prorrogacao do Caixa ainda valendo (a mais longa), em hora local da loja. Sem a tabela: nenhuma.</summary>
+        private static async Task<DateTime?> LerProrrogacaoAsync(NpgsqlConnection connection, Guid id, DateTimeOffset now, string fuso,
+            NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+        {
+            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('gestao_caixa_prorrogacoes') IS NOT NULL;",
+                    transaction: transaction, cancellationToken: cancellationToken)))
+                return null;
+            var ate = await connection.ExecuteScalarAsync<DateTime?>(new CommandDefinition(@"
+SELECT max(ate) FROM gestao_caixa_prorrogacoes
+ WHERE estabelecimento_id = @Id AND revogada_em IS NULL AND ate > @Agora
+   AND EXISTS (SELECT 1 FROM gestao_caixa_dias d WHERE d.estabelecimento_id = gestao_caixa_prorrogacoes.estabelecimento_id
+                  AND d.dia = gestao_caixa_prorrogacoes.dia AND d.fechado_em IS NULL);",
+                new { Id = id, Agora = now.UtcDateTime }, transaction, cancellationToken: cancellationToken));
+            return ate is { } valor ? HorarioRegras.ParaHorarioLocal(DateTime.SpecifyKind(valor, DateTimeKind.Utc), fuso) : null;
+        }
+
+        private static ExpedienteEfetivoDto MontarExpediente(HorarioSemana? semana, DateTime local, string fuso, TimeSpan virada, bool personalizada,
+            DateTime? prorrogadoAteLocal, string origem)
+        {
+            static string Dia(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            static string Hora(DateTime d) => d.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);
+            var calculado = ExpedienteRegras.Calcular(semana, local, virada);
+            var proximaVirada = local.Date + virada;
+            if (proximaVirada <= local) proximaVirada = proximaVirada.AddDays(1);
+            var dto = new ExpedienteEfetivoDto
+            {
+                Timezone = fuso, DiaOperacional = Dia(calculado.DiaOperacional), Virada = ViradaOperacional.Texto(virada),
+                ViradaPersonalizada = personalizada, EmAndamento = calculado.Atual != null, Origem = origem,
+                ProximoInicioLocal = calculado.Proximo is { } p ? Hora(p.InicioLocal) : null, ProximaViradaLocal = Hora(proximaVirada),
+                ProrrogadoAteLocal = prorrogadoAteLocal is { } pr && pr > local ? Hora(pr) : null
+            };
+            if (calculado.Atual is { } atual)
+            {
+                dto.Dia = Dia(atual.Data);
+                dto.InicioLocal = Hora(atual.InicioLocal);
+                dto.FimPrevistoLocal = Hora(atual.FimLocal);
+                dto.FimEfetivoLocal = Hora(ExpedienteRegras.FimEfetivo(atual, dto.ProrrogadoAteLocal is null ? null : prorrogadoAteLocal));
+            }
+            return dto;
         }
 
         public static bool HorarioAbertoEm(TimeSpan? abreHoje, TimeSpan? fechaHoje, bool fechadoHoje,

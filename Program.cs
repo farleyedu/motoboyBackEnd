@@ -308,6 +308,7 @@ builder.Services.AddScoped<ISimuladorIntegracoes, SimuladorIntegracoes>();
 builder.Services.AddScoped<IMotoboyService, MotoboyService>();
 builder.Services.AddSingleton<IGoogleUsoContador, GoogleUsoContador>();
 builder.Services.AddScoped<ILocalizacaoService, LocalizacaoService>();
+builder.Services.AddScoped<APIBack.Service.Endereco.IEnderecoService, APIBack.Service.Endereco.EnderecoService>();
 builder.Services.AddScoped<ITrackingService, TrackingService>();
 builder.Services.AddScoped<IOperationalSessionService, OperationalSessionService>();
 // Turnos de entrega (créditos de motoboy) e registro de interesse da loja.

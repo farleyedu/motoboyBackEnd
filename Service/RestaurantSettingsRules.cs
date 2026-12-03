@@ -32,8 +32,7 @@ namespace APIBack.Service
             {
                 var lat = request.Latitude.Value;
                 var lng = request.Longitude!.Value;
-                if (!double.IsFinite(lat) || lat is < -90 or > 90 || !double.IsFinite(lng) || lng is < -180 or > 180
-                    || (lat == 0 && lng == 0))
+                if (!APIBack.Service.Endereco.CoordenadaRules.Valida(lat, lng))
                 {
                     throw Invalid("Localizacao invalida.");
                 }

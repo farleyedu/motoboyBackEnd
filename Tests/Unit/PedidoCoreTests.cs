@@ -537,7 +537,7 @@ namespace APIBack.Tests.Unit
         public async Task Attendant_ViolationsBecomeWarnings_AndOrderIsStillCreated()
         {
             var product = CoreFixtures.Product(P1, 10m);
-            var (service, queue, _, _) = Create(CoreFixtures.Restaurant(accepts: false, minimum: 50m), product);
+            var (service, queue, _, _) = Create(CoreFixtures.Restaurant(accepts: true, minimum: 50m), product);
             var request = CoreFixtures.Request();
             request.Itens = new List<PedidoItemRequest> { new() { ProdutoId = P1, Quantidade = 1 } };
             request.TaxaEntrega = 3m;
@@ -545,7 +545,7 @@ namespace APIBack.Tests.Unit
             await service.CreateAsync(CoreFixtures.Est, 1, request, null);
 
             var order = Captured(queue);
-            Assert.Equal(2, order.Avisos.Count);
+            Assert.Single(order.Avisos); // so o pedido minimo: loja pausada agora recusa (ver PedidoCoreOperacaoTests)
             Assert.Equal(13m, order.Value);
         }
 

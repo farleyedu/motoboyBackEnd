@@ -269,21 +269,18 @@ namespace APIBack.Service
             if (tipoEntrega == "entrega" && !estabelecimento.AceitaEntrega)
                 throw new DeliveryDomainException(422, "DELIVERY_DISABLED", "A entrega esta desativada para esta loja.");
 
-            var temPonto = tipoEntrega == "entrega" && PontoValido(request.Latitude, request.Longitude);
             var zonas = _zonas == null
                 ? Array.Empty<DeliveryZonaDto>()
                 : (await _zonas.ListAtivasOrdenadasAsync(estabelecimento.Id)).ToArray();
-            double? distancia = null;
-            if (temPonto && PontoValido(regras.Latitude, regras.Longitude))
-                distancia = OrderCoreRules.DistanceKm(regras.Latitude!.Value, regras.Longitude!.Value, request.Latitude!.Value, request.Longitude!.Value);
-            var zona = OrderCoreRules.ResolveZone(zonas, distancia);
-            var taxaEntrega = tipoEntrega == "entrega" ? OrderCoreRules.ComputeFee(regras, distancia, zonas) : 0m;
-            var freteGratis = tipoEntrega == "entrega" && regras.EntregaGratisAcimaDe is { } limite && limite > 0 && basePedido >= limite;
-            if (freteGratis) taxaEntrega = 0m;
-            var raio = regras.RaioEntregaKm ?? 0m;
-            var dentroDoRaio = !distancia.HasValue || raio <= 0 || distancia.Value <= (double)raio;
-            var exigeDistancia = zonas.Length > 0 || (regras.TaxaEntregaPorKm ?? 0m) > 0 || raio > 0;
-            var taxaCalculada = tipoEntrega != "entrega" || (temPonto && (!exigeDistancia || distancia.HasValue));
+            // Raio, zonas, taxa e frete gratis: uma regra so (CoberturaRules), a mesma do chat, do Caixa e dos Pedidos.
+            var cobertura = APIBack.Service.Endereco.CoberturaRules.Avaliar(
+                regras, zonas, request.Latitude, request.Longitude, entrega: tipoEntrega == "entrega", subtotal: basePedido);
+            var distancia = cobertura.DistanciaKm;
+            var zona = cobertura.Zona;
+            var taxaEntrega = cobertura.TaxaEntrega;
+            var freteGratis = cobertura.FreteGratis;
+            var dentroDoRaio = !cobertura.Fora;
+            var taxaCalculada = tipoEntrega != "entrega" || cobertura.TaxaCalculada;
 
             return new CardapioCotacaoDto
             {
@@ -300,7 +297,7 @@ namespace APIBack.Service
                 TaxaEntrega = taxaEntrega,
                 TaxaEntregaCalculada = taxaCalculada,
                 DistanciaKm = distancia,
-                ZonaEntrega = zona?.Nome,
+                ZonaEntrega = zona,
                 DentroDoRaio = dentroDoRaio,
                 FreteGratisAplicado = freteGratis,
                 Total = basePedido + taxaEntrega,
@@ -661,56 +658,18 @@ namespace APIBack.Service
             return true;
         }
 
-        private static readonly string[] TiposDeVia =
+        /// <summary>Deixa so o nome da via. Regra canonica: <see cref="APIBack.Service.Endereco.EnderecoRules.LimparLogradouro"/>.</summary>
+        internal static string LimparLogradouro(string? logradouro) => APIBack.Service.Endereco.EnderecoRules.LimparLogradouro(logradouro);
+
+        /// <summary>Buscas a tentar, da mais completa para a mais enxuta. Regra canonica: <see cref="APIBack.Service.Endereco.EnderecoRules.Consultas"/>.</summary>
+        internal static IReadOnlyList<(string Endereco, string? Cep)> MontarConsultasEndereco(CardapioEnderecoArmazenado e) =>
+            APIBack.Service.Endereco.EnderecoRules.Consultas(ParaCanonico(e));
+
+        private static APIBack.Service.Endereco.EnderecoDto ParaCanonico(CardapioEnderecoArmazenado e) => new()
         {
-            "alameda", "avenida", "av", "travessa", "rodovia", "estrada", "praca", "praça", "viela", "beco", "via", "largo"
+            Logradouro = e.Logradouro, Numero = e.Numero, Complemento = e.Complemento, Bairro = e.Bairro, Cidade = e.Cidade,
+            Uf = e.Uf, Cep = e.Cep, Referencia = e.Referencia
         };
-
-        private static readonly string[] PalavrasDeNumero = { "numero", "número", "nº", "n°" };
-
-        /// <summary>
-        /// Deixa so o nome da via: "Rua Alameda Dos Mandarins" vira "Alameda Dos Mandarins" (tipo de via repetido) e
-        /// "Alameda Dos Mandarins Número" perde o "Número" sobrando no fim (vem do preenchimento por CEP ou de quem digita).
-        /// </summary>
-        internal static string LimparLogradouro(string? logradouro)
-        {
-            var partes = (logradouro ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
-
-            while (partes.Count > 1 && PalavrasDeNumero.Contains(partes[^1].TrimEnd('.', ',').ToLowerInvariant()))
-            {
-                partes.RemoveAt(partes.Count - 1);
-            }
-
-            if (partes.Count > 2
-                && partes[0].Equals("rua", StringComparison.OrdinalIgnoreCase)
-                && TiposDeVia.Contains(partes[1].TrimEnd('.').ToLowerInvariant()))
-            {
-                partes.RemoveAt(0);
-            }
-
-            return string.Join(' ', partes);
-        }
-
-        /// <summary>
-        /// Buscas a tentar, da mais completa para a mais enxuta (o Google as vezes nao conhece o bairro digitado, mas
-        /// acha a rua e o numero pelo CEP). So a primeira que devolver ponto exato vale.
-        /// </summary>
-        internal static IReadOnlyList<(string Endereco, string? Cep)> MontarConsultasEndereco(CardapioEnderecoArmazenado e)
-        {
-            var rua = LimparLogradouro(e.Logradouro);
-            var cidadeUf = $"{e.Cidade} - {e.Uf}, Brasil";
-            var numero = string.IsNullOrWhiteSpace(e.Numero) ? string.Empty : $", {e.Numero}";
-            var cep = new string((e.Cep ?? string.Empty).Where(char.IsDigit).ToArray());
-            var cepOuNulo = cep.Length == 8 ? cep : null;
-
-            var consultas = new List<(string, string?)> { ($"{rua}{numero}, {e.Bairro}, {cidadeUf}", cepOuNulo) };
-            if (!string.IsNullOrWhiteSpace(e.Bairro))
-            {
-                consultas.Add(($"{rua}{numero}, {cidadeUf}", cepOuNulo));
-            }
-
-            return consultas;
-        }
 
         /// <summary>
         /// A coordenada e obrigatoria no pedido do delivery e nunca e inventada: vem da busca do endereco, feita aqui
@@ -747,40 +706,23 @@ namespace APIBack.Service
                 return armazenado;
             }
 
-            GeocodeResultado? achado = null;
-            var encontrouAlgo = false;
-            foreach (var (consulta, cep) in MontarConsultasEndereco(armazenado))
+            // Caminho canonico (EnderecoLocalizador): so ponto EXATO serve; cada causa de falha tem a sua mensagem.
+            var achado = await APIBack.Service.Endereco.EnderecoLocalizador.ResolverAsync(_localizacao, ParaCanonico(armazenado));
+            if (achado.Status != APIBack.Service.Endereco.ResultadoLocalizacao.Encontrado || !achado.TemPonto)
             {
-                GeocodeResultado? resultado = null;
-                try
+                throw BuildValidationException("enderecoEntrega", achado.Status switch
                 {
-                    resultado = await _localizacao.GeocodificarAsync(consulta, cep);
-                }
-                catch (Exception)
-                {
-                    // Falha do servico de mapas: tenta a proxima; sem ponto exato o pedido nao e criado.
-                }
-
-                if (resultado == null) continue;
-                encontrouAlgo = true;
-                if (resultado.Exata)
-                {
-                    achado = resultado;
-                    break;
-                }
+                    APIBack.Service.Endereco.ResultadoLocalizacao.Aproximado =>
+                        "Nao conseguimos confirmar o ponto exato desse endereco. Confira rua, numero e CEP.",
+                    APIBack.Service.Endereco.ResultadoLocalizacao.NaoEncontrado or APIBack.Service.Endereco.ResultadoLocalizacao.EnderecoIncompleto =>
+                        "Nao encontramos esse endereco no mapa. Confira rua, numero e cidade.",
+                    // Mapa fora do ar, chave ou limite: o endereco pode estar certo. Nada de culpar o cliente.
+                    _ => "Nao conseguimos consultar o mapa agora. Tente de novo em instantes ou marque o ponto no mapa."
+                });
             }
 
-            if (achado == null
-                || !TryParseCoordenada(achado.Latitude, out var latitude)
-                || !TryParseCoordenada(achado.Longitude, out var longitude))
-            {
-                throw BuildValidationException("enderecoEntrega", encontrouAlgo
-                    ? "Nao conseguimos confirmar o ponto exato desse endereco. Confira rua, numero e CEP."
-                    : "Nao encontramos esse endereco no mapa. Confira rua, numero e cidade.");
-            }
-
-            armazenado.Latitude = latitude;
-            armazenado.Longitude = longitude;
+            armazenado.Latitude = achado.Endereco.Latitude;
+            armazenado.Longitude = achado.Endereco.Longitude;
             armazenado.Precisao = "exata";
             return armazenado;
         }
@@ -805,42 +747,16 @@ namespace APIBack.Service
             };
 
             // O primeiro ponto exato vence; se nenhuma busca chegou ao numero, devolve o melhor ponto achado como ponto de partida
-            // do pino (o cliente confirma ou arrasta).
-            GeocodeResultado? aproximado = null;
-            foreach (var (consulta, cep) in MontarConsultasEndereco(armazenado))
-            {
-                GeocodeResultado? achado = null;
-                try
-                {
-                    achado = await _localizacao.GeocodificarAsync(consulta, cep);
-                }
-                catch (Exception)
-                {
-                    // Servico de mapas fora: tenta a proxima; no pior caso o cliente posiciona o pino.
-                }
-
-                if (achado == null) continue;
-                if (achado.Exata)
-                {
-                    aproximado = achado;
-                    resultado.Exata = true;
-                    break;
-                }
-
-                aproximado ??= achado;
-            }
-
-            if (aproximado != null
-                && TryParseCoordenada(aproximado.Latitude, out var latitude)
-                && TryParseCoordenada(aproximado.Longitude, out var longitude))
+            // do pino (o cliente confirma ou arrasta). Sem ponto, o status diz se o endereco nao existe ou se o mapa esta fora.
+            var achado = await APIBack.Service.Endereco.EnderecoLocalizador.ResolverAsync(_localizacao, ParaCanonico(armazenado));
+            resultado.Status = achado.Status;
+            resultado.Mensagem = achado.Mensagem;
+            if (achado.TemPonto)
             {
                 resultado.Encontrado = true;
-                resultado.Latitude = latitude;
-                resultado.Longitude = longitude;
-            }
-            else
-            {
-                resultado.Exata = false;
+                resultado.Exata = achado.Exato;
+                resultado.Latitude = achado.Endereco.Latitude;
+                resultado.Longitude = achado.Endereco.Longitude;
             }
 
             return resultado;
@@ -854,17 +770,23 @@ namespace APIBack.Service
                 estabelecimento.Latitude, estabelecimento.Longitude, estabelecimento.RaioEntregaKm);
             if (erro != null) throw BuildValidationException("latitude", erro);
 
-            var endereco = await _localizacao.GeocodificarReversoAsync(request.Latitude, request.Longitude);
+            var consulta = await _localizacao.ConsultarReversoAsync(request.Latitude, request.Longitude);
+            var endereco = consulta?.Endereco;
+            var status = consulta == null || consulta.Status == "unavailable"
+                ? consulta?.Causa switch
+                {
+                    GeocodeCausa.Configuracao => APIBack.Service.Endereco.ResultadoLocalizacao.Configuracao,
+                    GeocodeCausa.Quota => APIBack.Service.Endereco.ResultadoLocalizacao.Quota,
+                    _ => APIBack.Service.Endereco.ResultadoLocalizacao.Indisponivel
+                }
+                : endereco != null ? APIBack.Service.Endereco.ResultadoLocalizacao.Encontrado : APIBack.Service.Endereco.ResultadoLocalizacao.NaoEncontrado;
             return new CardapioEnderecoDoPontoDto
             {
                 Logradouro = endereco?.Logradouro, Numero = endereco?.Numero, Bairro = endereco?.Bairro,
-                Cidade = endereco?.Cidade, Uf = endereco?.Uf, Cep = endereco?.Cep
+                Cidade = endereco?.Cidade, Uf = endereco?.Uf, Cep = endereco?.Cep,
+                Status = status, Mensagem = APIBack.Service.Endereco.ResultadoLocalizacao.Mensagem(status)
             };
         }
-
-        private static bool TryParseCoordenada(string? texto, out double valor) =>
-            double.TryParse((texto ?? string.Empty).Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out valor)
-            && double.IsFinite(valor);
 
         /// <summary>Texto neutro ao cliente final quando a loja nao pode atender (implantacao, bloqueio, modulo ou cardapio nao publicado). A causa exata aparece so na prontidao do dono.</summary>
         public const string MensagemIndisponivel = "Loja fechada ou indisponível no momento. Tente mais tarde.";
@@ -1021,12 +943,6 @@ namespace APIBack.Service
                 TempoPreparoMin = estabelecimento.TempoPreparoMin
             };
         }
-
-        private static bool PontoValido(double? latitude, double? longitude) =>
-            latitude.HasValue && longitude.HasValue
-            && double.IsFinite(latitude.Value) && double.IsFinite(longitude.Value)
-            && latitude.Value is >= -90 and <= 90 && longitude.Value is >= -180 and <= 180
-            && !(latitude.Value == 0 && longitude.Value == 0);
 
         private static RequestValidationException BuildValidationException(string field, string message)
         {

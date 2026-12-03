@@ -1,6 +1,7 @@
 using System.Text.Json;
 using APIBack.Acontecimentos;
 using APIBack.Security;
+using APIBack.Service;
 using Dapper;
 using Npgsql;
 
@@ -29,15 +30,17 @@ public sealed partial class CaixaService
     {
         if (req.ToleranciaFechamento is { } t && (t < 0 || t > 100_000 || decimal.Round(t, 2) != t))
             throw Invalido("Tolerância: zero ou mais, até 2 casas.");
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var atual = await LerConfig(c, loja);
+        // A virada é a única regra configurável do dia: só as quatro opções (00:00, 03:00, 05:00, 06:00). Reenviar o valor que já está gravado,
+        // mesmo antigo, é aceito (salvar a tolerância não mexe na virada); sem o campo, a virada gravada é preservada.
         TimeSpan? virada = null;
         if (req.ViradaDoDia is { } v)
         {
-            if (!TimeSpan.TryParse(v, out var tv) || tv < TimeSpan.Zero || tv > TimeSpan.FromHours(8) || tv.Seconds != 0)
-                throw Invalido("Virada do dia: um horário entre 00:00 e 08:00.");
-            virada = tv;
+            if (!ViradaOperacional.TryEscolher(v, atual.Virada, out var escolhida))
+                throw new GestaoException("VIRADA_INVALIDA", ViradaOperacional.MensagemOpcoes, 422);
+            virada = escolhida;
         }
-        await using var c = await dataSource.OpenConnectionAsync(ct);
-        var atual = await LerConfig(c, loja);
         await c.ExecuteAsync(@"
 INSERT INTO gestao_caixa_config (estabelecimento_id, tolerancia_fechamento, operador_ve_saldo, virada_do_dia, atualizado_por, atualizado_em)
 VALUES (@loja, @tolerancia, @veSaldo, @virada, @usuario, now())
@@ -74,7 +77,7 @@ ON CONFLICT (estabelecimento_id) DO UPDATE SET tolerancia_fechamento = EXCLUDED.
     }
 
     /// <summary>O que o painel precisa para saber que dia o caixa está rodando e o que impede abrir outro.</summary>
-    public async Task<OperacaoDoCaixa> Operacao(Guid loja, CancellationToken ct)
+    public async Task<OperacaoDoCaixa> Operacao(Guid loja, CancellationToken ct, GestaoPapeis.Acesso? acesso = null)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
         var dia = await DiaEmOperacao(c, loja, ct);
@@ -83,8 +86,15 @@ ON CONFLICT (estabelecimento_id) DO UPDATE SET tolerancia_fechamento = EXCLUDED.
         var config = await LerConfig(c, loja);
         var estado = await EstadoDaLoja(loja, ct);
         var aberta = estado is null || estado.AbertoAgora;
-        return new OperacaoDoCaixa(dia, await HojeDoCalendario(loja, ct), config.ViradaDoDia, situacao, row?.Turno ?? 1, await Pendentes(c, loja),
-            aberta, aberta ? null : estado!.MotivoFechada, aberta ? null : CaixaRegras.MensagemLojaFechada(estado!.MotivoFechada, estado.ProximaAbertura));
+        var pendentes = await Pendentes(c, loja);
+        // Uma leitura só: se o Caixa aberto é de expediente anterior, quanto tempo, quem abriu, a situação financeira e o que dá para fazer.
+        var avaliado = await AvaliarAtraso(c, loja, ct);
+        var atrasado = avaliado is { Atrasado: true } ? await MontarAtrasado(c, loja, avaliado, ct) : null;
+        var prorrogacao = avaliado is null ? null : ParaDto(await ProrrogacaoDoDia(c, loja, avaliado.Row.Dia), avaliado.Fuso);
+        var acoes = acesso is null ? null : MontarAcoes(acesso, situacao, atrasado is not null, dia, aberta, pendentes.Count > 0);
+        return new OperacaoDoCaixa(dia, await HojeDoCalendario(loja, ct), config.ViradaDoDia, situacao, row?.Turno ?? 1, pendentes,
+            aberta, aberta ? null : estado!.MotivoFechada, aberta ? null : CaixaRegras.MensagemLojaFechada(estado!.MotivoFechada, estado.ProximaAbertura),
+            atrasado, prorrogacao, acoes);
     }
 
     public async Task<CaixaDoDia> DecidirFechamento(Guid loja, int usuario, GestaoPapeis.Acesso acesso, DateOnly dia, DecisaoDoFechamentoRequest req,
@@ -170,7 +180,10 @@ UPDATE gestao_caixa_dias SET envio_em = now(), envio_por = @usuario, envio = CAS
         var linha = await c.QuerySingleOrDefaultAsync<(decimal Tolerancia, bool VeSaldo, TimeSpan Virada)?>(
             "SELECT tolerancia_fechamento, operador_ve_saldo, virada_do_dia FROM gestao_caixa_config WHERE estabelecimento_id = @loja", new { loja });
         // Sem configuração: toda diferença vai para o gerente, o operador vê o saldo e o dia vira às 05:00.
-        return linha is { } l ? new ConfigDoCaixa(l.Tolerancia, l.VeSaldo, l.Virada.ToString(@"hh\:mm")) : new ConfigDoCaixa(0m, true);
+        // A virada antiga que não é uma das quatro opções continua valendo e vem marcada como personalizada.
+        return linha is { } l
+            ? new ConfigDoCaixa(l.Tolerancia, l.VeSaldo, ViradaOperacional.Texto(l.Virada), ViradaOperacional.OpcoesTexto, !ViradaOperacional.EhOpcao(l.Virada))
+            : new ConfigDoCaixa(0m, true, ViradaOperacional.Texto(ViradaOperacional.Padrao), ViradaOperacional.OpcoesTexto);
     }
 
     private static EnvioDoFechamento? EnvioDe(DiaRow d)

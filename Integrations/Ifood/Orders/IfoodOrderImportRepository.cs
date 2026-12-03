@@ -1,6 +1,7 @@
 using System.Text.Json;
 using APIBack.Hubs;
 using APIBack.Integrations.Ifood.Events;
+using APIBack.Repository;
 using Dapper;
 using Npgsql;
 
@@ -216,6 +217,9 @@ WHERE id=@Id AND merchant_id=@MerchantId AND estabelecimento_id=@Estabelecimento
 """, new { item.Id, item.MerchantId, item.EstabelecimentoId, item.LeaseId, Recovered = recovered }, transaction, cancellationToken: ct));
         if (completed != 1) throw new IfoodIntegrationException("IFOOD_EVENT_LEASE_LOST", retryable: true);
         await transaction.CommitAsync(ct);
+        // Pedido do iFood já foi aceito pela plataforma: é sempre importado, com a loja aberta ou fechada (não passa pela trava de loja
+        // fechada, que vale para pedido novo criado pela loja). O vínculo com o expediente usa a hora em que o cliente fez o pedido.
+        if (!existing.HasValue) await PedidoDiaOperacional.GravarAsync(_source, item.EstabelecimentoId, pedido, order.CreatedAtUtc, _logger, ct);
         await RegisterItemLinksAsync(item, order, created: !existing.HasValue, ct);
         return pedido;
     });

@@ -71,23 +71,27 @@ namespace APIBack.Service
 
             var tz = EncerramentoRules.ResolveTimeZone(await _tracking.GetEstablishmentTimezoneAsync(estabelecimentoId));
             var hoje = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(agoraUtc, tz).DateTime);
-            var fechamentos = new Dictionary<DateOnly, TimeSpan?>();
-            for (var recuo = 0; recuo <= 3; recuo++)
-            {
-                var dia = hoje.AddDays(-recuo);
-                fechamentos[dia] = await _horarios.ObterHoraFechamentoAsync(estabelecimentoId, dia);
-            }
+            // O fim REAL de cada expediente (o que vira a meia-noite fecha no dia seguinte) e a excecao de cada data valem,
+            // nao so a hora de fechamento colada na data consultada.
+            var semana = await _horarios.ObterSemanaAsync(estabelecimentoId, hoje.AddDays(-4), hoje);
 
-            var corte = EncerramentoRules.UltimoFechamentoElegivel(
-                dia => fechamentos.TryGetValue(dia, out var hora) ? hora : null, agoraUtc, tz, settings.Horas);
+            var corte = ExpedienteRegras.UltimoFechamentoElegivel(dia => HorarioRegras.DiaEfetivo(semana, dia), agoraUtc, tz, settings.Horas);
             if (corte is null) return result;
 
+            // So encerra o que sobrou de expediente que ja acabou: com a loja dentro de um expediente em andamento nenhum pedido dele
+            // e tocado, mesmo que tenha sido feito antes do ultimo fechamento (ex.: abertura antecipada ou prorrogacao).
+            var agoraLocal = TimeZoneInfo.ConvertTime(agoraUtc, tz).DateTime;
+            var emAndamento = ExpedienteRegras.Atual(semana, agoraLocal);
             var candidatos = (await _queue.ListOpenOrdersForEncerramentoAsync(estabelecimentoId))
                 .Where(c => EncerramentoRules.PertenceAoExpedienteEncerrado(c.FeitoEmUtc, corte.Value))
+                .Where(c => emAndamento is null || c.FeitoEmUtc is not { } feito || feito < ParaUtc(emAndamento.InicioLocal, tz))
                 .ToList();
             await EncerrarAsync(estabelecimentoId, candidatos.Select(c => c.Id), EncerramentoRules.MotivoExpediente, null, result);
             return result;
         }
+
+        private static DateTimeOffset ParaUtc(DateTime local, TimeZoneInfo tz) =>
+            new(TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), tz), TimeSpan.Zero);
 
         /// <summary>O atendente encerrou o expediente: todo pedido ainda em aberto e encerrado agora.</summary>
         public async Task<EncerramentoResultDto> EncerrarExpedienteAgoraAsync(Guid estabelecimentoId, int actorUserId)

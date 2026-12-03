@@ -693,6 +693,8 @@ public sealed class SessaoService(MesasComandos comandos, IEnumerable<IMesasSess
 
     private static async Task<SessaoAberta> AbrirSessao(MesasOperacao op, MesaTravada m, Guid? garcomId, string tipo, int anonimos, Guid? reservaId)
     {
+        // Toda sessao nova (abrir, sentar na mesa livre, juntar) e pedido novo: loja fechada nao recebe.
+        await op.ExigirLojaAberta();
         var id = Guid.NewGuid();
         var qr = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
         await op.C.ExecuteAsync(op.Sql("""

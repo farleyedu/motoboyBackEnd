@@ -23,6 +23,12 @@ namespace APIBack.Repository.Interface
         /// <summary>Hora de fechamento (local) de um dia, considerando as excecoes pontuais. Null = fechado nesse dia
         /// ou sem horario cadastrado (nesse caso nao ha fechamento a esperar).</summary>
         Task<TimeSpan?> ObterHoraFechamentoAsync(Guid estabelecimentoId, DateOnly dia);
+        /// <summary>
+        /// Grade semanal e excecoes entre duas datas (inclusive), no modelo da regra unica; nulo = tabelas de horario ausentes. Quem precisa do
+        /// fim REAL de cada turno (inclusive o que vira a meia-noite) le por aqui, nao por <see cref="ObterHoraFechamentoAsync"/>.
+        /// </summary>
+        Task<APIBack.Service.HorarioSemana?> ObterSemanaAsync(Guid estabelecimentoId, DateOnly de, DateOnly ate) =>
+            Task.FromResult<APIBack.Service.HorarioSemana?>(null);
         Task<IReadOnlyList<HorarioEspecialDto>> ListarEspeciaisAsync(Guid estabelecimentoId);
         Task<HorarioEspecialDto> SalvarEspecialAsync(Guid estabelecimentoId, SalvarHorarioEspecialRequest request);
         Task<bool> ExcluirEspecialAsync(Guid estabelecimentoId, long id);

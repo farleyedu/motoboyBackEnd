@@ -99,6 +99,8 @@ namespace APIBack.DTOs.Delivery
         public string? De { get; set; }
         /// <summary>AAAA-MM-DD (inclusive).</summary>
         public string? Ate { get; set; }
+        /// <summary>AAAA-MM-DD: pedidos do dia operacional (expediente), inclusive os feitos depois da meia-noite. Combina com os demais filtros; ignora De/Ate.</summary>
+        public string? DiaOperacional { get; set; }
         /// <summary>Numero do pedido, nome, telefone, endereco ou bairro.</summary>
         public string? Busca { get; set; }
         /// <summary>Pedidos da conversa: ligados a ela ou feitos pelo telefone do cliente dela (Fase 5).</summary>

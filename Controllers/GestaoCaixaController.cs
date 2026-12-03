@@ -29,7 +29,20 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
 
     /// <summary>Que dia o caixa está rodando (dia em operação, virada, turno) e os fechamentos que impedem abrir outro.</summary>
     [HttpGet("operacao")]
-    public Task<IActionResult> Operacao(CancellationToken ct) => Run(false, async (loja, _, _) => await service.Operacao(loja, ct));
+    public Task<IActionResult> Operacao(CancellationToken ct) => Run(false, async (loja, _, acesso) => await service.Operacao(loja, ct, acesso));
+
+    /// <summary>
+    /// Prorroga o expediente do caixa aberto (<c>ate</c> em hora local, "AAAA-MM-DDTHH:mm"). Só o gerente, com justificativa e prazo; caixa que já
+    /// passou do expediente → 409 <c>PRORROGACAO_NAO_PERMITIDA</c>. Repetir o mesmo pedido devolve a prorrogação que já vale.
+    /// </summary>
+    [HttpPost("prorrogacoes")]
+    public Task<IActionResult> Prorrogar([FromBody] ProrrogarCaixaRequest? req, CancellationToken ct) => Run(true, async (loja, usuario, acesso) =>
+        await service.Prorrogar(loja, usuario, acesso, req ?? throw Vazio(), ct));
+
+    /// <summary>Fecha com conferência o caixa de expediente anterior (contagem às cegas, aprovação do gerente como no fechamento) e registra o motivo do atraso.</summary>
+    [HttpPost("dias/{dia}/regularizar")]
+    public Task<IActionResult> Regularizar(DateOnly dia, [FromBody] RegularizarCaixaRequest? req, CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>
+        await service.Regularizar(loja, usuario, acesso, (req ?? throw Vazio()) with { Dia = dia }, ct));
 
     [HttpPost("abrir")]
     public Task<IActionResult> Abrir([FromBody] AbrirCaixaRequest? req, CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>
@@ -181,6 +194,8 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         var pagaDepois = !concluir && string.IsNullOrWhiteSpace(r.Forma);
         var tipoPagamento = pagaDepois ? null : BalcaoRegras.TipoPagamento(r.Forma);
         var recebido = pagaDepois ? null : BalcaoRegras.ValorRecebido(r.Forma!, r.ValorRecebido);
+        // Venda nova não entra em caixa de expediente que já passou: antes de criar o pedido, o servidor recusa (CAIXA_ATRASADO).
+        await service.ExigirNaoAtrasado(loja, ct);
         var hoje = await service.Hoje(loja, ct);
         if (r.Dia != hoje) throw new GestaoException("CAMPO_INVALIDO", "O caixa registra só o dia de hoje.", 422);
         var diaAtual = await service.CarregarDia(loja, hoje, ct);
