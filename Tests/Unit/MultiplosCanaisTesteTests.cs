@@ -205,6 +205,119 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
+        public async Task Corrigir_telefone_e_id_zera_a_verificacao_e_grava_a_identidade_nova()
+        {
+            var f = new Fixture();
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+            f.Canais.Setup(c => c.ObterAsync(canal.Id)).ReturnsAsync(canal);
+
+            await f.Build().AtualizarTesteAsync(Gestao, canal.Id,
+                new CanalTesteAtualizacao(null, null, null, null, null, null, "821317791056999", "(34) 9821-8242"));
+
+            f.Canais.Verify(c => c.AplicarTesteAsync(It.Is<AlteracaoTeste>(a =>
+                a.CanalId == canal.Id && a.PhoneNumberId == "821317791056999" && a.NumeroE164 == "+553498218242"
+                && a.Acao == "teste_identidade_alterada" && a.Destino == null)), Times.Once);
+        }
+
+        [Fact]
+        public async Task Corrigir_identidade_so_envia_o_que_mudou()
+        {
+            var f = new Fixture();
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+            f.Canais.Setup(c => c.ObterAsync(canal.Id)).ReturnsAsync(canal);
+
+            await f.Build().AtualizarTesteAsync(Gestao, canal.Id,
+                new CanalTesteAtualizacao("novo", null, null, null, null, null, "821317791056700", "+5534998218242"));
+
+            f.Canais.Verify(c => c.AplicarTesteAsync(It.Is<AlteracaoTeste>(a =>
+                a.PhoneNumberId == null && a.NumeroE164 == null && a.Acao == "teste_atualizado")), Times.Once);
+        }
+
+        [Fact]
+        public async Task Corrigir_identidade_para_valor_de_outro_numero_da_conflito_e_nao_grava()
+        {
+            var f = new Fixture();
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+            var outro = Canal(LojaB, "821317791056701", "+5534990000001", false, teste: true);
+            f.Canais.Setup(c => c.ObterAsync(canal.Id)).ReturnsAsync(canal);
+            f.Canais.Setup(c => c.ObterPorPhoneNumberIdAsync("821317791056701")).ReturnsAsync(outro);
+
+            var erro = await Assert.ThrowsAsync<CanalConflitoException>(() => f.Build().AtualizarTesteAsync(Gestao, canal.Id,
+                new CanalTesteAtualizacao(null, null, null, null, null, null, "821317791056701", null)));
+
+            Assert.Equal("phoneNumberId", erro.Campo);
+            f.Canais.Verify(c => c.AplicarTesteAsync(It.IsAny<AlteracaoTeste>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Corrigir_identidade_invalida_e_ativar_na_mesma_chamada_sao_recusados()
+        {
+            var f = new Fixture();
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+            canal.VerificadoEm = DateTime.UtcNow;
+            f.Canais.Setup(c => c.ObterAsync(canal.Id)).ReturnsAsync(canal);
+
+            await Assert.ThrowsAsync<RequestValidationException>(() => f.Build().AtualizarTesteAsync(Gestao, canal.Id,
+                new CanalTesteAtualizacao(null, null, null, null, null, null, "34998218242", null)));
+            await Assert.ThrowsAsync<RequestValidationException>(() => f.Build().AtualizarTesteAsync(Gestao, canal.Id,
+                new CanalTesteAtualizacao(null, null, null, null, null, null, null, "123")));
+            await Assert.ThrowsAsync<RequestValidationException>(() => f.Build().AtualizarTesteAsync(Gestao, canal.Id,
+                new CanalTesteAtualizacao(null, StatusCanal.Ativo, null, null, null, null, "821317791056999", null)));
+            f.Canais.Verify(c => c.AplicarTesteAsync(It.IsAny<AlteracaoTeste>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Sem_token_proprio_o_diagnostico_diz_que_usou_o_token_da_zippy()
+        {
+            var f = new Fixture();
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+            f.Canais.Setup(c => c.ObterAsync(canal.Id)).ReturnsAsync(canal);
+            f.Verificador.Setup(v => v.VerificarAsync(canal)).ReturnsAsync(new VerificacaoCanal(true, "ok", "+553498218242", "Zippy"));
+
+            var r = await f.Build().VerificarTesteAsync(Gestao, canal.Id);
+
+            Assert.True(r.Credenciais);
+            Assert.True(r.UsaTokenGlobal);
+        }
+
+        [Fact]
+        public async Task Sem_token_proprio_e_sem_token_global_nao_ha_credencial()
+        {
+            var f = new Fixture();
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+            f.Canais.Setup(c => c.ObterAsync(canal.Id)).ReturnsAsync(canal);
+            f.Verificador.Setup(v => v.VerificarAsync(canal)).ReturnsAsync(new VerificacaoCanal(false, "sem token global", null, null, WhatsappCodigos.TokenGlobalAusente));
+
+            var r = await f.Build().VerificarTesteAsync(Gestao, canal.Id);
+
+            Assert.False(r.Credenciais);
+            Assert.False(r.UsaTokenGlobal);
+        }
+
+        [Fact]
+        public void Celular_brasileiro_com_e_sem_o_nove_e_o_mesmo_numero()
+        {
+            Assert.True(AtendimentoRegras.MesmoNumero("+5534998218242", "+55 34 9821-8242"));
+            Assert.True(AtendimentoRegras.MesmoNumero("553498218242", "5534998218242"));
+            Assert.False(AtendimentoRegras.MesmoNumero("+5534998218242", "+5534998218243"));
+            Assert.False(AtendimentoRegras.MesmoNumero("+553432218242", "+5534932218242")); // fixo (comeca em 3) nao ganha 9
+            Assert.False(AtendimentoRegras.MesmoNumero("", "5534998218242"));
+        }
+
+        [Fact]
+        public void Diagnostico_nao_acusa_divergencia_so_pelo_nove_do_celular()
+        {
+            var canal = Canal(LojaA, "821317791056700", "+5534998218242", false, teste: true);
+
+            var igual = CanalVerificador.Avaliar(canal, 200, "{\"display_phone_number\":\"+55 34 9821-8242\",\"verified_name\":\"ZippyGo\"}");
+            var outro = CanalVerificador.Avaliar(canal, 200, "{\"display_phone_number\":\"+55 34 9999-0000\",\"verified_name\":\"X\"}");
+
+            Assert.True(igual.Ok);
+            Assert.False(outro.Ok);
+            Assert.Equal("phoneNumberId", outro.Campo);
+        }
+
+        [Fact]
         public async Task Contrato_antigo_aponta_para_o_principal()
         {
             var f = new Fixture();

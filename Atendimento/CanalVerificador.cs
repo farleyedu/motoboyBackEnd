@@ -136,7 +136,8 @@ namespace APIBack.Atendimento
                     var digitosMeta = Digitos(numero);
                     var digitosCadastro = Digitos(canal.NumeroE164);
 
-                    if (digitosMeta.Length > 0 && digitosCadastro.Length > 0 && digitosMeta != digitosCadastro)
+                    // O 9 do celular brasileiro (5534998218242 x 553498218242) e a mesma linha: nao e divergencia.
+                    if (digitosMeta.Length > 0 && digitosCadastro.Length > 0 && !AtendimentoRegras.MesmoNumero(digitosMeta, digitosCadastro))
                     {
                         return new VerificacaoCanal(false,
                             $"O ID da Meta pertence ao numero {numero}, mas o cadastro diz {canal.NumeroE164}. Corrija o ID ou o telefone.", numero, nome,

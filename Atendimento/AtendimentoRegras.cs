@@ -20,6 +20,34 @@ namespace APIBack.Atendimento
         /// <summary>Telefone no formato +DDI DDD numero, ou null quando nao da para entender o numero.</summary>
         public static string? NormalizarNumero(string? numero) => PhoneKey.ToE164(numero);
 
+        /// <summary>
+        /// Os digitos do celular brasileiro nas duas formas que a Meta e o WhatsApp usam para a mesma linha: com e sem o 9 depois do DDD
+        /// (5534998218242 e 553498218242); so celular, que depois do 9 comeca em 6 a 9. Sempre inclui o proprio valor. Fixo e numero de fora do Brasil voltam so com o proprio valor.
+        /// </summary>
+        public static IReadOnlyList<string> VariantesDoNumero(string? valor)
+        {
+            var digitos = new string((valor ?? string.Empty).Where(char.IsDigit).ToArray());
+            if (digitos.Length == 0) return Array.Empty<string>();
+
+            var variantes = new List<string> { digitos };
+            if (digitos.StartsWith("55", StringComparison.Ordinal))
+            {
+                // 55 + DDD (2) + 9 + 8 digitos: forma atual.
+                if (digitos.Length == 13 && digitos[4] == '9' && digitos[5] is >= '6' and <= '9') variantes.Add(digitos.Remove(4, 1));
+                // 55 + DDD (2) + 8 digitos de celular (comeca em 6 a 9): forma antiga, sem o 9.
+                else if (digitos.Length == 12 && digitos[4] is >= '6' and <= '9') variantes.Add(digitos.Insert(4, "9"));
+            }
+
+            return variantes;
+        }
+
+        /// <summary>Mesmo telefone, ignorando formatacao e o 9 do celular brasileiro. Vazio nunca bate com nada.</summary>
+        public static bool MesmoNumero(string? a, string? b)
+        {
+            var va = VariantesDoNumero(a);
+            return va.Count > 0 && VariantesDoNumero(b).Any(va.Contains);
+        }
+
         /// <summary>Erros de campo para o cadastro de um numero (vazio = valido). Chaves no formato da API.</summary>
         public static Dictionary<string, List<string>> ValidarCanal(string? phoneNumberId, string? numero, string? modo)
         {

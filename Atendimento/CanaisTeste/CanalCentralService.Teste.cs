@@ -95,7 +95,27 @@ namespace APIBack.Atendimento
 
             if (request.EstabelecimentoId == Guid.Empty) throw new ArgumentException("Informe um estabelecimento valido.");
 
+            // Telefone e Phone Number ID: so o que mudou de verdade conta. Validar e conferir duplicidade contra os OUTROS numeros.
+            var novoPid = string.IsNullOrWhiteSpace(request.PhoneNumberId) ? null : request.PhoneNumberId.Trim();
+            if (novoPid == canal.PhoneNumberId) novoPid = null;
+            var novoNumero = string.IsNullOrWhiteSpace(request.Numero) ? null : AtendimentoRegras.NormalizarNumero(request.Numero);
+            if (!string.IsNullOrWhiteSpace(request.Numero) && novoNumero == null)
+            {
+                throw new RequestValidationException("Dados invalidos.", new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["numero"] = new List<string> { "Numero invalido. Use DDI + DDD + numero, por exemplo 5534991480112." }
+                });
+            }
+
+            if (novoNumero == canal.NumeroE164) novoNumero = null;
+            var identidade = novoPid != null || novoNumero != null;
+
             var erros = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            if (novoPid != null && !AtendimentoRegras.PhoneNumberIdValido(novoPid))
+            {
+                Erro(erros, "phoneNumberId", "O ID da Meta tem so digitos e uns 15 numeros. Isso parece um telefone: o telefone vai no outro campo.");
+            }
+
             var token = CifrarToken(request.Token, erros);
             var moveu = request.EstabelecimentoId.HasValue && request.EstabelecimentoId.Value != canal.IdEstabelecimento;
             if (moveu) await ExigirLojaAsync(request.EstabelecimentoId!.Value);
@@ -105,8 +125,8 @@ namespace APIBack.Atendimento
                 Erro(erros, "estabelecimentoId", "Para usar o numero na Gestao, escolha a loja de Gestao pelo ID: ela nunca e inferida.");
             }
 
-            // Ativar exige a Meta ter confirmado este destino e estas credenciais; mover ou trocar o token zera a verificacao.
-            if (request.Status == StatusCanal.Ativo && (moveu || token != null || canal.VerificadoEm == null))
+            // Ativar exige a Meta ter confirmado este destino e estas credenciais; mover, trocar o token, o telefone ou o ID zera a verificacao.
+            if (request.Status == StatusCanal.Ativo && (moveu || token != null || identidade || canal.VerificadoEm == null))
             {
                 Erro(erros, "status", "Verifique o numero na Meta antes de ativar.");
             }
@@ -123,21 +143,25 @@ namespace APIBack.Atendimento
 
             if (erros.Count > 0) throw new RequestValidationException("Dados invalidos.", erros);
 
+            if (identidade) await ExigirIdentidadeLivreAsync(canal.Id, novoPid, novoNumero);
+
             var servicos = moveu ? await ServicosAtivosAsync(request.EstabelecimentoId!.Value) : null;
             if (moveu) await _catalogo.GarantirModulosAsync(request.EstabelecimentoId!.Value, new[] { ModuloWhatsapp });
 
             var nome = string.IsNullOrWhiteSpace(request.Nome) ? null : request.Nome.Trim();
-            var acao = moveu ? "teste_destino_alterado" : "teste_atualizado";
+            var acao = moveu ? "teste_destino_alterado" : identidade ? "teste_identidade_alterada" : "teste_atualizado";
             var detalhe = JsonSerializer.Serialize(new
             {
-                nome, status = request.Status, finalidade, principal = request.Principal, tokenNovo = token != null, destinoAnterior = canal.IdEstabelecimento
+                nome, status = request.Status, finalidade, principal = request.Principal, tokenNovo = token != null, destinoAnterior = canal.IdEstabelecimento,
+                phoneNumberIdAnterior = novoPid != null ? canal.PhoneNumberId : null, numeroAnterior = novoNumero != null ? canal.NumeroE164 : null,
+                numero = novoNumero
             });
 
             try
             {
                 await _canais.AplicarTesteAsync(new AlteracaoTeste(
                     id, acao, ator.UsuarioId, nome, request.Status, moveu ? request.EstabelecimentoId : null, servicos, finalidade,
-                    request.Principal == true ? true : (bool?)null, token, detalhe));
+                    request.Principal == true ? true : (bool?)null, token, detalhe, novoPid, novoNumero));
             }
             catch (CanalConflitoException ex)
             {
@@ -150,6 +174,20 @@ namespace APIBack.Atendimento
             return VerTeste(await _canais.ObterAsync(id) ?? canal);
         }
 
+        /// <summary>O ID da Meta e o telefone sao unicos entre todos os numeros: outro canal com o mesmo valor barra a troca (409).</summary>
+        private async Task ExigirIdentidadeLivreAsync(Guid canalId, string? phoneNumberId, string? numero)
+        {
+            var porId = phoneNumberId == null ? null : await _canais.ObterPorPhoneNumberIdAsync(phoneNumberId);
+            var porNumero = numero == null ? null : await _canais.ObterPorNumeroAsync(numero.TrimStart('+'));
+            var dono = porId is { } a && a.Id != canalId ? a : porNumero is { } b && b.Id != canalId ? b : null;
+            if (dono == null) return;
+
+            var campo = dono == porId ? "phoneNumberId" : "numero";
+            throw dono.DeTeste
+                ? new CanalConflitoException(campo, "Este numero ja esta cadastrado em outro numero de teste.")
+                : new CanalConflitoException(campo, "Este numero ja pertence a uma loja e nao pode ser numero de teste.");
+        }
+
         public async Task<CanalTesteVerificacao> VerificarTesteAsync(AtendimentoAtor ator, Guid id)
         {
             ExigirGestao(ator);
@@ -160,9 +198,12 @@ namespace APIBack.Atendimento
             var atual = await _canais.ObterAsync(id) ?? canal;
             await _canais.RegistrarAuditoriaAsync(id, "teste_verificado", atual.IdEstabelecimento, null, ator.UsuarioId,
                 JsonSerializer.Serialize(new { ok = resultado.Ok, codigo = resultado.Codigo }));
+            // Sem token proprio a consulta usa o global da Zippy; so nao ha credencial se ele tambem faltar.
+            var tokenGlobalAusente = resultado.Codigo == WhatsappCodigos.TokenGlobalAusente;
+            var usaGlobal = !atual.TemToken && !tokenGlobalAusente;
             return new CanalTesteVerificacao(
                 resultado.Ok, resultado.Mensagem, resultado.NumeroNaMeta, resultado.NomeVerificado, resultado.Codigo, resultado.Campo,
-                atual.TemToken, WebhookEstado.NaoAplicavel, VerTeste(atual));
+                atual.TemToken || usaGlobal, WebhookEstado.NaoAplicavel, VerTeste(atual), usaGlobal);
         }
 
         private async Task<CanalWhatsapp> ObterTesteOuFalharAsync(Guid id)

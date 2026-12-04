@@ -10,9 +10,12 @@ namespace APIBack.Atendimento
     public sealed record CanalTesteRequest(
         string? PhoneNumberId, string? Numero, string? Token, string? Nome, Guid EstabelecimentoId, string? Finalidade, bool? Principal);
 
-    /// <summary>Campos nulos nao mudam. Trocar <c>EstabelecimentoId</c> move o numero e exige verificar de novo.</summary>
+    /// <summary>
+    /// Campos nulos nao mudam. Trocar <c>EstabelecimentoId</c>, <c>PhoneNumberId</c>, <c>Numero</c> ou <c>Token</c> exige verificar de novo.
+    /// </summary>
     public sealed record CanalTesteAtualizacao(
-        string? Nome, string? Status, Guid? EstabelecimentoId, string? Finalidade, bool? Principal, string? Token);
+        string? Nome, string? Status, Guid? EstabelecimentoId, string? Finalidade, bool? Principal, string? Token,
+        string? PhoneNumberId = null, string? Numero = null);
 
     public sealed record CanalTesteView(
         Guid Id, Guid EstabelecimentoId, string PhoneNumberId, string Numero, string? Nome, string Status, bool Principal, string Finalidade,
@@ -20,15 +23,16 @@ namespace APIBack.Atendimento
         IReadOnlyList<string> Servicos, string Webhook);
 
     /// <param name="Credenciais">Ha token para falar com a Meta (do numero, ou o global da Zippy).</param>
+    /// <param name="UsaTokenGlobal">O numero nao tem token proprio e a consulta usou o token global da Zippy.</param>
     /// <param name="Webhook">Numeros de teste recebem pelo webhook global da Zippy (/wa/webhook); nao tem URL propria.</param>
     public sealed record CanalTesteVerificacao(
         bool Ok, string Mensagem, string? NumeroNaMeta, string? NomeVerificado, string? Codigo, string? Campo,
-        bool Credenciais, string Webhook, CanalTesteView Canal);
+        bool Credenciais, string Webhook, CanalTesteView Canal, bool UsaTokenGlobal = false);
 
     /// <summary>Alteracao de um numero de teste aplicada numa unica transacao (destino, servicos, principal e auditoria juntos).</summary>
     public sealed record AlteracaoTeste(
         Guid CanalId, string Acao, int UsuarioId, string? Nome, string? Status, Guid? Destino, IReadOnlyCollection<string>? Servicos,
-        string? Finalidade, bool? Principal, string? TokenCifrado, string? DetalheJson);
+        string? Finalidade, bool? Principal, string? TokenCifrado, string? DetalheJson, string? PhoneNumberId = null, string? NumeroE164 = null);
 
     public interface ICanaisTesteService
     {

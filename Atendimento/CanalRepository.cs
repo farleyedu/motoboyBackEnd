@@ -127,7 +127,9 @@ namespace APIBack.Atendimento
         public async Task<CanalWhatsapp?> ObterPorNumeroAsync(string digitos)
         {
             await using var connection = new NpgsqlConnection(_connectionString);
-            return await ObterUmAsync(connection, "WHERE numero_e164 = @Numero", new { Numero = "+" + digitos });
+            // Com e sem o 9 do celular brasileiro: a Meta manda o telefone de uma forma e o cadastro pode ter a outra.
+            var numeros = AtendimentoRegras.VariantesDoNumero(digitos).Select(d => "+" + d).ToArray();
+            return await ObterUmAsync(connection, "WHERE numero_e164 = ANY(@Numeros) ORDER BY (numero_e164 = @Exato) DESC", new { Numeros = numeros, Exato = "+" + digitos });
         }
 
         public async Task<CanalWhatsapp?> ObterPorPhoneNumberIdAsync(string phoneNumberId)
@@ -291,11 +293,16 @@ UPDATE canal_whatsapp
        finalidade_teste = COALESCE(@Finalidade, finalidade_teste),
        central = COALESCE(@Principal, central),
        token_cifrado = COALESCE(@Token, token_cifrado),
-       status = CASE WHEN @Moveu OR @Token IS NOT NULL THEN COALESCE(@Status, 'configurando') ELSE COALESCE(@Status, status) END,
-       verificado_em = CASE WHEN @Moveu OR @Token IS NOT NULL THEN NULL ELSE verificado_em END,
+       phone_number_id = COALESCE(@PhoneNumberId, phone_number_id),
+       numero_e164 = COALESCE(@NumeroE164, numero_e164),
+       status = CASE WHEN @Moveu OR @Token IS NOT NULL OR @Identidade THEN COALESCE(@Status, 'configurando') ELSE COALESCE(@Status, status) END,
+       verificado_em = CASE WHEN @Moveu OR @Token IS NOT NULL OR @Identidade THEN NULL ELSE verificado_em END,
+       ultimo_erro = CASE WHEN @Identidade THEN NULL ELSE ultimo_erro END,
+       ultimo_erro_em = CASE WHEN @Identidade THEN NULL ELSE ultimo_erro_em END,
        updated_at_utc = NOW()
  WHERE id = @Id;",
-                    new { Id = a.CanalId, a.Destino, a.Nome, a.Finalidade, a.Principal, Token = a.TokenCifrado, Moveu = moveu, a.Status }, tx);
+                    new { Id = a.CanalId, a.Destino, a.Nome, a.Finalidade, a.Principal, Token = a.TokenCifrado, Moveu = moveu, a.Status,
+                        a.PhoneNumberId, a.NumeroE164, Identidade = a.PhoneNumberId != null || a.NumeroE164 != null }, tx);
 
                 await connection.ExecuteAsync(@"
 INSERT INTO canal_whatsapp_auditoria (id_canal, acao, id_estabelecimento_origem, id_estabelecimento_destino, usuario_id, detalhe)
