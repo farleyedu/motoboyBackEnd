@@ -18,7 +18,18 @@ namespace APIBack.Atendimento
             && phoneNumberId.Trim().Length > MaxDigitosDeTelefone;
 
         /// <summary>Telefone no formato +DDI DDD numero, ou null quando nao da para entender o numero.</summary>
-        public static string? NormalizarNumero(string? numero) => PhoneKey.ToE164(numero);
+        /// <remarks>
+        /// Numero do CANAL (a linha da loja): fica exatamente como a Meta o mostra, com ou sem o 9. Nao usa o E.164 canonico do
+        /// cliente (PhoneKey.ToE164), que acrescenta o 9; as duas formas da linha sao tratadas em `VariantesDoNumero`.
+        /// </remarks>
+        public static string? NormalizarNumero(string? numero)
+        {
+            if (string.IsNullOrWhiteSpace(numero)) return null;
+            var digits = new string(numero.Where(char.IsDigit).ToArray());
+            if ((digits.StartsWith("55") && digits.Length is 12 or 13)) return "+" + digits;
+            if (digits.Length is 10 or 11) return "+55" + digits;
+            return null;
+        }
 
         /// <summary>
         /// Os digitos do celular brasileiro nas duas formas que a Meta e o WhatsApp usam para a mesma linha: com e sem o 9 depois do DDD

@@ -50,8 +50,8 @@ motivo AS Motivo, versao AS Versao";
         {
             await using var cx = await _db.OpenConnectionAsync();
             var rows = await cx.QueryAsync<UsuarioIdentidade>(
-                "SELECT id AS Id, telefone_e164 AS TelefoneE164, TRUE AS Ativo FROM usuario WHERE telefone_e164 = @Tel AND deleted_at IS NULL",
-                new { Tel = telefoneE164 });
+                "SELECT id AS Id, telefone_e164 AS TelefoneE164, TRUE AS Ativo FROM usuario WHERE telefone_e164 = ANY(@Tels) AND deleted_at IS NULL",
+                new { Tels = APIBack.Automation.Helpers.TelefoneHelper.Variantes(telefoneE164) });
             return rows.ToList();
         }
 
@@ -75,8 +75,8 @@ motivo AS Motivo, versao AS Versao";
         {
             await using var cx = await _db.OpenConnectionAsync();
             return await cx.QueryFirstOrDefaultAsync<VinculoWhatsapp>(
-                $"SELECT {ColunasVinculo} FROM usuario_whatsapp_vinculo WHERE telefone_e164 = @Tel AND estado IN ('pendente', 'verificado') LIMIT 1",
-                new { Tel = telefoneE164 });
+                $"SELECT {ColunasVinculo} FROM usuario_whatsapp_vinculo WHERE telefone_e164 = ANY(@Tels) AND estado IN ('pendente', 'verificado') LIMIT 1",
+                new { Tels = APIBack.Automation.Helpers.TelefoneHelper.Variantes(telefoneE164) });
         }
 
         public async Task<bool> ExisteContatoCrmAsync(string telefoneE164)

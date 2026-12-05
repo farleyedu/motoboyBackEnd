@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using APIBack.Automation.Helpers;
 using APIBack.DTOs.Clientes;
 using APIBack.Repository.Interface;
 using APIBack.Service;
@@ -88,9 +89,9 @@ namespace APIBack.Repository
                 // COMPLETA a linha em vez de duplicar, e reativa um cliente excluido antes.
                 var existing = await connection.QueryFirstOrDefaultAsync<(Guid Id, bool Ativo, string? Nome)?>(@"
 SELECT id, ativo, nome FROM clientes
- WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = @Telefone
- ORDER BY ativo DESC, data_criacao
- LIMIT 1;", new { EstabelecimentoId = estabelecimentoId, Telefone = input.TelefoneE164 }, transaction);
+ WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = ANY(@Telefones)
+ ORDER BY (telefone_e164 = @Telefone) DESC, ativo DESC, data_criacao
+ LIMIT 1;", new { EstabelecimentoId = estabelecimentoId, Telefone = input.TelefoneE164, Telefones = TelefoneHelper.Variantes(input.TelefoneE164) }, transaction);
 
                 if (existing is { Ativo: true } && !string.IsNullOrWhiteSpace(existing.Value.Nome))
                 {
@@ -102,7 +103,7 @@ SELECT id, ativo, nome FROM clientes
                 {
                     saved = await connection.QuerySingleAsync<ClienteDto>($@"
 UPDATE clientes
-   SET nome = @Nome, email = @Email, observacoes = @Observacoes, cep = @Cep, logradouro = @Logradouro,
+   SET nome = @Nome, telefone_e164 = @Telefone, email = @Email, observacoes = @Observacoes, cep = @Cep, logradouro = @Logradouro,
        numero = @Numero, complemento = @Complemento, bairro = @Bairro, cidade = @Cidade, uf = @Uf,
        latitude = @Latitude, longitude = @Longitude, simulado = @Simulado, avatar = @Avatar, cpf = @Cpf,
        data_nascimento = @DataNascimento::date, referencia = @Referencia, canal_preferido = @CanalPreferido,
@@ -152,9 +153,9 @@ RETURNING{Columns};", Parameters(estabelecimentoId, Guid.NewGuid(), input, actor
                 var taken = await connection.ExecuteScalarAsync<bool>(@"
 SELECT EXISTS (
     SELECT 1 FROM clientes
-     WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = @Telefone AND id <> @Id
+     WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = ANY(@Telefones) AND id <> @Id
        AND ativo = TRUE AND COALESCE(btrim(nome), '') <> '');",
-                    new { EstabelecimentoId = estabelecimentoId, Telefone = input.TelefoneE164, Id = clienteId }, transaction);
+                    new { EstabelecimentoId = estabelecimentoId, Telefones = TelefoneHelper.Variantes(input.TelefoneE164), Id = clienteId }, transaction);
                 if (taken) throw PhoneTaken();
 
                 var saved = await connection.QuerySingleOrDefaultAsync<ClienteDto>($@"
@@ -186,8 +187,8 @@ SELECT EXISTS (
     SELECT 1
       FROM clientes c
       JOIN pedido p ON p.id_estabelecimento = c.id_estabelecimento
-       AND RIGHT(regexp_replace(COALESCE(p.telefone_cliente::text, ''), '\D', '', 'g'), 10)
-         = RIGHT(regexp_replace(COALESCE(c.telefone_e164, ''), '\D', '', 'g'), 10)
+       AND RIGHT(regexp_replace(COALESCE(p.telefone_cliente::text, ''), '\D', '', 'g'), 8)
+         = RIGHT(regexp_replace(COALESCE(c.telefone_e164, ''), '\D', '', 'g'), 8)
      WHERE c.id = @Id AND c.id_estabelecimento = @EstabelecimentoId
        AND COALESCE(p.status_pedido, 1) IN (1, 2, 5, 6));",
                 new { Id = clienteId, EstabelecimentoId = estabelecimentoId });
@@ -210,8 +211,8 @@ UPDATE clientes SET ativo = FALSE, data_atualizacao = NOW()
 
             await using var connection = await _dataSource.OpenConnectionAsync();
             return await connection.QuerySingleOrDefaultAsync<ClienteDto>(
-                $"SELECT{Columns} FROM clientes WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = @Telefone AND ativo = TRUE LIMIT 1;",
-                new { EstabelecimentoId = estabelecimentoId, Telefone = telefone });
+                $"SELECT{Columns} FROM clientes WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = ANY(@Telefones) AND ativo = TRUE ORDER BY (telefone_e164 = @Telefone) DESC, data_criacao LIMIT 1;",
+                new { EstabelecimentoId = estabelecimentoId, Telefone = telefone, Telefones = TelefoneHelper.Variantes(telefone) });
         }
 
         public async Task<Guid?> ResolverOuCriarAsync(Guid estabelecimentoId, string? telefoneBruto, string? nome)
@@ -227,9 +228,9 @@ UPDATE clientes SET ativo = FALSE, data_atualizacao = NOW()
 
             var existing = await connection.QueryFirstOrDefaultAsync<(Guid Id, string? Nome)?>(@"
 SELECT id, nome FROM clientes
- WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = @Telefone AND ativo = TRUE
- ORDER BY data_criacao
- LIMIT 1;", new { EstabelecimentoId = estabelecimentoId, Telefone = telefone }, transaction);
+ WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = ANY(@Telefones) AND ativo = TRUE
+ ORDER BY (telefone_e164 = @Telefone) DESC, data_criacao
+ LIMIT 1;", new { EstabelecimentoId = estabelecimentoId, Telefone = telefone, Telefones = TelefoneHelper.Variantes(telefone) }, transaction);
 
             Guid clienteId;
             if (existing != null)

@@ -155,6 +155,16 @@ namespace APIBack.Tests.Unit
             Assert.Equal(PhoneKey.From("+5534991230001"), PhoneKey.From("(34) 99123-0001"));
         }
 
+        [Theory]
+        [InlineData("553491480112")]
+        [InlineData("+55 34 9148-0112")]
+        [InlineData("3491480112")]
+        public void Celular_sem_o_nono_digito_tem_a_mesma_chave_e_o_mesmo_e164(string semNove)
+        {
+            Assert.Equal(PhoneKey.From("5534991480112"), PhoneKey.From(semNove));
+            Assert.Equal("+5534991480112", PhoneKey.ToE164(semNove));
+        }
+
         [Fact]
         public void Too_short_or_empty_has_no_key()
         {

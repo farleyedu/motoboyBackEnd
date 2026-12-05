@@ -468,10 +468,10 @@ VALUES (
             await using var cx = new NpgsqlConnection(_connectionString);
             var rows = (await cx.QueryAsync<ConversationRow>(
                 SelectConversation + @"
- WHERE cl.telefone_e164 = @Telefone
+ WHERE cl.telefone_e164 = ANY(@Telefones)
     AND c.estado NOT IN ('fechado_automaticamente'::estado_conversa_enum, 'fechado_agente'::estado_conversa_enum, 'arquivada'::estado_conversa_enum)
   ORDER BY COALESCE(c.data_ultima_mensagem, c.data_atualizacao, c.data_criacao) DESC;",
-                new { Telefone = telefoneE164 })).ToList();
+                new { Telefones = TelefoneHelper.Variantes(telefoneE164) })).ToList();
 
             var abertas = new List<Conversation>(rows.Count);
             foreach (var row in rows)
@@ -1150,12 +1150,12 @@ UPDATE conversas c
   FROM clientes cl
  WHERE c.id_cliente = cl.id
    AND c.id_estabelecimento = cl.id_estabelecimento
-   AND cl.telefone_e164 = @Telefone
+   AND cl.telefone_e164 = ANY(@Telefones)
    AND c.estado NOT IN ('fechado_automaticamente'::estado_conversa_enum, 'fechado_agente'::estado_conversa_enum, 'arquivada'::estado_conversa_enum)
    AND (@PreservarConversaId IS NULL OR c.id <> @PreservarConversaId);",
                 new
                 {
-                    Telefone = telefoneE164,
+                    Telefones = TelefoneHelper.Variantes(telefoneE164),
                     Estado = legacyState,
                     StatusAtendimento = canonicalStatus,
                     Motivo = string.IsNullOrWhiteSpace(motivo) ? null : motivo.Trim(),
@@ -1394,7 +1394,11 @@ UPDATE conversas c
 
         private async Task<Guid> GarantirClienteTxAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, string telefoneE164, Guid idEstabelecimento)
         {
-            var existente = await cx.ExecuteScalarAsync<Guid?>(@"SELECT id FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = @Telefone LIMIT 1;", new { IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164 }, tx);
+            // O mesmo cliente com ou sem o 9o digito (553491480112 = 5534991480112): acha qualquer um; o novo nasce canonico.
+            var variantes = TelefoneHelper.Variantes(telefoneE164);
+            telefoneE164 = variantes[0];
+            const string sqlBusca = @"SELECT id FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = ANY(@Telefones) ORDER BY (telefone_e164 = @Telefone) DESC, data_criacao LIMIT 1;";
+            var existente = await cx.ExecuteScalarAsync<Guid?>(sqlBusca, new { IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164, Telefones = variantes }, tx);
             if (existente.HasValue && existente.Value != Guid.Empty)
             {
                 return existente.Value;
@@ -1402,8 +1406,8 @@ UPDATE conversas c
 
             var novoId = Guid.NewGuid();
             var agora = DateTime.UtcNow;
-            await cx.ExecuteAsync(@"INSERT INTO clientes (id, id_estabelecimento, telefone_e164, data_criacao, data_atualizacao) SELECT @Id, @IdEstabelecimento, @Telefone, @CriadoEm, @AtualizadoEm WHERE NOT EXISTS (SELECT 1 FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = @Telefone);", new { Id = novoId, IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164, CriadoEm = agora, AtualizadoEm = agora }, tx);
-            return (await cx.ExecuteScalarAsync<Guid?>(@"SELECT id FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = @Telefone LIMIT 1;", new { IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164 }, tx)) ?? novoId;
+            await cx.ExecuteAsync(@"INSERT INTO clientes (id, id_estabelecimento, telefone_e164, data_criacao, data_atualizacao) SELECT @Id, @IdEstabelecimento, @Telefone, @CriadoEm, @AtualizadoEm WHERE NOT EXISTS (SELECT 1 FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = ANY(@Telefones));", new { Id = novoId, IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164, Telefones = variantes, CriadoEm = agora, AtualizadoEm = agora }, tx);
+            return (await cx.ExecuteScalarAsync<Guid?>(sqlBusca, new { IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164, Telefones = variantes }, tx)) ?? novoId;
         }
 
         private Conversation ToConversation(ConversationRow row) => new()

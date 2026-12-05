@@ -298,16 +298,21 @@ namespace APIBack.Service
             if (string.IsNullOrWhiteSpace(phone)) return null;
             var digits = new string(phone.Where(char.IsDigit).ToArray());
             if (digits.Length < 8) return null;
+            // Chave unica do numero: sem o 55 e com o 9o digito do celular (553491480112 e 5534991480112 dao a mesma chave).
+            if (digits.StartsWith("55") && digits.Length is 12 or 13) digits = digits[2..];
+            if (digits.Length == 10) digits = APIBack.Automation.Helpers.TelefoneHelper.AdicionarNonoDigito(digits);
             return digits.Length > 11 ? digits[^11..] : digits;
         }
 
-        /// <summary>E.164 brasileiro a partir do telefone digitado; null quando nao ha digitos suficientes.</summary>
+        /// <summary>E.164 brasileiro canonico (com o 9o digito) a partir do telefone digitado; null quando nao ha digitos suficientes.</summary>
         public static string? ToE164(string? phone)
         {
             if (string.IsNullOrWhiteSpace(phone)) return null;
             var digits = new string(phone.Where(char.IsDigit).ToArray());
-            if (digits.StartsWith("55") && digits.Length is 12 or 13) return "+" + digits;
-            if (digits.Length is 10 or 11) return "+55" + digits;
+            if ((digits.StartsWith("55") && digits.Length is 12 or 13) || digits.Length is 10 or 11)
+            {
+                return APIBack.Automation.Helpers.TelefoneHelper.ToE164(digits);
+            }
             return null;
         }
     }

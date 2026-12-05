@@ -154,9 +154,11 @@ UPDATE conversas
                     throw new InvalidOperationException("Estabelecimento não encontrado para este WABA");
 
                 // Resolve cliente por telefone E.164
-                var telefoneE164 = APIBack.Automation.Helpers.TelefoneHelper.ToE164(idWa ?? string.Empty);
-                const string sqlCliSel = "SELECT id FROM clientes WHERE telefone_e164 = @Tel LIMIT 1;";
-                var idCliente = await cx.ExecuteScalarAsync<Guid?>(sqlCliSel, new { Tel = telefoneE164 }, transaction: tx);
+                // Acha o cliente com ou sem o 9o digito (553491480112 e 5534991480112 sao a mesma pessoa); novo nasce canonico.
+                var variantes = APIBack.Automation.Helpers.TelefoneHelper.Variantes(idWa);
+                var telefoneE164 = variantes[0];
+                const string sqlCliSel = "SELECT id FROM clientes WHERE telefone_e164 = ANY(@Tels) ORDER BY (telefone_e164 = @Tel) DESC, data_criacao LIMIT 1;";
+                var idCliente = await cx.ExecuteScalarAsync<Guid?>(sqlCliSel, new { Tel = telefoneE164, Tels = variantes }, transaction: tx);
                 if (!idCliente.HasValue || idCliente.Value == Guid.Empty)
                 {
                     var novoClienteId = Guid.NewGuid();
@@ -165,7 +167,7 @@ UPDATE conversas
 INSERT INTO clientes (id, id_estabelecimento, telefone_e164, data_criacao, data_atualizacao)
 SELECT @Id, @IdEstabelecimento, @Telefone, @CriadoEm, @AtualizadoEm
 WHERE NOT EXISTS (
-  SELECT 1 FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = @Telefone
+  SELECT 1 FROM clientes WHERE id_estabelecimento = @IdEstabelecimento AND telefone_e164 = ANY(@Telefones)
 )
 RETURNING id;";
                     var insertedId = await cx.ExecuteScalarAsync<Guid?>(sqlCliIns, new
@@ -173,11 +175,12 @@ RETURNING id;";
                         Id = novoClienteId,
                         IdEstabelecimento = idEstabelecimento,
                         Telefone = telefoneE164,
+                        Telefones = variantes,
                         CriadoEm = agora,
                         AtualizadoEm = agora
                     }, transaction: tx);
                     if (insertedId.HasValue) idCliente = insertedId;
-                    else idCliente = await cx.ExecuteScalarAsync<Guid?>(sqlCliSel, new { Tel = telefoneE164 }, transaction: tx);
+                    else idCliente = await cx.ExecuteScalarAsync<Guid?>(sqlCliSel, new { Tel = telefoneE164, Tels = variantes }, transaction: tx);
                     if (!idCliente.HasValue || idCliente.Value == Guid.Empty)
                         throw new InvalidOperationException("Falha ao criar cliente");
                 }

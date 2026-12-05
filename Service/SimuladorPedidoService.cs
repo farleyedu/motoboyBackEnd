@@ -179,8 +179,8 @@ SELECT m.id AS Id, COALESCE(m.nome, '') AS Nome, m.telefone::text AS Telefone, m
             if (!string.IsNullOrEmpty(national) && national.Length is 10 or 11)
             {
                 clienteId = await connection.QuerySingleOrDefaultAsync<Guid?>(@"
-SELECT id FROM clientes WHERE id_estabelecimento = @Est AND telefone_e164 = @Tel AND ativo = TRUE LIMIT 1;",
-                    new { Est = est, Tel = TelefoneHelper.ToE164(national) });
+SELECT id FROM clientes WHERE id_estabelecimento = @Est AND telefone_e164 = ANY(@Tels) AND ativo = TRUE ORDER BY (telefone_e164 = @Tel) DESC, data_criacao LIMIT 1;",
+                    new { Est = est, Tel = TelefoneHelper.ToE164(national), Tels = TelefoneHelper.Variantes(national) });
             }
 
             double? distance = null;

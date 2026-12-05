@@ -27,11 +27,15 @@ namespace APIBack.Automation.Infra
 
             const string sqlSel = @"SELECT id FROM clientes
                                      WHERE id_estabelecimento = @IdEstabelecimento
-                                       AND telefone_e164      = @Telefone
+                                       AND telefone_e164      = ANY(@Telefones)
+                                     ORDER BY (telefone_e164 = @Telefone) DESC, data_criacao
                                      LIMIT 1;";
 
             await using var cx = new NpgsqlConnection(_connectionString);
-            var existente = await cx.ExecuteScalarAsync<Guid?>(sqlSel, new { IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164 });
+            // Acha o cliente com ou sem o 9o digito; o que nasce novo nasce na forma canonica (com o 9).
+            var variantes = APIBack.Automation.Helpers.TelefoneHelper.Variantes(telefoneE164);
+            telefoneE164 = variantes[0];
+            var existente = await cx.ExecuteScalarAsync<Guid?>(sqlSel, new { IdEstabelecimento = idEstabelecimento, Telefone = telefoneE164, Telefones = variantes });
             if (existente.HasValue && existente.Value != Guid.Empty)
                 return existente.Value;
 

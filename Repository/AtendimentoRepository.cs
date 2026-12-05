@@ -502,8 +502,8 @@ UPDATE pedido SET conversa_id = @ConversaId,
 
             await using var transaction = await connection.BeginTransactionAsync();
             var clienteId = await connection.ExecuteScalarAsync<Guid?>(
-                "SELECT id FROM clientes WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = @Telefone LIMIT 1;",
-                new { EstabelecimentoId = estabelecimentoId, Telefone = e164 }, transaction);
+                "SELECT id FROM clientes WHERE id_estabelecimento = @EstabelecimentoId AND telefone_e164 = ANY(@Telefones) ORDER BY (telefone_e164 = @Telefone) DESC, data_criacao LIMIT 1;",
+                new { EstabelecimentoId = estabelecimentoId, Telefone = e164, Telefones = APIBack.Automation.Helpers.TelefoneHelper.Variantes(e164) }, transaction);
             if (!clienteId.HasValue)
             {
                 clienteId = Guid.NewGuid();

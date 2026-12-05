@@ -106,6 +106,28 @@ public class CrmFase0Tests
     }
 
     [Theory]
+    [InlineData("553491480112", "+5534991480112")]
+    [InlineData("+55 34 9148-0112", "+5534991480112")]
+    [InlineData("(34) 9148-0112", "+5534991480112")]
+    [InlineData("(34) 3214-5678", "+553432145678")]
+    public void Celular_sem_o_nono_digito_vira_o_mesmo_numero_com_o_9(string bruto, string esperado)
+    {
+        Assert.True(TelefoneHelper.TryNormalizarE164(bruto, out var e164));
+        Assert.Equal(esperado, e164);
+        Assert.Equal(esperado, TelefoneHelper.ToE164(bruto));
+    }
+
+    [Fact]
+    public void Variantes_cobrem_com_e_sem_o_nono_digito_e_a_canonica_vem_primeiro()
+    {
+        Assert.Equal(new[] { "+5534991480112", "+553491480112" }, TelefoneHelper.Variantes("553491480112"));
+        Assert.Equal(new[] { "+5534991480112", "+553491480112" }, TelefoneHelper.Variantes("+5534991480112"));
+        Assert.Equal(new[] { "+553432145678" }, TelefoneHelper.Variantes("(34) 3214-5678"));
+        // Mesma chave de cliente venha de onde vier (webhook sem o 9, cadastro com o 9).
+        Assert.Equal(TelefoneHelper.ToE164("553491480112"), TelefoneHelper.ToE164("(34) 99148-0112"));
+    }
+
+    [Theory]
     [InlineData("12345")]
     [InlineData("991480112")]
     [InlineData("(34) 89148-0112")]

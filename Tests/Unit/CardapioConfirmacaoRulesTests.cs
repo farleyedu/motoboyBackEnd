@@ -92,7 +92,8 @@ namespace APIBack.Tests.Unit
         {
             var variantes = CardapioConfirmacaoRules.VariantesTelefone("+55 34 9123-0001");
 
-            Assert.Equal(new[] { "553491230001", "5534991230001" }, variantes);
+            // A forma canonica (com o 9) vem primeiro; a sem o 9 e a variante.
+            Assert.Equal(new[] { "5534991230001", "553491230001" }, variantes);
         }
 
         [Fact]
