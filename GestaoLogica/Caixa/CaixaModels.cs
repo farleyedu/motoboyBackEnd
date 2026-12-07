@@ -250,6 +250,8 @@ public sealed record CorrigirFundoResposta(bool Efetivada, CaixaDoDia? Dia, Soli
 public static class ParteAcerto
 {
     public const string Dinheiro = "dinheiro", Integracao = "integracao", CartaoManual = "cartao_manual", Ifood = "ifood", Outro = "outro";
+    /// <summary>Pedido que nasceu sem forma de pagamento: o caixa escolhe no acerto (<c>ItemAcertoRequest.Forma</c>).</summary>
+    public const string SemForma = "sem_forma";
 }
 
 /// <param name="Situacao">a_receber ou recebido (status do livro).</param>
@@ -274,7 +276,8 @@ public sealed record MotoboyDoDia(int MotoboyId, string Nome, string? Chegada, D
     IReadOnlyList<AcertoDto> Lotes, string? Sinal = null, DateTimeOffset? PosicaoEm = null, string? ChegadaOrigem = null);
 
 /// <param name="ConferidoManual">Obrigatório para pedido com cartão: o caixa conferiu na maquininha.</param>
-public sealed record ItemAcertoRequest(int PedidoId, bool ConferidoManual = false);
+/// <param name="Forma">din, pix, deb ou cre: obrigatória para a parte <c>sem_forma</c>, ignorada nas demais.</param>
+public sealed record ItemAcertoRequest(int PedidoId, bool ConferidoManual = false, string? Forma = null);
 
 /// <summary>Pedidos que não forem enviados continuam pendentes com o motoboy (conferência parcial). Diferença exige motivo.</summary>
 public sealed record AcertoRequest(string? ChaveIdempotencia, DateOnly Dia, int MotoboyId, IReadOnlyList<ItemAcertoRequest>? Itens,

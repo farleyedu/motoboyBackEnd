@@ -34,6 +34,8 @@ public sealed partial class CaixaService
         public string Status { get; set; } = "";
         public string? ContaTipo { get; set; }
         public string? ContaSubtipo { get; set; }
+        /// <summary>A venda nasceu sem forma de pagamento (pendência <c>forma_desconhecida</c>).</summary>
+        public bool SemForma { get; set; }
     }
 
     private sealed record Parte(string Tipo, decimal Valor, string Status, Guid Lancamento);
@@ -180,6 +182,8 @@ public sealed partial class CaixaService
         if (await LotePorChave(c, null, loja, chave) is { } antes) return await Replay(c, loja, antes, hash);
         await DiaAberto(c, loja, hoje);
         var contas = await ContasDoCaixa(c, loja, null, ct);
+        Guid? maquininha = itens.Any(i => i.Forma is FormaCaixa.Pix or FormaCaixa.Debito or FormaCaixa.Credito)
+            ? await DestinoDoPagamentoDigital(c, loja, usuario, ct) : null;
 
         await using var tx = await c.BeginTransactionAsync(ct);
         // Um acerto por vez na loja: a numeração L-0001… e a mesma entrega não entram em dois lotes.
@@ -194,8 +198,15 @@ public sealed partial class CaixaService
         var semConferir = itens.Where(i => !i.ConferidoManual && pendentes[i.PedidoId].Soma(ParteAcerto.CartaoManual) > 0).Select(i => $"#{i.PedidoId}").ToList();
         if (semConferir.Count > 0) throw Invalido($"Confira na maquininha o cartão de {string.Join(", ", semConferir)} antes de pôr no lote.");
 
+        var semForma = itens.Where(i => pendentes[i.PedidoId].Soma(ParteAcerto.SemForma) > 0
+            && i.Forma is not (FormaCaixa.Dinheiro or FormaCaixa.Pix or FormaCaixa.Debito or FormaCaixa.Credito)).Select(i => $"#{i.PedidoId}").ToList();
+        if (semForma.Count > 0) throw Invalido($"Escolha como o cliente pagou: {string.Join(", ", semForma)}.");
+
         var escolhidos = itens.Select(i => pendentes[i.PedidoId]).ToList();
-        var esperado = CaixaRegras.R2(escolhidos.Sum(p => p.Soma(ParteAcerto.Dinheiro)));
+        var formas = itens.ToDictionary(i => i.PedidoId, i => i.Forma);
+        // A forma escolhida agora vale como a parte correspondente: dinheiro entra no que o motoboy devolve; Pix e cartão vão para a maquininha.
+        decimal SemFormaEm(EntregaPendente p, params string[] quais) => quais.Contains(formas[p.PedidoId]) ? p.Soma(ParteAcerto.SemForma) : 0m;
+        var esperado = CaixaRegras.R2(escolhidos.Sum(p => p.Soma(ParteAcerto.Dinheiro) + SemFormaEm(p, FormaCaixa.Dinheiro)));
         var diferenca = AcertoRegras.Diferenca(esperado, req.ValorEntregue, motivo);
         var numero = await c.ExecuteScalarAsync<int>("SELECT coalesce(max(numero), 0) + 1 FROM gestao_caixa_acertos WHERE estabelecimento_id = @loja",
             new { loja }, tx);
@@ -213,6 +224,19 @@ public sealed partial class CaixaService
                     ChaveIdempotencia = $"acerto:{chave}:{parte.Lancamento}", LancamentoId = parte.Lancamento, ContaId = contas.Gaveta,
                     DataPagamento = hoje, Descricao = Cortar($"Acerto {rotulo} · {nome} · pedido #{p.PedidoId}", 300),
                 }, ct)).Id);
+            foreach (var parte in p.Partes.Where(x => x.Tipo == ParteAcerto.SemForma && x.Valor > 0))
+            {
+                var forma = formas[p.PedidoId]!;
+                var dinheiro = forma == FormaCaixa.Dinheiro;
+                feitas.Add((await livro.Liquidar(c, tx, loja, usuario, new LiquidarRequest
+                {
+                    ChaveIdempotencia = $"acerto:{chave}:{parte.Lancamento}", LancamentoId = parte.Lancamento,
+                    ContaId = dinheiro ? contas.Gaveta : maquininha!.Value, DataPagamento = hoje,
+                    // Pix e cartão usam o texto do recebimento no caixa: é por ele (e por Dados.forma) que a fita os põe na maquininha.
+                    Descricao = Cortar(dinheiro ? $"Acerto {rotulo} · {nome} · pedido #{p.PedidoId}" : $"Pedido #{p.PedidoId} recebido no caixa · {forma}", 300),
+                    Dados = new Dictionary<string, object?> { ["forma"] = forma },
+                }, ct)).Id);
+            }
             liquidacoes[p.PedidoId] = feitas.ToArray();
         }
         var diferencaId = diferenca == 0 ? (Guid?)null : await PublicarDiferenca(c, tx, loja, usuario, acesso, contas.Gaveta, hoje,
@@ -229,8 +253,9 @@ INSERT INTO gestao_caixa_acerto_itens (acerto_id, estabelecimento_id, pedido_id,
        conferido_manual, liquidacoes)
 VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @conferido, @liquidacoes)", new
                 {
-                    id, loja, pedido = p.PedidoId, venda = p.VendaId, dinheiro = p.Soma(ParteAcerto.Dinheiro), integracao = p.Soma(ParteAcerto.Integracao),
-                    cartao = p.Soma(ParteAcerto.CartaoManual), ifood = p.Soma(ParteAcerto.Ifood), conferido = i.ConferidoManual,
+                    id, loja, pedido = p.PedidoId, venda = p.VendaId, dinheiro = p.Soma(ParteAcerto.Dinheiro) + SemFormaEm(p, FormaCaixa.Dinheiro),
+                    integracao = p.Soma(ParteAcerto.Integracao) + SemFormaEm(p, FormaCaixa.Pix),
+                    cartao = p.Soma(ParteAcerto.CartaoManual) + SemFormaEm(p, FormaCaixa.Debito, FormaCaixa.Credito), ifood = p.Soma(ParteAcerto.Ifood), conferido = i.ConferidoManual,
                     liquidacoes = liquidacoes[p.PedidoId],
                 }, tx);
         }
@@ -415,7 +440,8 @@ VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @c
         {
             var f = g.First();
             return new EntregaPendente(int.Parse(f.PedidoTexto, CultureInfo.InvariantCulture), f.VendaId, Utc(f.Em), f.MotoboyId!.Value,
-                g.Where(l => l.Liquido != 0).Select(l => new Parte(AcertoRegras.Classificar(l.ContaTipo, l.ContaSubtipo, l.Status),
+                g.Where(l => l.Liquido != 0).Select(l => new Parte(l.SemForma && l.ContaTipo is null && l.Status == StatusLancamento.AReceber && l.JaLiquidado == 0
+                        ? ParteAcerto.SemForma : AcertoRegras.Classificar(l.ContaTipo, l.ContaSubtipo, l.Status),
                     CaixaRegras.R2(l.Liquido), l.Status, l.LancamentoId)).ToList());
         }).ToList();
     }
@@ -445,7 +471,8 @@ SELECT a.id AS VendaId, a.origem_id AS PedidoTexto, a.data_fato AS Em, a.descric
        coalesce((SELECT sum(q.valor) FROM gestao_liquidacoes q WHERE q.estabelecimento_id = s.estabelecimento_id
                   AND (q.lancamento_id = s.id OR q.lancamento_id IN (SELECT k.id FROM gestao_lancamentos k
                        WHERE k.estabelecimento_id = s.estabelecimento_id AND k.corrige_lancamento_id = s.id))), 0) AS JaLiquidado,
-       s.status AS Status, g.tipo AS ContaTipo, g.subtipo AS ContaSubtipo
+       s.status AS Status, g.tipo AS ContaTipo, g.subtipo AS ContaSubtipo,
+       coalesce(a.dados->'pendencias' @> '[""forma_desconhecida""]'::jsonb, false) AS SemForma
   FROM gestao_acontecimentos a
   JOIN gestao_lancamentos_situacao s ON s.estabelecimento_id = a.estabelecimento_id AND s.acontecimento_id = a.id
        AND s.corrige_lancamento_id IS NULL AND s.natureza = 'receita'
