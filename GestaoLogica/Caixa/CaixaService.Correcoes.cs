@@ -13,7 +13,8 @@ namespace APIBack.GestaoLogica.Caixa;
 /// </summary>
 public sealed partial class CaixaService
 {
-    public const string TipoCorrecaoFundo = "correcao_fundo_caixa", SolicEstorno = "estorno_movimento", SolicFundo = "corrigir_fundo";
+    public const string TipoCorrecaoFundo = "correcao_fundo_caixa", SolicEstorno = "estorno_movimento", SolicFundo = "corrigir_fundo",
+        SolicForma = "trocar_forma";
     private const string Pendente = "pendente", Aprovada = "aprovada", Rejeitada = "rejeitada";
     private static readonly string[] TiposEstornaveis = { TipoSangria, TipoSuprimento, TipoPagamento, TipoDevolucao };
 
@@ -36,10 +37,13 @@ public sealed partial class CaixaService
         public string? SolicitadoPorNome { get; set; }
         public string? DecididoPorNome { get; set; }
         public string Chave { get; set; } = "";
+        public string? Linha { get; set; }
+        public string? FormaAnterior { get; set; }
+        public string? FormaNova { get; set; }
     }
 
     private const string ColunasSolicitacao = @"s.id, s.dia, s.tipo, s.acontecimento_id, s.fundo_anterior, s.fundo_novo, s.motivo, s.status,
-       s.solicitado_por, s.solicitado_em, s.decidido_por, s.decidido_em, s.motivo_decisao, s.correcao_id, s.chave,
+       s.solicitado_por, s.solicitado_em, s.decidido_por, s.decidido_em, s.motivo_decisao, s.correcao_id, s.chave, s.linha, s.forma_anterior, s.forma_nova,
        (SELECT u.nome::text FROM usuario u WHERE u.id = s.solicitado_por) AS solicitado_por_nome,
        (SELECT u.nome::text FROM usuario u WHERE u.id = s.decidido_por) AS decidido_por_nome";
 
@@ -62,6 +66,8 @@ public sealed partial class CaixaService
             if (repetida.AcontecimentoId != alvo.Id) throw new GestaoException("IDEMPOTENCIA_CONFLITO", "Esta chave já foi usada com outro pedido.", 409);
             return await ParaDto(c, loja, repetida, ct);
         }
+        if (await TemPendente(c, tx, loja, alvo.Id))
+            throw new GestaoException("SOLICITACAO_DUPLICADA", "Já existe um pedido de correção pendente para isto.", 409);
         var id = Guid.NewGuid();
         await Inserir(c, tx, loja, id, chave, dia, SolicEstorno, alvo.Id, null, null, motivo, usuario);
         await GestaoTempoReal.AvisarNoCommit(c, tx, loja, id, GestaoTempoReal.Caixa);
@@ -77,9 +83,7 @@ public sealed partial class CaixaService
         var motivo = MotivoDe(req?.Motivo);
         await using var c = await dataSource.OpenConnectionAsync(ct);
         var (alvo, dia) = await AlvoEstornavel(c, loja, movimentoId, true, ct);
-        var pendente = await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM gestao_caixa_solicitacoes
- WHERE estabelecimento_id = @loja AND acontecimento_id = @id AND status = 'pendente')", new { loja, id = alvo.Id });
-        if (pendente) throw new GestaoException("SOLICITACAO_DUPLICADA", "Este movimento tem um pedido de correção pendente: decida por ele.", 409);
+        if (await TemPendente(c, null, loja, alvo.Id)) throw new GestaoException("SOLICITACAO_DUPLICADA", "Este movimento tem um pedido de correção pendente: decida por ele.", 409);
         await livro.Estornar(loja, usuario, alvo.Id, new EstornoRequest
         {
             ChaveIdempotencia = $"caixa:estorno:{alvo.Id}:{chave}", Motivo = Cortar(motivo, 300), ConfirmacaoHumana = true,
@@ -140,6 +144,16 @@ public sealed partial class CaixaService
                     ChaveIdempotencia = $"caixa:correcao:{solicitacaoId}", Motivo = Cortar(s.Motivo, 300), ConfirmacaoHumana = true,
                 }, ct)).Id;
             }
+            else if (s.Tipo == SolicForma)
+            {
+                // Nada vai ao livro: a própria solicitação aprovada é a correção. A linha precisa continuar como no pedido.
+                var d = await Dia(c, loja, dia);
+                if (d is null || d.FechadoEm is not null) throw new GestaoException("FECHADO", "O caixa deste dia já foi fechado: não aceita correção.", 409);
+                var linha = (await CarregarDia(loja, dia, ct))!.Fita.FirstOrDefault(l => l.Id == s.Linha);
+                if (linha is null || linha.Estornada || linha.Forma != s.FormaAnterior)
+                    throw new GestaoException("CONFLITO", "A linha mudou desde que o pedido foi feito. Rejeite e peça de novo.", 409);
+                correcao = solicitacaoId;
+            }
             else
                 correcao = await AplicarFundo(c, tx, loja, usuario, acesso, dia, s.FundoAnterior!.Value, s.FundoNovo!.Value, s.Motivo,
                     solicitacaoId, $"solic-{solicitacaoId:N}", ct);
@@ -154,6 +168,60 @@ UPDATE gestao_caixa_solicitacoes SET status = @novo, decidido_por = @usuario, de
         await tx.CommitAsync(ct);
         return await ParaDto(c, loja, (await Solicitacao(c, null, loja, solicitacaoId))!, ct);
     }
+
+    // ---------------------------------------------------------------- forma errada (Pix, débito, crédito)
+
+    /// <summary>
+    /// Troca a forma de uma linha entre Pix, débito e crédito. O dinheiro continua na mesma conta da maquininha, então o livro não muda
+    /// e o pedido não volta a ficar a receber. O gerente aplica na hora; o operador só pede.
+    /// </summary>
+    public async Task<CorrigirFundoResposta> TrocarForma(Guid loja, int usuario, GestaoPapeis.Acesso acesso, DateOnly dia, TrocarFormaRequest req,
+        CancellationToken ct)
+    {
+        if (!acesso.PodeLancar) throw SemPermissao("Você não pode corrigir o caixa.");
+        var chave = ChaveDe(req?.ChaveIdempotencia);
+        var motivo = MotivoDe(req?.Motivo);
+        var linhaId = req!.LinhaId?.Trim() ?? "";
+        var nova = req.FormaNova?.Trim() ?? "";
+        if (!FormaCaixa.Maquininha.Contains(nova)) throw Invalido("Forma: pix, deb ou cre. Para dinheiro, desfaça o recebimento e receba de novo.");
+        if (!Guid.TryParse(linhaId.Split(':')[0], out var acontecimento)) throw Invalido("Linha inválida.");
+        var hoje = await SoHoje(loja, dia, ct);
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await c.BeginTransactionAsync(ct);
+        await Travar(c, tx, $"caixa-solic:{loja}");
+        if (await PorChave(c, tx, loja, chave) is { } repetida)
+        {
+            if (repetida.Linha != linhaId || repetida.FormaNova != nova)
+                throw new GestaoException("IDEMPOTENCIA_CONFLITO", "Esta chave já foi usada com outro pedido.", 409);
+            return repetida.Status == Aprovada
+                ? new CorrigirFundoResposta(true, await CarregarDia(loja, hoje, ct), null)
+                : new CorrigirFundoResposta(false, null, await ParaDto(c, loja, repetida, ct));
+        }
+        await DiaAberto(c, loja, hoje);
+        var linha = (await CarregarDia(loja, hoje, ct))!.Fita.FirstOrDefault(l => l.Id == linhaId) ?? throw NaoEncontrado("Linha da fita");
+        if (linha.SolicitacaoPendente is not null || await TemPendente(c, tx, loja, acontecimento, linhaId))
+            throw new GestaoException("SOLICITACAO_DUPLICADA", "Já existe um pedido de correção pendente para isto.", 409);
+        if (!linha.PodeTrocarForma) throw new GestaoException("NAO_ELEGIVEL", "A forma desta linha não pode ser trocada.", 422);
+        if (linha.Forma == nova) throw Invalido("A forma nova é igual à atual.");
+
+        var id = Guid.NewGuid();
+        await Inserir(c, tx, loja, id, chave, hoje, SolicForma, acontecimento, null, null, motivo, usuario, linhaId, linha.Forma, nova);
+        if (acesso.PodeCorrigir)
+            await c.ExecuteAsync(@"
+UPDATE gestao_caixa_solicitacoes SET status = 'aprovada', decidido_por = @usuario, decidido_em = @agora, correcao_id = @id
+ WHERE estabelecimento_id = @loja AND id = @id", new { usuario, agora = _relogio.GetUtcNow(), id, loja }, tx);
+        await GestaoTempoReal.AvisarNoCommit(c, tx, loja, id, GestaoTempoReal.Caixa);
+        await tx.CommitAsync(ct);
+        return acesso.PodeCorrigir
+            ? new CorrigirFundoResposta(true, await CarregarDia(loja, hoje, ct), null)
+            : new CorrigirFundoResposta(false, null, await ParaDto(c, loja, (await Solicitacao(c, null, loja, id))!, ct));
+    }
+
+    /// <summary>Pedido pendente sobre o movimento. Com <paramref name="linha"/>, a troca de outra linha do mesmo movimento não conta.</summary>
+    private static Task<bool> TemPendente(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja, Guid acontecimento, string? linha = null) =>
+        c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM gestao_caixa_solicitacoes
+ WHERE estabelecimento_id = @loja AND acontecimento_id = @acontecimento AND status = 'pendente'
+   AND (CAST(@linha AS text) IS NULL OR linha IS NULL OR linha = @linha))", new { loja, acontecimento, linha }, tx);
 
     // ---------------------------------------------------------------- fundo de troco
 
@@ -267,19 +335,39 @@ SELECT a.id, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_no
 
     // ---------------------------------------------------------------- apoio
 
-    /// <summary>Movimentos do dia com pedido pendente (acontecimento → pedido) e o total de pendentes (inclui o do fundo).</summary>
-    private static async Task<(Dictionary<Guid, Guid> Movimentos, int Total)> PendentesPorMovimento(NpgsqlConnection c, Guid loja, DateOnly dia)
+    /// <summary>
+    /// Pedidos pendentes do dia: estorno por movimento (acontecimento → pedido), troca de forma por linha e o total (inclui o do fundo).
+    /// </summary>
+    private static async Task<(Dictionary<Guid, Guid> Movimentos, Dictionary<string, Guid> Linhas, int Total)> PendentesPorMovimento(
+        NpgsqlConnection c, Guid loja, DateOnly dia)
     {
-        var linhas = (await c.QueryAsync<(Guid Id, Guid? Acontecimento)>(@"SELECT id, acontecimento_id FROM gestao_caixa_solicitacoes
+        var linhas = (await c.QueryAsync<(Guid Id, Guid? Acontecimento, string? Linha)>(@"SELECT id, acontecimento_id, linha FROM gestao_caixa_solicitacoes
  WHERE estabelecimento_id = @loja AND dia = @dia AND status = 'pendente'", new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) })).ToList();
-        return (linhas.Where(l => l.Acontecimento is not null).ToDictionary(l => l.Acontecimento!.Value, l => l.Id), linhas.Count);
+        return (linhas.Where(l => l.Acontecimento is not null && l.Linha is null).ToDictionary(l => l.Acontecimento!.Value, l => l.Id),
+            linhas.Where(l => l.Linha is not null).ToDictionary(l => l.Linha!, l => l.Id), linhas.Count);
     }
 
-    /// <summary>Estornável: movimento de gaveta (sangria, suprimento, pagamento, devolução, ou liquidação paga pela gaveta). Nunca venda.</summary>
+    /// <summary>
+    /// Estornável: movimento de gaveta (sangria, suprimento, pagamento, devolução, ou liquidação paga pela gaveta) e o recebimento em
+    /// Pix ou cartão feito no caixa. Nunca venda. O que entrou por acerto de motoboy fica de fora (quem chama confere com DeAcerto).
+    /// </summary>
     private static bool Estornavel(AcontecimentoDto a, Guid gaveta) =>
         a.Correcao is null && a.CorrigeId is null && a.Modulo != ModuloGestao.Pedidos &&
         (TiposEstornaveis.Contains(a.Tipo) ||
-         (a.Tipo == TipoAcontecimento.Pagamento && a.Liquidacoes.Any(q => q.ContaId == gaveta && q.CorrigeLiquidacaoId is null)));
+         (a.Tipo == TipoAcontecimento.Pagamento && (a.Liquidacoes.Any(q => q.ContaId == gaveta && q.CorrigeLiquidacaoId is null) ||
+                                                    RecebimentoNoCaixa(a))));
+
+    private static bool RecebimentoNoCaixa(AcontecimentoDto a) =>
+        a.Tipo == TipoAcontecimento.Pagamento && a.Descricao.Contains(" recebido no caixa · ") &&
+        a.Liquidacoes.Any(q => q.CorrigeLiquidacaoId is null);
+
+    /// <summary>Dos acontecimentos informados, os que quitaram entrega em acerto de motoboy.</summary>
+    private static async Task<HashSet<Guid>> DeAcerto(NpgsqlConnection c, Guid loja, Guid[] ids)
+    {
+        if (ids.Length == 0 || !await Existe(c, null, "gestao_caixa_acerto_itens")) return new();
+        return (await c.QueryAsync<Guid>(@"SELECT DISTINCT q FROM gestao_caixa_acerto_itens i, unnest(i.liquidacoes) AS q
+ WHERE i.estabelecimento_id = @loja AND q = ANY(@ids)", new { loja, ids })).ToHashSet();
+    }
 
     /// <summary>
     /// O movimento a corrigir: da loja, de gaveta, não estornado e de um dia ainda aberto. <paramref name="aceitaEstornado"/> deixa a
@@ -290,6 +378,9 @@ SELECT a.id, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_no
     {
         var a = await livro.Obter(loja, id, ct) ?? throw NaoEncontrado("Movimento");
         var contas = await ContasDoCaixa(c, loja, null, ct);
+        // Desfazer o que veio de acerto sumiria com o pedido: ele continua marcado como acertado e não volta para nenhuma lista.
+        if ((await DeAcerto(c, loja, new[] { a.Id })).Count > 0)
+            throw new GestaoException("NAO_ELEGIVEL", "Este valor veio do acerto de um motoboy: não se desfaz pela fita.", 422);
         if (!Estornavel(a, contas.Gaveta))
             throw new GestaoException("NAO_ELEGIVEL", "Este lançamento não pode ser corrigido pelo caixa.", 422);
         if (a.CorrigidoPor.Count > 0 && !aceitaEstornado) throw new GestaoException("JA_ESTORNADO", "Este movimento já foi estornado.", 409);
@@ -300,7 +391,7 @@ SELECT a.id, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_no
     }
 
     private static Task Inserir(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, Guid id, string chave, DateOnly dia, string tipo, Guid? alvo,
-        decimal? anterior, decimal? novo, string motivo, int usuario)
+        decimal? anterior, decimal? novo, string motivo, int usuario, string? linha = null, string? formaAnterior = null, string? formaNova = null)
     {
         return Executar();
         async Task Executar()
@@ -308,9 +399,10 @@ SELECT a.id, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_no
             try
             {
                 await c.ExecuteAsync(@"
-INSERT INTO gestao_caixa_solicitacoes (id, estabelecimento_id, chave, dia, tipo, acontecimento_id, fundo_anterior, fundo_novo, motivo, solicitado_por, solicitado_em)
-VALUES (@id, @loja, @chave, @dia, @tipo, @alvo, @anterior, @novo, @motivo, @usuario, now())",
-                    new { id, loja, chave, dia = dia.ToDateTime(TimeOnly.MinValue), tipo, alvo, anterior, novo, motivo, usuario }, tx);
+INSERT INTO gestao_caixa_solicitacoes (id, estabelecimento_id, chave, dia, tipo, acontecimento_id, fundo_anterior, fundo_novo, motivo, solicitado_por, solicitado_em,
+       linha, forma_anterior, forma_nova)
+VALUES (@id, @loja, @chave, @dia, @tipo, @alvo, @anterior, @novo, @motivo, @usuario, now(), @linha, @formaAnterior, @formaNova)",
+                    new { id, loja, chave, dia = dia.ToDateTime(TimeOnly.MinValue), tipo, alvo, anterior, novo, motivo, usuario, linha, formaAnterior, formaNova }, tx);
             }
             catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
             {
@@ -339,11 +431,16 @@ VALUES (@id, @loja, @chave, @dia, @tipo, @alvo, @anterior, @novo, @motivo, @usua
             var valor = a.Lancamentos.Where(l => l.ContaId == gaveta).Sum(l => l.Valor);
             if (valor == 0) valor = a.Liquidacoes.Where(q => q.ContaId == gaveta).Sum(q => q.Valor);
             if (valor == 0) valor = a.Lancamentos.Where(l => l.CorrigeLancamentoId is null).Sum(l => l.Valor);
+            if (valor == 0) valor = a.Liquidacoes.Where(q => q.CorrigeLiquidacaoId is null).Sum(q => q.Valor);
+            // Troca de forma é sobre uma linha: o valor mostrado é o dela, não o do movimento inteiro.
+            if (r.Linha is { } linha)
+                valor = a.Lancamentos.Where(l => linha == $"{a.Id}:{l.Linha}").Select(l => (decimal?)l.Valor).FirstOrDefault()
+                    ?? a.Liquidacoes.Where(q => linha == $"{a.Id}:q:{q.Id}").Select(q => (decimal?)q.Valor).FirstOrDefault() ?? valor;
             movimento = new MovimentoSolicitado(a.Id, a.Tipo, a.Descricao, a.DataFato, valor);
         }
         return new SolicitacaoDto(r.Id, DateOnly.FromDateTime(r.Dia), r.Tipo, r.Status, movimento, r.FundoAnterior, r.FundoNovo, r.Motivo,
             r.SolicitadoPor, r.SolicitadoPorNome, Utc(r.SolicitadoEm), r.DecididoPor, r.DecididoPorNome,
-            r.DecididoEm is { } em ? Utc(em) : null, r.MotivoDecisao, r.CorrecaoId);
+            r.DecididoEm is { } em ? Utc(em) : null, r.MotivoDecisao, r.CorrecaoId, r.FormaAnterior, r.FormaNova, r.Linha);
     }
 
     private static string ChaveDe(string? chave)

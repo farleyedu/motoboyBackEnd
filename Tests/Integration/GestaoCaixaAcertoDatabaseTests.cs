@@ -208,7 +208,7 @@ public partial class DeliverySyncDatabaseTests
         var caixa = new CaixaService(db.Source, livro);
         var operador = GestaoPapeis.Resolver((m, _) => m is "Caixa", false);
         var hoje = await caixa.Hoje(db.StoreId, default);
-        await db.Execute("UPDATE pedido SET status_pedido = @s, status_pagamento = 'Pendente' WHERE id = 24", new { s = (int)APIBack.Model.Enum.StatusPedido.Pendente });
+        await db.Execute("UPDATE pedido SET status_pedido = @s, status_pagamento = 'Pendente', motoboy_responsavel = NULL WHERE id = 24", new { s = (int)APIBack.Model.Enum.StatusPedido.Pendente });
         var antes = Gaveta(await livro.Contas(db.StoreId, default));
 
         // Recebeu antes de entregar: entrou na gaveta, deve ao cliente e ainda não é venda. Reenvio não lança de novo.
@@ -242,7 +242,7 @@ public partial class DeliverySyncDatabaseTests
         var caixa = new CaixaService(db.Source, livro);
         var operador = GestaoPapeis.Resolver((m, _) => m is "Caixa", false);
         var hoje = await caixa.Hoje(db.StoreId, default);
-        await db.Execute("UPDATE pedido SET status_pedido = @s, status_pagamento = 'Pendente' WHERE id = 24", new { s = (int)APIBack.Model.Enum.StatusPedido.Pendente });
+        await db.Execute("UPDATE pedido SET status_pedido = @s, status_pagamento = 'Pendente', motoboy_responsavel = NULL WHERE id = 24", new { s = (int)APIBack.Model.Enum.StatusPedido.Pendente });
         var antes = Gaveta(await livro.Contas(db.StoreId, default));
         await caixa.ReceberAntecipado(db.StoreId, 7, operador, new RecebimentoAntecipadoRequest("a2", hoje, 24, FormaCaixa.Dinheiro, 64m), default);
 

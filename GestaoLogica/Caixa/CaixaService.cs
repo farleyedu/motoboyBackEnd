@@ -36,6 +36,7 @@ public interface ICaixaService
     Task<IReadOnlyList<SolicitacaoDto>> Solicitacoes(Guid loja, int usuario, GestaoPapeis.Acesso acesso, string? status, DateOnly? dia, CancellationToken ct);
     Task<SolicitacaoDto> Decidir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, Guid solicitacaoId, DecisaoRequest req, CancellationToken ct);
     Task<CorrigirFundoResposta> CorrigirFundo(Guid loja, int usuario, GestaoPapeis.Acesso acesso, DateOnly dia, CorrigirFundoRequest req, CancellationToken ct);
+    Task<CorrigirFundoResposta> TrocarForma(Guid loja, int usuario, GestaoPapeis.Acesso acesso, DateOnly dia, TrocarFormaRequest req, CancellationToken ct);
     // 6C5: aba Motoboys (acerto em lote) e recebimento do que ficou a receber (CaixaService.Acertos.cs).
     Task<IReadOnlyList<MotoboyDoDia>> MotoboysDoDia(Guid loja, DateOnly dia, CancellationToken ct);
     Task<AcertoDto> Acertar(Guid loja, int usuario, GestaoPapeis.Acesso acesso, AcertoRequest req, CancellationToken ct);
@@ -177,7 +178,7 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         var pendentes = await PendentesPorMovimento(c, loja, dia);
         var aberto = row.FechadoEm is null && row.EnvioEm is null;
         var (inicio, fim) = await JanelaDoCaixa(c, loja, row, ct);
-        var fita = await Fita(loja, dia, contas.Gaveta, ct, fundo, aberto, pendentes.Movimentos, inicio, fim);
+        var fita = await Fita(loja, dia, contas.Gaveta, ct, fundo, aberto, pendentes.Movimentos, inicio, fim, pendentes.Linhas);
         var avisos = await AvisosDoCaixa(c, loja, fita, inicio, fim);
         // Do 2º turno em diante a fita é só do turno (a gaveta); as vendas e o resultado do dia precisam de todos os turnos.
         IReadOnlyList<LinhaFita>? fitaDoDia = null;
@@ -548,14 +549,18 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
     /// <param name="inicio">Início da janela do caixa (ver JanelaDoCaixa).</param>
     /// <param name="fim">Fechamento do caixa; aberto, sem fim (a madrugada do dia seguinte ainda é dele).</param>
     private async Task<IReadOnlyList<LinhaFita>> Fita(Guid loja, DateOnly dia, Guid gaveta, CancellationToken ct, decimal? fundoEfetivo = null,
-        bool diaAberto = false, IReadOnlyDictionary<Guid, Guid>? pendentes = null, DateTimeOffset? inicio = null, DateTimeOffset? fim = null)
+        bool diaAberto = false, IReadOnlyDictionary<Guid, Guid>? pendentes = null, DateTimeOffset? inicio = null, DateTimeOffset? fim = null,
+        IReadOnlyDictionary<string, Guid>? trocasPendentes = null)
     {
+        // O que veio de acerto de motoboy (dinheiro, Pix ou cartão) não se desfaz pela fita. Preenchido junto com as trocas de forma.
+        var deAcerto = new HashSet<Guid>();
         LinhaFita Marca(LinhaFita l, AcontecimentoDto a)
         {
             var estornada = a.CorrigidoPor.Count > 0;
             var pendente = pendentes is not null && pendentes.TryGetValue(a.Id, out var s) ? s : (Guid?)null;
-            return l with { Estornada = estornada, SolicitacaoPendente = pendente,
-                Corrigivel = diaAberto && !estornada && pendente is null && Estornavel(a, gaveta) };
+            var troca = trocasPendentes is not null && trocasPendentes.TryGetValue(l.Id, out var t) ? t : (Guid?)null;
+            return l with { Estornada = estornada, SolicitacaoPendente = pendente ?? troca,
+                Corrigivel = diaAberto && !estornada && pendente is null && troca is null && !deAcerto.Contains(a.Id) && Estornavel(a, gaveta) };
         }
         var fuso = await livro.Fuso(loja, ct);
         // A janela real do caixa: de `inicio` até `fim` (aberto, até agora), sem o limite de 500 da linha do tempo (a lista é paginada).
@@ -568,6 +573,31 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
         foreach (var faltando in acontecimentos.Where(a => a.CorrigeId is { } o && !porId.ContainsKey(o)).Select(a => a.CorrigeId!.Value).Distinct().ToList())
             if (await livro.Obter(loja, faltando, ct) is { } original) porId[faltando] = original;
         var contasDoLivro = await livro.Contas(loja, ct);
+        // Formas trocadas (Pix ↔ cartão), por linha; vale a última aprovada.
+        var trocas = new Dictionary<string, (string Anterior, string Nova)>();
+        await using (var c = await dataSource.OpenConnectionAsync(ct))
+        {
+            var ids = porId.Keys.ToArray();
+            foreach (var t in await c.QueryAsync<(string Linha, string Anterior, string Nova)>(@"SELECT linha, forma_anterior, forma_nova
+  FROM gestao_caixa_solicitacoes WHERE estabelecimento_id = @loja AND tipo = 'trocar_forma' AND status = 'aprovada' AND acontecimento_id = ANY(@ids)
+ ORDER BY decidido_em, id", new { loja, ids }))
+                trocas[t.Linha] = (t.Anterior, t.Nova);
+            deAcerto.UnionWith(await DeAcerto(c, loja, ids));
+        }
+        // Linha em Pix ou cartão da maquininha: aplica a troca e diz se dá para trocar de novo.
+        LinhaFita Digital(LinhaFita l, AcontecimentoDto a)
+        {
+            if (l.Destino != FormaDestino.Maquininha || l.Canal == CanalDaLinha.Online) return l;
+            if (trocas.TryGetValue(l.Id, out var t)) l = l with { Forma = t.Nova, FormaAnterior = t.Anterior, Pendencia = null };
+            var troca = trocasPendentes is not null && trocasPendentes.TryGetValue(l.Id, out var s) ? s : (Guid?)null;
+            var livre = a.CorrigidoPor.Count == 0 && l.SolicitacaoPendente is null && troca is null;
+            return l with { Estornada = a.CorrigidoPor.Count > 0, SolicitacaoPendente = l.SolicitacaoPendente ?? troca,
+                PodeTrocarForma = diaAberto && livre };
+        }
+        // A linha negativa de um estorno sai na mesma forma (já trocada) da linha que ela desfaz.
+        string FormaTrocada(string linhaOriginal, string forma) => trocas.TryGetValue(linhaOriginal, out var t) ? t.Nova : forma;
+        string LinhaDoLancamento(AcontecimentoDto original, LancamentoDto correcao) =>
+            $"{original.Id}:{original.Lancamentos.FirstOrDefault(x => x.Id == correcao.CorrigeLancamentoId)?.Linha}";
         var motoboys = contasDoLivro.Where(k => k.Tipo == TipoConta.Recebivel && k.Subtipo == APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoMotoboys)
             .Select(k => k.Id).ToHashSet();
         // Para onde foi o dinheiro de cada linha (gaveta física, maquininha, repasse do iFood…) e de que pedido ele veio: o pedido vem do
@@ -636,9 +666,9 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
                     var destino = DestinoDe(l.ContaId);
                     var digital = destino == FormaDestino.Maquininha;
                     var formaDaLinha = digital ? FormaDigital(destino, forma, partes, l.Valor, a.Descricao) : CaixaRegras.FormaDaLinha(destino, forma, partes, l.Valor);
-                    fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, "venda", a.Descricao, formaDaLinha, l.Valor, PedidoId: PedidoDaOrigem(a), Destino: destino,
-                        Canal: digital ? canal : null, ComMotoboy: digital && ComMotoboy(a, l),
-                        Pendencia: formaDaLinha == FormaCaixa.Outro ? "forma_desconhecida" : null));
+                    fita.Add(Digital(new LinhaFita($"{a.Id}:{l.Linha}", hora, "venda", a.Descricao, formaDaLinha, l.Valor, PedidoId: PedidoDaOrigem(a),
+                        Destino: destino, Canal: digital ? canal : null, ComMotoboy: digital && ComMotoboy(a, l),
+                        Pendencia: formaDaLinha == FormaCaixa.Outro ? "forma_desconhecida" : null), a));
                 }
                 continue;
             }
@@ -646,14 +676,15 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             if (a.Tipo == APIBack.GestaoLogica.Vendas.VendaDoPedido.TipoAdiantamento)
             {
                 foreach (var l in a.Lancamentos.Where(l => l.Sentido == Sentido.Entrada))
-                    fita.Add(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, "adiant", a.Descricao, doAdiantamento[a.Id].Forma, l.Valor,
-                        PedidoId: doAdiantamento[a.Id].Pedido, Destino: DestinoDe(l.ContaId)), a));
+                    fita.Add(Digital(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, "adiant", a.Descricao, doAdiantamento[a.Id].Forma, l.Valor,
+                        PedidoId: doAdiantamento[a.Id].Pedido, Destino: DestinoDe(l.ContaId)), a), a));
                 continue;
             }
             if (a.Correcao == Correcao.Estorno && a.CorrigeId is { } adiantado && doAdiantamento.TryGetValue(adiantado, out var origem))
             {
                 foreach (var l in a.Lancamentos.Where(l => l.Sentido == Sentido.Entrada))
-                    fita.Add(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, "canc", a.Descricao, origem.Forma, l.Valor,
+                    fita.Add(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, "canc", a.Descricao,
+                        FormaTrocada(LinhaDoLancamento(porId[adiantado], l), origem.Forma), l.Valor,
                         PedidoId: origem.Pedido, Destino: DestinoDe(l.ContaId)), a));
                 continue;
             }
@@ -662,9 +693,12 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             {
                 if (FormaCaixa.Maquininha.Contains(formaRecebida))
                     foreach (var q in a.Liquidacoes.Where(q => q.CorrigeLiquidacaoId is null))
-                        fita.Add(new LinhaFita($"{a.Id}:q:{q.Id}", hora, "venda", a.Descricao, formaRecebida, q.Valor,
+                    {
+                        var linha = Digital(new LinhaFita($"{a.Id}:q:{q.Id}", hora, "venda", a.Descricao, formaRecebida, q.Valor,
                             PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pm) ? pm : null, Destino: DestinoDe(q.ContaId),
-                            Canal: CanalDaLinha.Maquininha));
+                            Canal: CanalDaLinha.Maquininha), a);
+                        fita.Add(Marca(linha, a) with { PodeTrocarForma = linha.PodeTrocarForma && pendentes?.ContainsKey(a.Id) != true });
+                    }
                 continue;
             }
             // Estorno/ajuste de venda ou de recebimento que caiu na maquininha: linha negativa na mesma forma, para o esperado descontar.
@@ -677,7 +711,8 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
                     var canalV = CanalDa(alvoOriginal.Dados);
                     foreach (var l in a.Lancamentos.Where(l => l.Natureza == Natureza.Receita && l.ContaId is { } k && DestinoDe(k) == FormaDestino.Maquininha))
                     {
-                        var fv = FormaDigital(FormaDestino.Maquininha, formaV, partesV, Math.Abs(l.Valor), a.Descricao);
+                        var fv = FormaTrocada(LinhaDoLancamento(alvoOriginal, l),
+                            FormaDigital(FormaDestino.Maquininha, formaV, partesV, Math.Abs(l.Valor), a.Descricao));
                         fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, tipoCorr, a.Descricao, fv, l.Valor, PedidoId: PedidoDaOrigem(alvoOriginal),
                             Destino: FormaDestino.Maquininha, Canal: canalV, Pendencia: fv == FormaCaixa.Outro ? "forma_desconhecida" : null));
                     }
@@ -685,7 +720,8 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
                 else if (alvoOriginal.Tipo == "pagamento" && FormaDoRecebimento(alvoOriginal) is { } formaP && FormaCaixa.Maquininha.Contains(formaP))
                 {
                     foreach (var q in a.Liquidacoes.Where(q => q.CorrigeLiquidacaoId is not null && DestinoDe(q.ContaId) == FormaDestino.Maquininha))
-                        fita.Add(new LinhaFita($"{a.Id}:q:{q.Id}", hora, tipoCorr, a.Descricao, formaP, q.Valor,
+                        fita.Add(new LinhaFita($"{a.Id}:q:{q.Id}", hora, tipoCorr, a.Descricao,
+                            FormaTrocada($"{alvoOriginal.Id}:q:{q.CorrigeLiquidacaoId}", formaP), q.Valor,
                             PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pc) ? pc : null, Destino: FormaDestino.Maquininha,
                             Canal: CanalDaLinha.Maquininha));
                 }

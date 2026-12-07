@@ -33,7 +33,7 @@ public static class FormaDestino
 /// </summary>
 public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descricao, string Forma, decimal Valor,
     bool Corrigivel = false, bool Estornada = false, Guid? SolicitacaoPendente = null, int? PedidoId = null, string? Destino = null,
-    string? Canal = null, bool ComMotoboy = false, string? Pendencia = null);
+    string? Canal = null, bool ComMotoboy = false, string? Pendencia = null, bool PodeTrocarForma = false, string? FormaAnterior = null);
 
 /// <summary><c>Canal</c> de uma linha digital: maquininha física ou online (link/integração/Pix do chat), que não entra no esperado da maquininha.</summary>
 public static class CanalDaLinha
@@ -225,6 +225,9 @@ public sealed record EstornarMovimentoRequest(string? ChaveIdempotencia, string?
 /// <summary><c>Decisao</c>: "aprovar" ou "rejeitar". O motivo é obrigatório ao rejeitar.</summary>
 public sealed record DecisaoRequest(string? Decisao, string? Motivo);
 
+/// <summary>Linha da fita em Pix ou cartão que passa a outra dessas formas. <c>LinhaId</c> é o <c>Id</c> da linha.</summary>
+public sealed record TrocarFormaRequest(string? ChaveIdempotencia, string? LinhaId, string? FormaNova, string? Motivo);
+
 /// <summary><c>FundoAtual</c> = o fundo efetivo que a pessoa viu; se mudou desde então, a correção é recusada (CONFLITO).</summary>
 public sealed record CorrigirFundoRequest(string? ChaveIdempotencia, decimal FundoAtual, decimal FundoNovo, string? Motivo);
 
@@ -232,7 +235,8 @@ public sealed record MovimentoSolicitado(Guid Id, string Tipo, string Descricao,
 
 public sealed record SolicitacaoDto(Guid Id, DateOnly Dia, string Tipo, string Status, MovimentoSolicitado? Movimento, decimal? FundoAnterior,
     decimal? FundoNovo, string Motivo, int SolicitadoPor, string? SolicitadoPorNome, DateTimeOffset SolicitadoEm, int? DecididoPor,
-    string? DecididoPorNome, DateTimeOffset? DecididoEm, string? MotivoDecisao, Guid? CorrecaoId);
+    string? DecididoPorNome, DateTimeOffset? DecididoEm, string? MotivoDecisao, Guid? CorrecaoId, string? FormaAnterior = null,
+    string? FormaNova = null, string? Linha = null);
 
 public sealed record CorrecaoFundoDto(Guid Id, DateOnly Dia, DateTimeOffset Em, int Por, string? PorNome, decimal FundoAnterior,
     decimal FundoNovo, string Motivo);
