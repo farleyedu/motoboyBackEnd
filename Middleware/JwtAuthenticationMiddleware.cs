@@ -39,6 +39,11 @@ namespace APIBack.Middleware
                 await TryAttachPayloadAsync(context, jwtService, configuration, queryToken);
             }
 
+#if DEBUG
+            // Sem token, na maquina de desenvolvimento: entra como gestor da Zippy (veja DebugGestorZippy).
+            await DebugGestorZippy.AnexarAsync(context);
+#endif
+
             await _next(context);
         }
 
