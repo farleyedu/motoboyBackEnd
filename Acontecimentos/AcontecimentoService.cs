@@ -32,6 +32,11 @@ public interface IAcontecimentosService
     Task<IReadOnlyList<DateOnly>> MesesFechados(Guid loja, CancellationToken ct);
     Task<AcontecimentoDto?> Obter(Guid loja, Guid id, CancellationToken ct);
     Task<IReadOnlyList<AcontecimentoDto>> LinhaDoTempo(Guid loja, PeriodoFiltro filtro, CancellationToken ct);
+    /// <summary>
+    /// Todos os acontecimentos da loja entre <paramref name="de"/> e <paramref name="ate"/> (por data_fato), sem teto: lê em páginas de 500
+    /// (o limite de uma consulta) até acabar. Mais novos primeiro. É o que o Caixa usa para a janela do caixa.
+    /// </summary>
+    Task<IReadOnlyList<AcontecimentoDto>> Janela(Guid loja, DateTimeOffset de, DateTimeOffset ate, CancellationToken ct);
     Task<IReadOnlyList<LancamentoDto>> Lancamentos(Guid loja, PeriodoFiltro filtro, CancellationToken ct);
     Task<IReadOnlyList<MovimentoDto>> Movimentos(Guid loja, PeriodoFiltro filtro, CancellationToken ct);
     Task<IReadOnlyList<ContaDto>> Contas(Guid loja, CancellationToken ct);
@@ -193,6 +198,21 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
         return await AcontecimentoSql.Acontecimentos(c, null, loja, null, Periodo(filtro), await AcontecimentoSql.Fuso(c, null, loja));
+    }
+
+    public async Task<IReadOnlyList<AcontecimentoDto>> Janela(Guid loja, DateTimeOffset de, DateTimeOffset ate, CancellationToken ct)
+    {
+        const int pagina = 500;
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var fuso = await AcontecimentoSql.Fuso(c, null, loja);
+        var todos = new List<AcontecimentoDto>();
+        while (true)
+        {
+            var lote = await AcontecimentoSql.Acontecimentos(c, null, loja, null,
+                new PeriodoFiltro { De = de, AteEm = ate, Limite = pagina, Deslocamento = todos.Count }, fuso);
+            todos.AddRange(lote);
+            if (lote.Count < pagina) return todos;
+        }
     }
 
     public async Task<IReadOnlyList<LancamentoDto>> Lancamentos(Guid loja, PeriodoFiltro filtro, CancellationToken ct)

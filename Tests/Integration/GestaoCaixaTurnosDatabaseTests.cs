@@ -48,7 +48,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             var gerente = GestaoPapeis.Resolver((_, _) => true, false);
             var operador = GestaoPapeis.Resolver((m, _) => m is "Caixa", false);
             var hoje = await caixa.Hoje(loja, default);
-            var maq = new Dictionary<string, decimal>();
+            var maq = new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 };
 
             // Aberto com R$ 100 e R$ 50 de venda em dinheiro: esperado R$ 150.
             await caixa.Abrir(loja, 8, operador, new AbrirCaixaRequest(hoje, 100), default);

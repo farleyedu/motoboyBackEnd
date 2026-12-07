@@ -7,6 +7,8 @@ namespace APIBack.GestaoLogica.Caixa;
 public static class FormaCaixa
 {
     public const string Dinheiro = "din", Pix = "pix", Debito = "deb", Credito = "cre", Ifood = "ifood";
+    /// <summary>Linha digital sem forma conhecida: não conta em nenhuma forma conferida e fica registrada como pendência.</summary>
+    public const string Outro = "outro";
     public static readonly string[] Todas = { Dinheiro, Pix, Debito, Credito, Ifood };
     public static readonly string[] Maquininha = { Debito, Credito, Pix };
 }
@@ -30,7 +32,30 @@ public static class FormaDestino
 /// <see cref="FormaDestino"/> (gaveta, maquininha, ifood, motoboy ou outro): venda é faturamento, só <c>gaveta</c> é dinheiro físico.
 /// </summary>
 public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descricao, string Forma, decimal Valor,
-    bool Corrigivel = false, bool Estornada = false, Guid? SolicitacaoPendente = null, int? PedidoId = null, string? Destino = null);
+    bool Corrigivel = false, bool Estornada = false, Guid? SolicitacaoPendente = null, int? PedidoId = null, string? Destino = null,
+    string? Canal = null, bool ComMotoboy = false, string? Pendencia = null);
+
+/// <summary><c>Canal</c> de uma linha digital: maquininha física ou online (link/integração/Pix do chat), que não entra no esperado da maquininha.</summary>
+public static class CanalDaLinha
+{
+    public const string Maquininha = "maquininha", Online = "online";
+}
+
+/// <summary>Situação de uma forma digital na conferência do fechamento.</summary>
+public static class SituacaoDigital
+{
+    public const string Bate = "bate", SemMovimento = "sem_movimento", Divergente = "divergente";
+}
+
+/// <summary>O que o operador (ou o gerente) informou de uma forma digital. Vazio nunca é zero: sem <c>Informado</c> e sem <c>SemMovimento</c> é incompleto.</summary>
+public sealed record DigitalInformadoRequest(decimal? Informado, bool SemMovimento = false, string? Justificativa = null);
+
+/// <summary>Como uma forma digital ficou gravada no fechamento (coluna <c>conferencia_digital</c>).</summary>
+public sealed record ConferenciaDigitalForma(decimal Esperado, decimal? Informado, bool SemMovimento, decimal? Diferenca, string Situacao,
+    string? Justificativa, IReadOnlyList<int> Pedidos);
+
+/// <summary>Uma contagem da gaveta, do ciclo atual (a mais nova por último). <c>Cega</c>: o esperado ainda não tinha sido mostrado.</summary>
+public sealed record ContagemResumo(int Sequencia, bool Cega, int Por, string? PorNome, DateTimeOffset Em, decimal Contado, decimal Esperado);
 
 /// <summary>
 /// <c>Situacao</c> = eixo operacional: chave oficial do status (pendente, atribuido, em_rota, aguardando_motoboy). <c>Dia</c> = dia
@@ -50,7 +75,7 @@ public sealed record AjusteFechamento(Guid Id, DateTimeOffset Em, int Por, decim
 public sealed record FechamentoDto(string Id, DateOnly Dia, int Operador, DateTimeOffset Abertura, DateTimeOffset Fechamento,
     decimal Esperado, decimal Contado, IReadOnlyDictionary<string, decimal> Maquininha, IReadOnlyDictionary<string, decimal> MaquininhaEsperado,
     string? Justificativa, decimal Fica, decimal Cofre, IReadOnlyList<AjusteFechamento> Ajustes, string? OperadorNome = null, int Turno = 1,
-    bool Ajustavel = true);
+    bool Ajustavel = true, IReadOnlyDictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null, IReadOnlyList<ContagemResumo>? Contagens = null);
 
 /// <param name="Aberto">Aberto de verdade: nem fechado nem com fechamento esperando o gerente (aí o caixa fica travado).</param>
 /// <param name="Aguardando">Fechamento enviado pelo operador esperando a aprovação do gerente.</param>
@@ -64,7 +89,7 @@ public sealed record CaixaDoDia(DateOnly Dia, bool Aberto, DateTimeOffset? Abert
     IReadOnlyList<PedidoEmAberto> PedidosEmAberto, FechamentoDto? Fechamento, string? PorNome = null, decimal? FundoOriginal = null,
     IReadOnlyList<CorrecaoFundoDto>? CorrecoesFundo = null, int SolicitacoesPendentes = 0, EnvioDoFechamento? Aguardando = null,
     DevolucaoDoFechamento? Devolvido = null, string? AprovadoPorNome = null, int Turno = 1, IReadOnlyList<FechamentoAnterior>? Anteriores = null,
-    bool AprovacaoPendente = false, IReadOnlyList<LinhaFita>? FitaDoDia = null, bool ContaMaquininha = false);
+    bool AprovacaoPendente = false, IReadOnlyList<LinhaFita>? FitaDoDia = null, bool ContaMaquininha = false, IReadOnlyList<string>? Avisos = null);
 
 /// <summary>
 /// Que dia o caixa está rodando. <c>Dia</c> = dia em operação (o do caixa aberto; sem caixa aberto, o da virada); <c>DiaDoCalendario</c>
@@ -107,7 +132,7 @@ public sealed record ProrrogarCaixaRequest(DateOnly Dia, string? Ate, string? Mo
 
 /// <summary>Fechar com conferência o Caixa de expediente anterior. <c>MotivoAtraso</c> (mínimo de 3 letras) fica na auditoria. Mesmas regras do fechamento.</summary>
 public sealed record RegularizarCaixaRequest(DateOnly Dia, ContagemCaixa Contagem, IReadOnlyDictionary<string, decimal>? Maquininha, string? Justificativa,
-    decimal Fica, string? MotivoAtraso);
+    decimal Fica, string? MotivoAtraso, Guid? ContagemId = null, IReadOnlyDictionary<string, DigitalInformadoRequest>? Digital = null);
 
 /// <summary>
 /// Um fechamento que saiu do dia. <c>Destino</c> = <c>novo_turno</c> (o fechamento vale; o dia abriu outro turno) ou <c>reaberto</c>
@@ -139,7 +164,8 @@ public sealed record SalvarConfigDoCaixaRequest(decimal? ToleranciaFechamento, b
 /// <summary>O que o operador contou e enviou ao gerente (nada disso está no livro até a aprovação).</summary>
 public sealed record EnvioDoFechamento(DateTimeOffset Em, int Por, string? PorNome, ContagemCaixa Contagem, decimal Esperado, decimal Contado,
     decimal Diferenca, IReadOnlyDictionary<string, decimal> Maquininha, IReadOnlyDictionary<string, decimal> MaquininhaEsperado, string? Justificativa,
-    decimal Fica, decimal Tolerancia);
+    decimal Fica, decimal Tolerancia, IReadOnlyDictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null,
+    IReadOnlyList<ContagemResumo>? Contagens = null);
 
 public sealed record DevolucaoDoFechamento(DateTimeOffset Em, int Por, string? PorNome, string Motivo);
 
@@ -147,7 +173,8 @@ public sealed record DevolucaoDoFechamento(DateTimeOffset Em, int Por, string? P
 /// Decisão do gerente sobre um fechamento enviado: <c>aprovar</c> (com <c>Recontagem</c> opcional, que substitui a contagem do operador,
 /// guardada) ou <c>devolver</c> (com <c>Motivo</c>; só no próprio dia).
 /// </summary>
-public sealed record DecisaoDoFechamentoRequest(string? Decisao, ContagemCaixa? Recontagem, string? Justificativa, decimal? Fica, string? Motivo);
+public sealed record DecisaoDoFechamentoRequest(string? Decisao, ContagemCaixa? Recontagem, string? Justificativa, decimal? Fica, string? Motivo,
+    IReadOnlyDictionary<string, DigitalInformadoRequest>? Digital = null);
 
 /// <summary>Fechamento esperando o gerente (aviso no painel).</summary>
 /// <param name="Fechado">true: o operador fechou (já está no livro) e só falta o gerente aprovar; false: enviado, esperando a decisão.</param>
@@ -157,7 +184,17 @@ public sealed record FechamentoAguardando(DateOnly Dia, DateTimeOffset Em, strin
 /// <summary>Contagem por cédula (200, 100, 50, 20, 10, 5, 2) mais o total em moedas.</summary>
 public sealed record ContagemCaixa(IReadOnlyDictionary<int, int>? Notas, decimal Moedas);
 
-public sealed record ConferenciaDaContagem(decimal Esperado, decimal Contado, decimal Diferenca);
+/// <summary>Um pedido dentro do esperado digital de uma forma (valor líquido de estornos). <c>ComMotoboy</c>: cartão que ainda está com o motoboy.</summary>
+public sealed record PedidoDaConferencia(int PedidoId, string Numero, decimal Valor, string Hora, bool ComMotoboy = false);
+
+public sealed record FormaDigitalDaContagem(decimal Esperado, IReadOnlyList<PedidoDaConferencia> Pedidos);
+
+/// <summary>
+/// Resposta da contagem (CONTRATO.md): a gaveta e o esperado digital calculados pela mesma função do fechamento. <c>Digital</c> tem deb, cre, pix,
+/// pixOnline e cartaoOnline; os dois online são informativos. <c>Avisos</c> = saúde do caixa (conta a conciliar faltando, pendências).
+/// </summary>
+public sealed record ConferenciaDaContagem(decimal Esperado, decimal Contado, decimal Diferenca, Guid? ContagemId = null, int Sequencia = 1,
+    bool Cega = true, IReadOnlyDictionary<string, FormaDigitalDaContagem>? Digital = null, decimal IfoodOnline = 0, IReadOnlyList<string>? Avisos = null);
 
 public sealed record AbrirCaixaRequest(DateOnly Dia, decimal Fundo);
 
@@ -169,7 +206,7 @@ public sealed record MovimentoCaixaRequest(string? ChaveIdempotencia, DateOnly D
     Guid? ContaId = null, Guid? PessoaId = null, Guid? LancamentoId = null);
 
 public sealed record FecharCaixaRequest(DateOnly Dia, ContagemCaixa Contagem, IReadOnlyDictionary<string, decimal>? Maquininha, string? Justificativa,
-    decimal Fica);
+    decimal Fica, Guid? ContagemId = null, IReadOnlyDictionary<string, DigitalInformadoRequest>? Digital = null);
 
 public sealed record AjustarFechamentoRequest(decimal ContadoNovo, string? Motivo);
 

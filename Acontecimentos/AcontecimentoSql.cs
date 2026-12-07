@@ -264,12 +264,15 @@ SELECT a.id, a.tipo, a.modulo, a.data_fato, a.registrado_em, a.mes_referencia, a
    AND (@tipo::text IS NULL OR a.tipo = @tipo)
    AND (@origemTipo::text IS NULL OR a.origem_tipo = @origemTipo)
    AND (@origemId::text IS NULL OR a.origem_id = @origemId)
- ORDER BY a.data_fato DESC, a.registrado_em DESC
- LIMIT @limite;",
+   AND (@de::timestamptz IS NULL OR a.data_fato >= @de)
+   AND (@ateEm::timestamptz IS NULL OR a.data_fato <= @ateEm)
+ ORDER BY a.data_fato DESC, a.registrado_em DESC, a.id DESC
+ LIMIT @limite OFFSET @deslocamento;",
             new
             {
                 loja, ids = ids?.ToArray(), mes = f?.Mes, dia = f?.Dia, ate = f?.Ate, fuso = fuso ?? "America/Sao_Paulo", modulo = f?.Modulo,
-                tipo = f?.Tipo, origemTipo = f?.OrigemTipo, origemId = f?.OrigemId, limite = Math.Clamp(f?.Limite ?? 200, 1, 500)
+                tipo = f?.Tipo, origemTipo = f?.OrigemTipo, origemId = f?.OrigemId, limite = Math.Clamp(f?.Limite ?? 200, 1, 500),
+                de = f?.De, ateEm = f?.AteEm, deslocamento = Math.Max(f?.Deslocamento ?? 0, 0)
             }, tx)).ToList();
         if (rows.Count == 0) return new();
         var chaves = rows.Select(r => r.Id).ToArray();

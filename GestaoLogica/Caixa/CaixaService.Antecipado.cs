@@ -128,6 +128,7 @@ UPDATE pedido SET status_pagamento = 'Pago', tipo_pagamento = @tipo, troco = @tr
         try { await CriarContaAConciliar(loja, usuario, ct); }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         {
+            logger?.LogError(ex, "Caixa {Loja}: não foi possível criar a conta 'Maquininha a conciliar' (migração do Caixa não aplicada?).", loja);
             throw new GestaoException("SEM_CONTA", "A conta de conciliação da maquininha não existe: aplique a migração do Caixa.", 409);
         }
         return await ContaRecebivel(c, null, loja, subtipo)
@@ -146,7 +147,11 @@ UPDATE pedido SET status_pagamento = 'Pago', tipo_pagamento = @tipo, troco = @tr
         if (await ContaRecebivel(c, null, loja, "maquininha") is not null
             || await ContaRecebivel(c, null, loja, APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar) is not null) return;
         try { await CriarContaAConciliar(loja, usuario, ct); }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation) { }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            // Não derruba a abertura, mas deixa rastro: o aviso de saúde do Caixa (AvisosDoCaixa) mostra o problema na tela.
+            logger?.LogError(ex, "Caixa {Loja}: a conta 'Maquininha a conciliar' não pôde ser criada na abertura (migração do Caixa não aplicada?).", loja);
+        }
     }
 
     private static Task<Guid?> ContaRecebivel(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja, string subtipo) =>

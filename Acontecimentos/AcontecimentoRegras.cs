@@ -420,7 +420,8 @@ public static class AcontecimentoRegras
         var hash = Hash(new { tipo = "pagamento", alvo = alvo.Id, conta = conta.Id, data, responsavelId });
         return new AcontecimentoPlano(chave, hash, TipoAcontecimento.Pagamento, ModuloGestao.Financeiro, agora,
             Mes(DiaLocal(agora, fuso)), responsavelId, "lancamento", alvo.Id.ToString(), null,
-            Opcional(r.Descricao, 300) ?? $"{verbo}: {alvo.Descricao ?? alvo.Natureza}", "{}", null, null, null, null,
+            Opcional(r.Descricao, 300) ?? $"{verbo}: {alvo.Descricao ?? alvo.Natureza}",
+            r.Dados is { Count: > 0 } ? System.Text.Json.JsonSerializer.Serialize(r.Dados) : "{}", null, null, null, null,
             liqs.Sum(q => q.Valor), Array.Empty<LancamentoPlano>(), Array.Empty<MovimentoPlano>(), liqs);
     }
 
@@ -450,7 +451,8 @@ public static class AcontecimentoRegras
         var liq = new LiquidacaoPlano(alvo.Id, conta.Id, r.Valor, data, null);
         return new AcontecimentoPlano(chave, hash, TipoAcontecimento.Pagamento, ModuloGestao.Financeiro, agora,
             Mes(DiaLocal(agora, fuso)), responsavelId, "lancamento", alvo.Id.ToString(), null,
-            Opcional(r.Descricao, 300) ?? $"{verbo}: {alvo.Descricao ?? alvo.Natureza}", "{}", null, null, null, null,
+            Opcional(r.Descricao, 300) ?? $"{verbo}: {alvo.Descricao ?? alvo.Natureza}",
+            r.Dados is { Count: > 0 } ? System.Text.Json.JsonSerializer.Serialize(r.Dados) : "{}", null, null, null, null,
             r.Valor, Array.Empty<LancamentoPlano>(), Array.Empty<MovimentoPlano>(), new[] { liq });
     }
 

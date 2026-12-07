@@ -176,6 +176,12 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
         var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
         var hoje = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(agora, fuso).DateTime);
         var contas = await Contas(c, tx, loja, hoje);
+        // Pix/cartão pago sem nenhuma conta de maquininha: cria "Maquininha a conciliar" aqui mesmo (antes a venda ficava sem conta e o
+        // pagamento sumia do esperado do fechamento). Se o banco não deixa (migração do Caixa faltando), o erro aparece no log e a pendência
+        // sem_conta_maquininha continua marcando a venda (o Caixa mostra o aviso de saúde).
+        var aConciliar = contas.AConciliar;
+        if (contas.Maquininha == null && aConciliar == null && partes.Any(p => p.Forma is VendaRegras.Pix or VendaRegras.Deb or VendaRegras.Cre))
+            aConciliar = await GarantirContaAConciliar(c, tx, loja, responsavelId);
         var pendencias = new List<string>();
         if (total <= 0) pendencias.Add("valor_desconhecido");
         if (adiantamento != null && adiantamento.Valor > total) pendencias.Add("adiantamento_a_mais");
@@ -198,7 +204,7 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
                 // Cliente pagou em Pix/cartão: a dívida dele acabou. Com a maquininha cadastrada o recebível é dela (a operadora deve, não o cliente).
                 // Sem ela, o valor vai para "Maquininha a conciliar" (maquininha própria não vinculada); sem nem essa conta, fica a pendência
                 // sem_conta_maquininha, que o Caixa não cobra do cliente (CaixaService.LinhasAReceber).
-                VendaRegras.Pix or VendaRegras.Deb or VendaRegras.Cre => VendaRegras.ContaDigital(p.Forma!, contas.Maquininha, contas.AConciliar, motoboyId.HasValue),
+                VendaRegras.Pix or VendaRegras.Deb or VendaRegras.Cre => VendaRegras.ContaDigital(p.Forma!, contas.Maquininha, aConciliar, motoboyId.HasValue),
                 VendaRegras.Ifood => (contas.Ifood, false, contas.Ifood == null ? "sem_conta_ifood" : null),
                 _ => ((Guid?)null, false, "forma_desconhecida"),
             };
@@ -222,6 +228,8 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
         // Sem "motoboyId" a venda não entra nas pendências de acerto. Pago online continua lá (a integração é conferida no acerto, como sempre).
         if (motoboyId.HasValue && (!pagoAntes || VendaRegras.PagoOnline(pedido.TipoPagamento))) dados["motoboyId"] = motoboyId.Value;
         if (pendencias.Count > 0) dados["pendencias"] = pendencias;
+        // Pix/cartão pago online (link, integração, Pix cobrado pelo chat) não passou pela maquininha física: o fechamento não o confere.
+        if (VendaRegras.PagoOnline(pedido.TipoPagamento) || await PagoPorIntencao(c, tx, loja, pedidoId)) dados["canal"] = "online";
 
         try
         {
@@ -351,6 +359,34 @@ SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabel
             new { loja, subtipo }, tx);
         return (gaveta, aberto, await Recebivel("maquininha"), await Recebivel("ifood"), await Recebivel(SubtipoMotoboys), await Recebivel(SubtipoAdiantamentos), await Recebivel(SubtipoAConciliar));
     }
+
+    /// <summary>
+    /// Cria a conta "Maquininha a conciliar" dentro da transação da venda, sob um savepoint (uma violação de CHECK aborta a transação inteira
+    /// sem ele). Nunca engole o erro em silêncio: escreve no log do servidor e devolve nulo para a venda manter a pendência.
+    /// </summary>
+    private static async Task<Guid?> GarantirContaAConciliar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId)
+    {
+        const string chave = "caixa:maquininha-a-conciliar", ponto = "conta_a_conciliar";
+        await tx.SaveAsync(ponto);
+        try
+        {
+            await AcontecimentoSql.TravarChave(c, tx, loja, "conta:" + chave);
+            var id = await AcontecimentoSql.InserirConta(c, tx, loja, responsavelId, chave, TipoConta.Recebivel, SubtipoAConciliar, NomeAConciliar, null, null);
+            await tx.ReleaseAsync(ponto);
+            return id;
+        }
+        catch (PostgresException ex)
+        {
+            await tx.RollbackAsync(ponto);
+            Console.Error.WriteLine($"[Caixa] Loja {loja}: não foi possível criar a conta '{NomeAConciliar}' ({ex.SqlState}: {ex.MessageText}). Aplique a migração do Caixa; a venda digital fica com a pendência sem_conta_maquininha.");
+            return null;
+        }
+    }
+
+    /// <summary>O pedido tem uma cobrança online paga (Mercado Pago: cardápio ou chat). Sem a tabela, falso.</summary>
+    private static async Task<bool> PagoPorIntencao(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int pedidoId) =>
+        await Existe(c, tx, "pagamento_intent") && await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM pagamento_intent
+ WHERE id_estabelecimento = @loja AND pedido_id = @pedidoId AND status IN ('pago', 'estornado_parcial') AND valor_pago > 0);", new { loja, pedidoId }, tx);
 
     private static Task<bool> Existe(NpgsqlConnection c, NpgsqlTransaction tx, string tabela) =>
         c.ExecuteScalarAsync<bool>("SELECT to_regclass(@tabela) IS NOT NULL;", new { tabela }, tx);

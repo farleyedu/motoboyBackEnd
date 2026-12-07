@@ -108,7 +108,8 @@ UPDATE gestao_caixa_dias SET versao = versao + 1, ciclo_desde = @agora" + Limpar
     private const string Limpar = @",
        fechado_por = NULL, fechado_em = NULL, fechamento_id = NULL, recolhimento_id = NULL, esperado = NULL, contado = NULL,
        maquininha = NULL, maquininha_esperado = NULL, justificativa = NULL, fica = NULL, cofre = NULL, aprovado_por = NULL, aprovado_em = NULL,
-       envio_em = NULL, envio_por = NULL, envio = NULL, devolvido_em = NULL, devolvido_por = NULL, devolucao_motivo = NULL";
+       envio_em = NULL, envio_por = NULL, envio = NULL, devolvido_em = NULL, devolvido_por = NULL, devolucao_motivo = NULL,
+       conferencia_digital = NULL";
 
     private static GestaoException JaAbriu() =>
         new("FECHADO", "O caixa acabou de ser aberto de novo em outro aparelho. Atualize a tela.", 409);
@@ -152,10 +153,10 @@ UPDATE gestao_caixa_dias SET versao = versao + 1, ciclo_desde = @agora" + Limpar
         c.ExecuteAsync(@"
 INSERT INTO gestao_caixa_turnos (id, estabelecimento_id, dia, versao, turno, destino, por, em, motivo, estornos, fundo, aberto_por, aberto_em,
        ciclo_desde, fechado_por, fechado_em, fechamento_id, recolhimento_id, esperado, contado, maquininha, maquininha_esperado, justificativa,
-       fica, cofre, aprovado_por, aprovado_em)
+       fica, cofre, aprovado_por, aprovado_em, conferencia_digital)
 SELECT @id, estabelecimento_id, dia, versao, turno, @destino, @por, @em, @motivo, CAST(@estornos AS jsonb), fundo, aberto_por, aberto_em,
        ciclo_desde, fechado_por, fechado_em, fechamento_id, recolhimento_id, esperado, contado, maquininha, maquininha_esperado, justificativa,
-       fica, cofre, aprovado_por, aprovado_em
+       fica, cofre, aprovado_por, aprovado_em, conferencia_digital
   FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND dia = @dia AND versao = @versao AND fechado_em IS NOT NULL",
             new { id = Guid.NewGuid(), loja, dia = dia.ToDateTime(TimeOnly.MinValue), versao, destino, por, em, motivo,
                 estornos = JsonSerializer.Serialize(estornos) }, tx);
@@ -181,11 +182,13 @@ SELECT @id, estabelecimento_id, dia, versao, turno, @destino, @por, @em, @motivo
         public string? Maquininha { get; set; }
         public string? MaquininhaEsperado { get; set; }
         public string? Justificativa { get; set; }
+        public string? ConferenciaDigital { get; set; }
     }
 
     private const string ColunasTurno = @"t.destino, t.turno, t.dia, t.em, (SELECT u.nome::text FROM usuario u WHERE u.id = t.por) AS por_nome, t.motivo,
        t.aberto_em, t.fechado_em, t.fechado_por, (SELECT u.nome::text FROM usuario u WHERE u.id = t.fechado_por) AS fechado_por_nome, t.esperado,
-       t.contado, t.cofre, t.fica, t.maquininha::text AS maquininha, t.maquininha_esperado::text AS maquininha_esperado, t.justificativa";
+       t.contado, t.cofre, t.fica, t.maquininha::text AS maquininha, t.maquininha_esperado::text AS maquininha_esperado, t.justificativa,
+       t.conferencia_digital::text AS conferencia_digital";
 
     private static async Task<IReadOnlyList<FechamentoAnterior>> Anteriores(NpgsqlConnection c, Guid loja, DateOnly dia) =>
         (await c.QueryAsync<TurnoRow>($"SELECT {ColunasTurno} FROM gestao_caixa_turnos t WHERE t.estabelecimento_id = @loja AND t.dia = @dia ORDER BY t.versao",
@@ -206,7 +209,7 @@ SELECT @id, estabelecimento_id, dia, versao, turno, @destino, @por, @em, @motivo
                 return new FechamentoDto($"{dia:yyyy-MM-dd}:t{t.Turno}", dia, t.FechadoPor, Utc(t.AbertoEm), Utc(t.FechadoEm), t.Esperado, t.Contado,
                     t.Maquininha is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(t.Maquininha)!,
                     t.MaquininhaEsperado is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(t.MaquininhaEsperado)!,
-                    t.Justificativa, t.Fica ?? 0, t.Cofre ?? 0, Array.Empty<AjusteFechamento>(), t.FechadoPorNome, t.Turno, Ajustavel: false);
+                    t.Justificativa, t.Fica ?? 0, t.Cofre ?? 0, Array.Empty<AjusteFechamento>(), t.FechadoPorNome, t.Turno, Ajustavel: false, ConferenciaDigital: LerConferenciaDigital(t.ConferenciaDigital));
             }).ToList();
     }
 }

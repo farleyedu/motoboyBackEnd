@@ -90,7 +90,9 @@ public class GestaoCaixaRegrasTests
         Assert.Equal("ifood", CaixaRegras.FormaDaLinha(FormaDestino.Ifood, "din", partes, 50m));
         // Cartão e Pix sem parte que case com o valor: a principal vale se for de maquininha; senão Pix (nunca din).
         Assert.Equal("cre", CaixaRegras.FormaDaLinha(FormaDestino.Maquininha, "cre", new List<(string?, decimal)>(), 40.5m));
-        Assert.Equal("pix", CaixaRegras.FormaDaLinha(FormaDestino.Maquininha, "din", new List<(string?, decimal)>(), 9m));
+        // Sem forma conhecida a linha NÃO vira Pix: fica "outro" (fora de qualquer forma conferida).
+        Assert.Equal("outro", CaixaRegras.FormaDaLinha(FormaDestino.Maquininha, "din", new List<(string?, decimal)>(), 9m));
+        Assert.Equal("outro", CaixaRegras.FormaDaLinha(FormaDestino.Maquininha, null, new List<(string?, decimal)>(), 9m));
     }
 
     [Fact]
@@ -120,4 +122,100 @@ public class GestaoCaixaRegrasTests
         Assert.Equal("JA_PAGO", erro!.Codigo);
         Assert.False(erro.Replay);
     }
+
+    // ---- P2: conferência digital
+
+    private static LinhaFita Digital(string tipo, string forma, decimal valor, int? pedido = null, string? canal = null, bool comMotoboy = false) =>
+        new($"x{valor}{tipo}{pedido}", "10:00", tipo, "d", forma, valor, PedidoId: pedido, Destino: FormaDestino.Maquininha, Canal: canal, ComMotoboy: comMotoboy);
+
+    [Fact]
+    public void Estorno_e_ajuste_digital_descontam_do_esperado_da_forma()
+    {
+        var fita = new[] { Digital("venda", "pix", 80m, 1), Digital("venda", "pix", 30m, 2), Digital("canc", "pix", -80m, 1), Digital("corr", "pix", -5m, 2) };
+        Assert.Equal(25m, CaixaRegras.MaquininhaEsperada(fita, "pix"));
+        var (formas, _) = CaixaRegras.DigitalDaFita(fita);
+        Assert.Equal(25m, formas["pix"].Esperado);
+        // o pedido 1 foi estornado por inteiro: não aparece mais na lista
+        Assert.Equal(new[] { 2 }, formas["pix"].Pedidos.Select(p => p.PedidoId));
+    }
+
+    [Fact]
+    public void Canal_online_fica_fora_do_esperado_da_maquininha_e_vai_para_a_linha_online()
+    {
+        var fita = new[] { Digital("venda", "pix", 40m, 1), Digital("venda", "pix", 25m, 2, CanalDaLinha.Online), Digital("venda", "cre", 10m, 3, CanalDaLinha.Online),
+            new LinhaFita("i", "10:00", "venda", "d", "ifood", 50m, Destino: FormaDestino.Ifood) };
+        Assert.Equal(40m, CaixaRegras.MaquininhaEsperada(fita, "pix"));
+        var (formas, ifood) = CaixaRegras.DigitalDaFita(fita);
+        Assert.Equal(25m, formas["pixOnline"].Esperado);
+        Assert.Equal(10m, formas["cartaoOnline"].Esperado);
+        Assert.Equal(50m, ifood);
+    }
+
+    [Fact]
+    public void Cartao_com_motoboy_conta_no_esperado_e_vem_marcado_na_lista()
+    {
+        var (formas, _) = CaixaRegras.DigitalDaFita(new[] { Digital("venda", "cre", 60m, 7, comMotoboy: true) });
+        Assert.Equal(60m, formas["cre"].Esperado);
+        Assert.True(formas["cre"].Pedidos.Single().ComMotoboy);
+    }
+
+    [Theory]
+    [InlineData(80.0, 80.0, false, "bate")]
+    [InlineData(80.0, 79.995, false, "bate")] // abaixo de 1 centavo
+    [InlineData(80.0, 70.0, false, "divergente")]
+    [InlineData(0.0, 0.0, false, "sem_movimento")]
+    [InlineData(0, null, true, "sem_movimento")]
+    [InlineData(10, null, true, "divergente")] // "sem movimento" com algo esperado é divergência, não zero escondido
+    [InlineData(0.0, 5.0, false, "divergente")]
+    public void Situacao_por_forma(double esperado, double? informado, bool semMovimento, string situacao) =>
+        Assert.Equal(situacao, CaixaRegras.SituacaoDaForma("pix", (decimal)esperado, informado is null ? null : (decimal)informado, semMovimento).Situacao);
+
+    [Fact]
+    public void Vazio_nunca_e_zero()
+    {
+        var ex = Assert.Throws<GestaoException>(() => CaixaRegras.SituacaoDaForma("deb", 0m, null, false));
+        Assert.Equal("CONFERENCIA_INCOMPLETA", ex.Codigo);
+        Assert.Equal(422, ex.Status);
+    }
+
+    private static IReadOnlyDictionary<string, FormaDigitalDaContagem> Esperado(decimal deb, decimal cre, decimal pix) => new Dictionary<string, FormaDigitalDaContagem>
+    {
+        ["deb"] = new(deb, Array.Empty<PedidoDaConferencia>()), ["cre"] = new(cre, Array.Empty<PedidoDaConferencia>()), ["pix"] = new(pix, Array.Empty<PedidoDaConferencia>()),
+    };
+
+    [Fact]
+    public void Digital_divergente_exige_justificativa_da_forma_e_envia_ao_gerente_mesmo_com_gaveta_batendo()
+    {
+        var esperado = Esperado(80m, 0m, 7m);
+        var informado = new Dictionary<string, DigitalInformadoRequest>
+        {
+            ["deb"] = new(80m), ["cre"] = new(null, true), ["pix"] = new(5m, false, "Pix caiu direto na conta"),
+        };
+        var digital = CaixaRegras.ConferirDigital(esperado, informado, null);
+        Assert.Equal("bate", digital["deb"].Situacao);
+        Assert.Equal("sem_movimento", digital["cre"].Situacao);
+        Assert.Equal("divergente", digital["pix"].Situacao);
+        Assert.True(CaixaRegras.PrecisaDoGerente(0m, 5m, digital.Values));
+        Assert.False(CaixaRegras.PrecisaDoGerente(2m, 5m, digital.Values.Where(d => d.Situacao != "divergente")));
+
+        informado["pix"] = new(5m, false, "ok"); // menos de 3 letras
+        Assert.Equal("CAMPO_INVALIDO", Assert.Throws<GestaoException>(() => CaixaRegras.ConferirDigital(esperado, informado, null)).Codigo);
+    }
+
+    [Fact]
+    public void Cliente_antigo_usa_maquininha_numerica_mas_forma_ausente_e_incompleta()
+    {
+        var esperado = Esperado(10m, 0m, 0m);
+        var completo = CaixaRegras.ConferirDigital(esperado, null, new Dictionary<string, decimal> { ["deb"] = 10m, ["cre"] = 0m, ["pix"] = 0m });
+        Assert.Equal("bate", completo["deb"].Situacao);
+        var ex = Assert.Throws<GestaoException>(() => CaixaRegras.ConferirDigital(esperado, null, new Dictionary<string, decimal> { ["deb"] = 10m }));
+        Assert.Equal("CONFERENCIA_INCOMPLETA", ex.Codigo);
+    }
+
+    [Theory]
+    [InlineData("ab")]
+    [InlineData("  a ")]
+    [InlineData(null)]
+    public void Justificativa_da_gaveta_precisa_de_tres_letras(string? texto) =>
+        Assert.Throws<GestaoException>(() => CaixaRegras.ExigirJustificativa(-1m, texto));
 }

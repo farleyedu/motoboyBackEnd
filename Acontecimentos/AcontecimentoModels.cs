@@ -146,6 +146,9 @@ public class LiquidarRequest
     public Guid ContaId { get; set; }
     public DateOnly? DataPagamento { get; set; }
     public string? Descricao { get; set; }
+    /// <summary>Dados do acontecimento de pagamento (ex.: <c>{ forma }</c> do recebimento no Caixa). Só módulos do servidor preenchem; o corpo HTTP não.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, object?>? Dados { get; set; }
 }
 
 /// <summary>
@@ -187,6 +190,10 @@ public sealed class PeriodoFiltro
     public Guid? ItemId { get; set; }
     public string? Status { get; set; }
     public int Limite { get; set; } = 200;
+    /// <summary>Janela por instante (data_fato), usada pelo Caixa: vale em vez do dia local e não exige mês. Ver <c>IAcontecimentosService.Janela</c>.</summary>
+    public DateTimeOffset? De { get; set; }
+    public DateTimeOffset? AteEm { get; set; }
+    public int Deslocamento { get; set; }
 }
 
 public sealed record ContaDto(Guid Id, string Tipo, string? Subtipo, string Nome, int? DiaFechamento, int? DiaVencimento,
@@ -223,8 +230,10 @@ public interface IAcontecimentoAssinante
 }
 
 /// <summary>Erro de regra: Codigo estavel para o front, Status HTTP sugerido.</summary>
-public sealed class GestaoException(string codigo, string mensagem, int status = 422) : Exception(mensagem)
+public sealed class GestaoException(string codigo, string mensagem, int status = 422, object? dados = null) : Exception(mensagem)
 {
     public string Codigo { get; } = codigo;
     public int Status { get; } = status;
+    /// <summary>Dados que o front precisa para reagir ao erro (ex.: os valores novos do ESPERADO_MUDOU). Vão em <c>details</c> da resposta.</summary>
+    public object? Dados { get; } = dados;
 }

@@ -72,7 +72,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             Assert.True((await caixa.Operacao(loja, default)).LojaAberta);
 
             // Fecha o caixa e fecha a loja: novo turno e reabertura recusam; fechar a loja não derruba o caixa que já está aberto.
-            var maq = new Dictionary<string, decimal>();
+            var maq = new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 };
             var contagem = new ContagemCaixa(new Dictionary<int, int> { [100] = 1 }, 0);
             Assert.False((await caixa.Fechar(loja, 7, gerente, new FecharCaixaRequest(hoje, contagem, maq, null, 100), default)).Aberto);
             estado = new StoreOperationDto { EstabelecimentoId = loja, AbertoAgora = false, MotivoFechada = "PAUSADA" };

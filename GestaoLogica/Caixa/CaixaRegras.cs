@@ -81,17 +81,90 @@ public static class CaixaRegras
         if (destino == FormaDestino.Adiantamento) return principal ?? FormaCaixa.Dinheiro;
         var daParte = partes.FirstOrDefault(x => x.Forma is not null && FormaCaixa.Maquininha.Contains(x.Forma) && x.Valor == valor).Forma;
         if (daParte is not null) return daParte;
-        return principal is not null && FormaCaixa.Maquininha.Contains(principal) ? principal : FormaCaixa.Pix;
+        // Sem forma conhecida a linha NÃO vira Pix: fica "outro" (não conta em nenhuma forma conferida) e o chamador registra a pendência.
+        return principal is not null && FormaCaixa.Maquininha.Contains(principal) ? principal : FormaCaixa.Outro;
     }
 
     /// <summary>
     /// O que a maquininha deve mostrar nesta forma: vendas e adiantamentos do turno, menos o adiantamento devolvido. A venda que veio de um
     /// adiantamento não conta: o dinheiro já tinha entrado.
     /// </summary>
-    public static decimal MaquininhaEsperada(IEnumerable<LinhaFita> fita, string forma) => R2(fita.Where(l => l.Forma == forma && (
-        (l.Tipo == "venda" && l.Destino != FormaDestino.Adiantamento)
-        || l.Tipo == "adiant"
-        || (l.Tipo == "canc" && l.Destino == FormaDestino.Maquininha))).Sum(l => l.Valor));
+    public static decimal MaquininhaEsperada(IEnumerable<LinhaFita> fita, string forma) =>
+        R2(LinhasDigitais(fita, forma, online: false).Sum(l => l.Valor));
+
+    /// <summary>
+    /// Linhas que compõem o esperado digital de uma forma: venda/adiantamento e o estorno/ajuste (<c>canc</c>/<c>corr</c>, valor negativo) que
+    /// caiu na maquininha. <paramref name="online"/>: false = maquininha física; true = Pix/cartão pago por link, integração ou chat (informativo).
+    /// </summary>
+    public static IEnumerable<LinhaFita> LinhasDigitais(IEnumerable<LinhaFita> fita, string forma, bool online) => fita.Where(l =>
+        l.Forma == forma && (l.Canal == CanalDaLinha.Online) == online && (
+            (l.Tipo == "venda" && l.Destino != FormaDestino.Adiantamento)
+            || l.Tipo == "adiant"
+            || (l.Tipo is "canc" or "corr" && l.Destino == FormaDestino.Maquininha)));
+
+    /// <summary>Esperado digital por forma (deb, cre, pix, pixOnline, cartaoOnline) com os pedidos, e o iFood online (só informativo).</summary>
+    public static (IReadOnlyDictionary<string, FormaDigitalDaContagem> Formas, decimal IfoodOnline) DigitalDaFita(IReadOnlyList<LinhaFita> fita)
+    {
+        FormaDigitalDaContagem De(IEnumerable<LinhaFita> linhas)
+        {
+            var lista = linhas.ToList();
+            var pedidos = lista.Where(l => l.PedidoId.HasValue).GroupBy(l => l.PedidoId!.Value).Select(g => new PedidoDaConferencia(g.Key,
+                g.Key.ToString(), R2(g.Sum(x => x.Valor)), g.First().Hora, g.Any(x => x.ComMotoboy))).Where(p => p.Valor != 0).ToList();
+            return new FormaDigitalDaContagem(R2(lista.Sum(l => l.Valor)), pedidos);
+        }
+        var formas = new Dictionary<string, FormaDigitalDaContagem>();
+        foreach (var f in FormaCaixa.Maquininha) formas[f] = De(LinhasDigitais(fita, f, online: false));
+        formas["pixOnline"] = De(LinhasDigitais(fita, FormaCaixa.Pix, online: true));
+        formas["cartaoOnline"] = De(LinhasDigitais(fita, FormaCaixa.Debito, online: true).Concat(LinhasDigitais(fita, FormaCaixa.Credito, online: true)));
+        var ifood = R2(fita.Where(l => l.Tipo == "venda" && l.Destino == FormaDestino.Ifood).Sum(l => l.Valor));
+        return (formas, ifood);
+    }
+
+    /// <summary>
+    /// Situação de uma forma digital: <c>bate</c> (|dif| &lt; 0,01), <c>sem_movimento</c> (nada esperado e nada informado) ou <c>divergente</c>.
+    /// Vazio nunca é zero: sem <paramref name="informado"/> e sem <paramref name="semMovimento"/> é <c>CONFERENCIA_INCOMPLETA</c> (422).
+    /// </summary>
+    public static (string Situacao, decimal Informado, decimal Diferenca) SituacaoDaForma(string forma, decimal esperado, decimal? informado, bool semMovimento)
+    {
+        if (informado is null && !semMovimento)
+            throw new GestaoException("CONFERENCIA_INCOMPLETA", $"Falta conferir {NomeDaForma(forma)}: informe o valor ou marque \"sem movimento\".", 422);
+        var valor = semMovimento ? 0m : R2(informado!.Value);
+        if (valor < 0) throw Invalido("Valor da maquininha não pode ser negativo.");
+        var dif = R2(valor - esperado);
+        var situacao = Math.Abs(dif) >= 0.01m ? SituacaoDigital.Divergente : esperado == 0 && valor == 0 ? SituacaoDigital.SemMovimento : SituacaoDigital.Bate;
+        return (situacao, valor, dif);
+    }
+
+    public static string NomeDaForma(string forma) => forma switch { FormaCaixa.Debito => "o débito", FormaCaixa.Credito => "o crédito", FormaCaixa.Pix => "o Pix", _ => forma };
+
+    /// <summary>
+    /// Confere as três formas digitais. Divergente exige justificativa (≥ 3 letras) daquela forma. <paramref name="informado"/> ausente
+    /// (cliente antigo) cai em <paramref name="legado"/> (<c>maquininha</c> numérica); sem a forma em nenhum dos dois, é incompleto.
+    /// </summary>
+    public static Dictionary<string, ConferenciaDigitalForma> ConferirDigital(IReadOnlyDictionary<string, FormaDigitalDaContagem> esperado,
+        IReadOnlyDictionary<string, DigitalInformadoRequest>? informado, IReadOnlyDictionary<string, decimal>? legado, string? justificativaLegado = null)
+    {
+        var resultado = new Dictionary<string, ConferenciaDigitalForma>();
+        foreach (var forma in FormaCaixa.Maquininha)
+        {
+            DigitalInformadoRequest? dado = informado?.GetValueOrDefault(forma);
+            if (dado is null && legado is not null && legado.TryGetValue(forma, out var antigo))
+                dado = new DigitalInformadoRequest(antigo, false, justificativaLegado);
+            var esp = esperado[forma];
+            var (situacao, valor, dif) = SituacaoDaForma(forma, esp.Esperado, dado?.Informado, dado?.SemMovimento ?? false);
+            var justificativa = dado?.Justificativa?.Trim();
+            if (situacao == SituacaoDigital.Divergente && (justificativa?.Length ?? 0) < 3)
+                throw new GestaoException("CAMPO_INVALIDO", $"{char.ToUpper(NomeDaForma(forma)[0])}{NomeDaForma(forma)[1..]} não bateu: diga o que aconteceu antes de fechar.", 422);
+            resultado[forma] = new ConferenciaDigitalForma(esp.Esperado, valor, dado?.SemMovimento ?? false, dif, situacao,
+                situacao == SituacaoDigital.Divergente ? justificativa![..Math.Min(justificativa.Length, 300)] : justificativa is { Length: > 0 } ? justificativa[..Math.Min(justificativa.Length, 300)] : null,
+                esp.Pedidos.Select(p => p.PedidoId).ToList());
+        }
+        return resultado;
+    }
+
+    /// <summary>O operador envia ao gerente quando a gaveta passa da tolerância ou qualquer forma digital divergiu.</summary>
+    public static bool PrecisaDoGerente(decimal diferencaGaveta, decimal tolerancia, IEnumerable<ConferenciaDigitalForma> digital) =>
+        Math.Abs(diferencaGaveta) > tolerancia || digital.Any(d => d.Situacao == SituacaoDigital.Divergente);
 
     /// <summary>Contado − esperado: negativo = faltou, positivo = sobrou.</summary>
     public static decimal Diferenca(decimal esperado, decimal contado) => R2(contado - esperado);
@@ -99,7 +172,7 @@ public static class CaixaRegras
     /// <summary>Fechar exige justificativa quando a gaveta não bateu.</summary>
     public static void ExigirJustificativa(decimal diferenca, string? justificativa)
     {
-        if (diferenca != 0 && string.IsNullOrWhiteSpace(justificativa))
+        if (diferenca != 0 && (justificativa?.Trim().Length ?? 0) < 3)
             throw new GestaoException("CAMPO_INVALIDO", "A gaveta não bateu: diga o que aconteceu antes de fechar.", 422);
     }
 

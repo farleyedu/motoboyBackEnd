@@ -88,7 +88,8 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
 
             // Contagem às cegas: R$ 23 contados, esperado R$ 25. Sem justificativa não fecha.
             var contagem = new ContagemCaixa(new Dictionary<int, int> { [20] = 1 }, 3);
-            Assert.Equal(new ConferenciaDaContagem(25m, 23m, -2m), await caixa.ConferirContagem(loja, 8, hoje, contagem, default));
+            var conferida = await caixa.ConferirContagem(loja, 8, hoje, contagem, default);
+            Assert.Equal((25m, 23m, -2m, 1, true), (conferida.Esperado, conferida.Contado, conferida.Diferenca, conferida.Sequencia, conferida.Cega));
             var maq = new Dictionary<string, decimal> { ["pix"] = 38, ["cre"] = 90, ["deb"] = 0 };
             Assert.Equal("CAMPO_INVALIDO", (await Assert.ThrowsAsync<GestaoException>(() =>
                 caixa.Fechar(loja, 8, operador, new FecharCaixaRequest(hoje, contagem, maq, null, 10), default))).Codigo);
@@ -227,7 +228,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
 
             // Fecha certinho com R$ 55, deixa R$ 20 de troco: R$ 35 recolhidos ao cofre.
             dia = await caixa.Fechar(loja, 8, operador, new FecharCaixaRequest(hoje, new ContagemCaixa(new Dictionary<int, int> { [50] = 1, [5] = 1 }, 0),
-                new Dictionary<string, decimal>(), null, 20), default);
+                new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 }, null, 20), default);
             Assert.Equal((55m, 35m, "Júlia do caixa"), (dia.Fechamento!.Esperado, dia.Fechamento.Cofre, dia.Fechamento.OperadorNome));
             var saldos = (await livro.Contas(loja, default)).ToDictionary(x => x.Nome, x => x.Saldo);
             Assert.Equal((20m, -165m), (saldos["Gaveta do caixa"], saldos["Cofre"])); // cofre: −200 da abertura + 35 recolhidos

@@ -241,6 +241,6 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
             var resultado = await acao(loja, usuario, acesso);
             return resultado is CorrigirFundoResposta { Efetivada: false } ? StatusCode(202, ApiResponse<object?>.Ok(resultado)) : Ok(ApiResponse<object?>.Ok(resultado));
         }
-        catch (GestaoException ex) { return StatusCode(ex.Status, ApiResponse<object>.Fail(ex.Message, ex.Codigo)); }
+        catch (GestaoException ex) { return StatusCode(ex.Status, ApiResponse<object>.Fail(ex.Message, ex.Codigo, ex.Dados)); }
     }
 }

@@ -115,7 +115,7 @@ INSERT INTO insumo (id, estabelecimento_id, nome, unidade, categoria, criado_por
             var contagem = new ContagemCaixa(new Dictionary<int, int> { [100] = 1, [50] = 1, [10] = 1, [5] = 1 }, 1.90m);
             Assert.Equal(0m, (await caixa.ConferirContagem(db.StoreId, 7, hoje, contagem, default)).Diferenca);
             var fechado = await caixa.Fechar(db.StoreId, 7, gerente,
-                new FecharCaixaRequest(hoje, contagem, new Dictionary<string, decimal> { ["pix"] = 20m }, null, 100m), default);
+                new FecharCaixaRequest(hoje, contagem, new Dictionary<string, decimal> { ["deb"] = 0m, ["cre"] = 0m, ["pix"] = 20m }, null, 100m), default);
             Assert.False(fechado.Aberto);
             Assert.Equal(66.90m, fechado.Fechamento!.Cofre);
             var todos = await AvisosAte(painel, db.StoreId, 7);

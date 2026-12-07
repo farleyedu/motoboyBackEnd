@@ -62,7 +62,8 @@ public interface ICaixaService
 }
 
 public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecimentosService livro, TimeProvider? relogio = null,
-    IEquipeService? equipe = null, IChegadaService? chegadas = null, IHorarioOperacaoRepository? horarios = null) : ICaixaService
+    IEquipeService? equipe = null, IChegadaService? chegadas = null, IHorarioOperacaoRepository? horarios = null,
+    Microsoft.Extensions.Logging.ILogger<CaixaService>? logger = null) : ICaixaService
 {
     public const string LojaFechada = "LOJA_FECHADA";
 
@@ -126,6 +127,7 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         public Guid? RecolhimentoId { get; set; }
         public int? AprovadoPor { get; set; }
         public DateTime? AprovadoEm { get; set; }
+        public string? ConferenciaDigital { get; set; }
     }
 
     private const string ColunasDia = @"dia, fundo, aberto_por, aberto_em, fechado_por, fechado_em, fechamento_id, esperado, contado,
@@ -135,7 +137,7 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
        envio_em, envio_por, envio::text AS envio, (SELECT u.nome::text FROM usuario u WHERE u.id = envio_por) AS envio_por_nome,
        devolvido_em, devolvido_por, devolucao_motivo, (SELECT u.nome::text FROM usuario u WHERE u.id = devolvido_por) AS devolvido_por_nome,
        (SELECT u.nome::text FROM usuario u WHERE u.id = aprovado_por) AS aprovado_por_nome,
-       versao, turno, ciclo_desde, recolhimento_id, aprovado_por, aprovado_em";
+       versao, turno, ciclo_desde, recolhimento_id, aprovado_por, aprovado_em, conferencia_digital::text AS conferencia_digital";
 
     /// <summary>
     /// O dia em operação do caixa (o "hoje" de todas as regras do caixa): o dia do caixa aberto (ou esperando o gerente), mesmo depois
@@ -168,7 +170,7 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         var row = await Dia(c, loja, dia);
         var contaMaquininha = await ContaRecebivel(c, null, loja, "maquininha") is not null;
         if (row is null) return new CaixaDoDia(dia, false, null, null, 0, Array.Empty<LinhaFita>(), Array.Empty<PedidoEmAberto>(), null,
-            ContaMaquininha: contaMaquininha);
+            ContaMaquininha: contaMaquininha, Avisos: await AvisosDoCaixa(c, loja, Array.Empty<LinhaFita>(), null, null));
         var contas = await ContasDoCaixa(c, loja, null, ct);
         var correcoes = await CorrecoesDoFundo(c, loja, dia);
         var fundo = correcoes.Count == 0 ? row.Fundo : correcoes[^1].FundoNovo;
@@ -176,6 +178,7 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         var aberto = row.FechadoEm is null && row.EnvioEm is null;
         var (inicio, fim) = await JanelaDoCaixa(c, loja, row, ct);
         var fita = await Fita(loja, dia, contas.Gaveta, ct, fundo, aberto, pendentes.Movimentos, inicio, fim);
+        var avisos = await AvisosDoCaixa(c, loja, fita, inicio, fim);
         // Do 2º turno em diante a fita é só do turno (a gaveta); as vendas e o resultado do dia precisam de todos os turnos.
         IReadOnlyList<LinhaFita>? fitaDoDia = null;
         if (row.Turno > 1)
@@ -188,8 +191,10 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
             ? await PedidosEmAbertoQuery.Carregar(c, loja, contaMaquininha, ct) : Array.Empty<PedidoEmAberto>();
         return new CaixaDoDia(dia, aberto, Utc(row.AbertoEm), row.AbertoPor, fundo, fita, emAberto,
             row.FechadoEm is null ? null : await Fechamento(c, loja, row), row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
-            row.FechadoEm is null ? EnvioDe(row) : null, row.FechadoEm is null ? DevolucaoDe(row) : null, row.AprovadoPorNome,
-            row.Turno, await Anteriores(c, loja, dia), AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: fitaDoDia, ContaMaquininha: contaMaquininha);
+            row.FechadoEm is null && EnvioDe(row) is { } envioDoDia ? envioDoDia with { Contagens = await ContagensDoCiclo(c, loja, row) } : null,
+            row.FechadoEm is null ? DevolucaoDe(row) : null, row.AprovadoPorNome,
+            row.Turno, await Anteriores(c, loja, dia), AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: fitaDoDia,
+            ContaMaquininha: contaMaquininha, Avisos: avisos);
     }
 
     public async Task<CaixaDoDia> Abrir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, AbrirCaixaRequest req, CancellationToken ct)
@@ -380,10 +385,11 @@ SELECT s.id, a.id, coalesce(s.descricao, a.descricao),
         var contado = CaixaRegras.TotalContado(contagem);
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await DiaAberto(c, loja, hoje);
-        var esperado = await Saldo(loja, (await ContasDoCaixa(c, loja, null, ct)).Gaveta, ct);
-        // Às cegas: a pessoa conta primeiro; só depois recebe o esperado. Toda contagem fica gravada.
-        await GravarContagem(c, null, loja, hoje, usuario, contagem, contado, esperado, "conferencia");
-        return new ConferenciaDaContagem(esperado, contado, CaixaRegras.Diferenca(esperado, contado));
+        var row = (await Dia(c, loja, hoje))!;
+        var conf = await CalcularConferencia(c, loja, hoje, row, ct);
+        // Às cegas na primeira vez: a pessoa conta primeiro; só depois recebe o esperado. Toda contagem fica gravada (sequência, cega, substituída).
+        var (id, sequencia, cega) = await GravarContagem(c, null, loja, hoje, usuario, contagem, contado, conf.Esperado, "conferencia", conf.Digital);
+        return Resposta(conf, contado, id, sequencia, cega);
     }
 
     private async Task<CaixaDoDia> FecharDia(Guid loja, int usuario, GestaoPapeis.Acesso acesso, FecharCaixaRequest req, CancellationToken ct)
@@ -392,31 +398,38 @@ SELECT s.id, a.id, coalesce(s.descricao, a.descricao),
         var contado = CaixaRegras.TotalContado(req.Contagem);
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await DiaAberto(c, loja, hoje);
-        var contas = await ContasDoCaixa(c, loja, null, ct);
-        var esperado = await Saldo(loja, contas.Gaveta, ct);
+        var row = (await Dia(c, loja, hoje))!;
+        // Mesma função da contagem: gaveta pelo livro, digital pela fita da janela real do caixa.
+        var conf = await CalcularConferencia(c, loja, hoje, row, ct);
+        if (req.Digital is not null && req.ContagemId is null)
+            throw new GestaoException("CONFERENCIA_INCOMPLETA", "Faça a contagem antes de fechar: falta o id da contagem.", 422);
+        if (req.ContagemId is { } contagemId) await ValidarContagemDoFechamento(c, loja, hoje, contagemId, contado, conf);
+        var esperado = conf.Esperado;
         var diferenca = CaixaRegras.Diferenca(esperado, contado);
         CaixaRegras.ExigirJustificativa(diferenca, req.Justificativa);
+        // Vazio nunca é zero; divergente exige justificativa da forma. Cliente antigo (sem "digital") vale o "maquininha" numérico.
+        var digital = CaixaRegras.ConferirDigital(conf.Digital, req.Digital, req.Digital is null ? req.Maquininha : null, req.Justificativa);
         var (fica, cofre) = CaixaRegras.Repartir(contado, req.Fica);
-        var janela = await JanelaDoCaixa(c, loja, (await Dia(c, loja, hoje))!, ct);
-        var fita = await Fita(loja, hoje, contas.Gaveta, ct, inicio: janela.Inicio, fim: janela.Fim);
-        var maqEsperado = FormaCaixa.Maquininha.ToDictionary(f => f, f => CaixaRegras.MaquininhaEsperada(fita, f));
-        var maquininha = FormaCaixa.Maquininha.ToDictionary(f => f, f => CaixaRegras.R2(req.Maquininha?.GetValueOrDefault(f) ?? 0));
+        var maqEsperado = FormaCaixa.Maquininha.ToDictionary(f => f, f => conf.Digital[f].Esperado);
+        var maquininha = FormaCaixa.Maquininha.ToDictionary(f => f, f => digital[f].Informado ?? 0m);
         var justificativa = diferenca == 0 ? null : Cortar(req.Justificativa!.Trim(), 300);
-        if (acesso.Papel != GestaoPapeis.Gerente && Math.Abs(diferenca) > (await LerConfig(c, loja)).ToleranciaFechamento)
+        var config = await LerConfig(c, loja);
+        // Operador: gaveta fora da tolerância OU qualquer forma digital divergente vai para o gerente. Só a gaveta gera quebra/sobra.
+        if (acesso.Papel != GestaoPapeis.Gerente && CaixaRegras.PrecisaDoGerente(diferenca, config.ToleranciaFechamento, digital.Values))
         {
-            await Enviar(c, loja, usuario, hoje, req, esperado, contado, diferenca, maquininha, maqEsperado, justificativa, fica, ct);
+            await Enviar(c, loja, usuario, hoje, req, esperado, contado, diferenca, maquininha, maqEsperado, justificativa, fica, digital, ct);
             return (await CarregarDia(loja, hoje, ct))!;
         }
         // Gerente (ou acima) fecha já aprovado; o fechamento do operador espera o gerente antes de abrir outro caixa.
         return await Concluir(c, loja, usuario, acesso, hoje, req.Contagem, contado, esperado, maquininha, maqEsperado, justificativa, fica, cofre,
-            fechadoPor: usuario, aprovadoPor: acesso.Papel == GestaoPapeis.Gerente ? usuario : null, hoje, ct);
+            fechadoPor: usuario, aprovadoPor: acesso.Papel == GestaoPapeis.Gerente ? usuario : null, hoje, ct, digital);
     }
 
     /// <summary>Publica o fechamento (e o recolhimento ao cofre) no livro e fecha o dia. <paramref name="publicaComo"/> assina no livro.</summary>
     private async Task<CaixaDoDia> Concluir(NpgsqlConnection c, Guid loja, int publicaComo, GestaoPapeis.Acesso acesso, DateOnly hoje,
         ContagemCaixa contagem, decimal contado, decimal esperado, IReadOnlyDictionary<string, decimal> maquininha,
         IReadOnlyDictionary<string, decimal> maqEsperado, string? justificativa, decimal fica, decimal cofre, int fechadoPor, int? aprovadoPor,
-        DateOnly agora, CancellationToken ct)
+        DateOnly agora, CancellationToken ct, IReadOnlyDictionary<string, ConferenciaDigitalForma>? digital = null)
     {
         var usuario = publicaComo;
         var contas = await ContasDoCaixa(c, loja, null, ct);
@@ -434,7 +447,7 @@ SELECT s.id, a.id, coalesce(s.descricao, a.descricao),
             {
                 contagem, esperado, contado, diferenca, justificativa, maquininha, maquininhaEsperado = maqEsperado,
                 maquininhaConfere = FormaCaixa.Maquininha.ToDictionary(f => f, f => CaixaRegras.MaquininhaConfere(maquininha[f], maqEsperado[f])),
-                fica, cofre,
+                fica, cofre, conferenciaDigital = digital,
             }, Json),
             Lancamentos = diferenca switch
             {
@@ -461,11 +474,13 @@ SELECT s.id, a.id, coalesce(s.descricao, a.descricao),
 UPDATE gestao_caixa_dias SET fechado_por = @fechadoPor, fechado_em = @agora, fechamento_id = @fechamentoId, recolhimento_id = @recolhimento,
        esperado = @esperado, contado = @contado, maquininha = CAST(@maquininha AS jsonb), maquininha_esperado = CAST(@maqEsperado AS jsonb),
        justificativa = @justificativa, fica = @fica, cofre = @cofre, aprovado_por = @aprovadoPor,
+       conferencia_digital = CAST(@conferenciaDigital AS jsonb),
        aprovado_em = CASE WHEN CAST(@aprovadoPor AS integer) IS NULL THEN NULL ELSE @agora END
  WHERE estabelecimento_id = @loja AND dia = @dia AND fechado_em IS NULL", new
         {
             loja, dia = hoje.ToDateTime(TimeOnly.MinValue), fechadoPor, aprovadoPor, agora = _relogio.GetUtcNow(), fechamentoId = f.Id, recolhimento, esperado,
             contado, maquininha = JsonSerializer.Serialize(maquininha), maqEsperado = JsonSerializer.Serialize(maqEsperado), justificativa, fica, cofre,
+            conferenciaDigital = digital is null ? null : JsonSerializer.Serialize(digital, Json),
         }, tx);
         if (n == 0) throw new GestaoException("FECHADO", "O caixa de hoje já foi fechado.", 409);
         await tx.CommitAsync(ct);
@@ -543,8 +558,15 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
                 Corrigivel = diaAberto && !estornada && pendente is null && Estornavel(a, gaveta) };
         }
         var fuso = await livro.Fuso(loja, ct);
-        // O dia e a madrugada seguinte: o caixa que passa da meia-noite continua sendo do dia em que abriu.
-        var acontecimentos = await livro.LinhaDoTempo(loja, new PeriodoFiltro { Dia = dia, Ate = dia.AddDays(1), Limite = 1000 }, ct);
+        // A janela real do caixa: de `inicio` até `fim` (aberto, até agora), sem o limite de 500 da linha do tempo (a lista é paginada).
+        // O caixa que passa da meia-noite continua sendo do dia em que abriu.
+        var agora = _relogio.GetUtcNow();
+        var meiaNoite = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(dia.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), fuso), TimeSpan.Zero);
+        var acontecimentos = (await livro.Janela(loja, inicio ?? meiaNoite, fim ?? agora, ct)).ToList();
+        // O estorno/ajuste pode estar na janela e a venda original fora dela (venda de ontem estornada hoje): busca o original.
+        var porId = acontecimentos.ToDictionary(a => a.Id);
+        foreach (var faltando in acontecimentos.Where(a => a.CorrigeId is { } o && !porId.ContainsKey(o)).Select(a => a.CorrigeId!.Value).Distinct().ToList())
+            if (await livro.Obter(loja, faltando, ct) is { } original) porId[faltando] = original;
         var contasDoLivro = await livro.Contas(loja, ct);
         var motoboys = contasDoLivro.Where(k => k.Tipo == TipoConta.Recebivel && k.Subtipo == APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoMotoboys)
             .Select(k => k.Id).ToHashSet();
@@ -557,16 +579,42 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             : contasDoLivro.FirstOrDefault(x => x.Id == k)?.Subtipo switch { "maquininha" or APIBack.GestaoLogica.Vendas.VendaDoPedido.SubtipoAConciliar => FormaDestino.Maquininha, "ifood" => FormaDestino.Ifood, _ => "outro" };
         static int? PedidoDaOrigem(AcontecimentoDto a) =>
             a.Origem is { Tipo: "pedido" } o && int.TryParse(o.Id, out var id) ? id : null;
-        var pedidoDaVenda = acontecimentos.Where(a => a.Tipo == "venda").Select(a => (a.Id, Pedido: PedidoDaOrigem(a)))
+        var pedidoDaVenda = porId.Values.Where(a => a.Tipo == "venda").Select(a => (a.Id, Pedido: PedidoDaOrigem(a)))
             .Where(x => x.Pedido.HasValue).ToDictionary(x => x.Id, x => x.Pedido!.Value);
         // Adiantamento do dia: o estorno dele (pedido cancelado) precisa saber de que pedido e de que forma veio.
-        var doAdiantamento = acontecimentos.Where(a => a.Tipo == APIBack.GestaoLogica.Vendas.VendaDoPedido.TipoAdiantamento)
+        var doAdiantamento = porId.Values.Where(a => a.Tipo == APIBack.GestaoLogica.Vendas.VendaDoPedido.TipoAdiantamento)
             .ToDictionary(a => a.Id, a => (Pedido: PedidoDaOrigem(a), Forma: a.Dados.TryGetProperty("forma", out var f) ? f.GetString() ?? FormaCaixa.Dinheiro : FormaCaixa.Dinheiro));
         var pedidoDoLancamento = await PedidosDosLancamentos(loja, acontecimentos.SelectMany(a => a.Liquidacoes).Select(q => q.LancamentoId).Distinct().ToArray());
+        // Venda cuja linha na maquininha ainda é "a receber" com o motoboy na rua: conta no esperado, mas a lista marca "com motoboy".
+        static bool ComMotoboy(AcontecimentoDto venda, LancamentoDto l) =>
+            l.Status == StatusLancamento.AReceber && venda.Dados.TryGetProperty("motoboyId", out var m) && m.ValueKind == JsonValueKind.Number;
+        // Online = pago por link, integração ou Pix do chat (a venda grava dados.canal); nunca entra no esperado da maquininha física.
+        static string CanalDa(JsonElement dados) =>
+            dados.ValueKind == JsonValueKind.Object && dados.TryGetProperty("canal", out var c) && c.ValueKind == JsonValueKind.String && c.GetString() == CanalDaLinha.Online
+                ? CanalDaLinha.Online : CanalDaLinha.Maquininha;
+        // A forma do recebimento (6C5) vem de Dados.forma; o texto no fim da descrição fica só de reserva (recebimento antigo).
+        static string? FormaDoRecebimento(AcontecimentoDto a) =>
+            a.Dados.ValueKind == JsonValueKind.Object && a.Dados.TryGetProperty("forma", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString()
+            : a.Descricao.Contains(" recebido no caixa · ") ? a.Descricao[(a.Descricao.LastIndexOf('·') + 1)..].Trim() : null;
+        static (string? Forma, List<(string? Forma, decimal Valor)> Partes) FormaEPartes(AcontecimentoDto venda)
+        {
+            var forma = venda.Dados.TryGetProperty("forma", out var fx) && fx.ValueKind == JsonValueKind.String ? fx.GetString() : null;
+            var partes = venda.Dados.TryGetProperty("pagamentos", out var pg) && pg.ValueKind == JsonValueKind.Array
+                ? pg.EnumerateArray().Select(x => (Forma: x.TryGetProperty("forma", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null,
+                    Valor: x.TryGetProperty("valor", out var v) && v.TryGetDecimal(out var d) ? d : 0m)).ToList()
+                : new List<(string? Forma, decimal Valor)>();
+            return (forma, partes);
+        }
+        string FormaDigital(string destino, string? principal, List<(string? Forma, decimal Valor)> partes, decimal valor, string descricao)
+        {
+            var f = CaixaRegras.FormaDaLinha(destino, principal, partes, valor);
+            if (f == FormaCaixa.Outro) { logger?.LogWarning("Caixa {Loja}: linha digital sem forma conhecida ({Descricao}); fica fora da conferência.", loja, descricao); }
+            return f;
+        }
         // Fechamento, recolhimento e ajuste não entram na fita; o estorno deles (caixa reaberto) também não.
         var doFechamento = acontecimentos.Where(a => a.Tipo is TipoFechamento or TipoRecolhimento or TipoAjusteFechamento).Select(a => a.Id).ToHashSet();
         var fita = new List<LinhaFita>();
-        foreach (var a in acontecimentos.Where(a => (inicio is null || a.DataFato >= inicio) && (fim is null || a.DataFato <= fim))
+        foreach (var a in acontecimentos.Where(a => a.DataFato >= (inicio ?? meiaNoite) && (fim is null || a.DataFato <= fim))
                      .OrderBy(a => a.DataFato).ThenBy(a => a.RegistradoEm))
         {
             if (a.CorrigeId is { } corrigido && doFechamento.Contains(corrigido)) continue;
@@ -580,15 +628,18 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             if (a.Tipo is TipoFechamento or TipoRecolhimento or TipoAjusteFechamento or TipoCorrecaoFundo) continue;
             if (a.Tipo == "venda")
             {
-                var forma = a.Dados.TryGetProperty("forma", out var fx) && fx.ValueKind == JsonValueKind.String ? fx.GetString()! : null;
-                var partes = a.Dados.TryGetProperty("pagamentos", out var pg) && pg.ValueKind == JsonValueKind.Array
-                    ? pg.EnumerateArray().Select(x => (Forma: x.TryGetProperty("forma", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null,
-                        Valor: x.TryGetProperty("valor", out var v) && v.TryGetDecimal(out var d) ? d : 0m)).ToList()
-                    : new List<(string? Forma, decimal Valor)>();
+                var (forma, partes) = FormaEPartes(a);
+                var canal = CanalDa(a.Dados);
                 // Dinheiro com o motoboy (6C5) ou sem conta ainda não passou pelo caixa: entra na fita quando for recebido (liquidação).
                 foreach (var l in a.Lancamentos.Where(l => l.Natureza == Natureza.Receita && l.ContaId is { } k && !motoboys.Contains(k)))
-                    fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, "venda", a.Descricao,
-                        CaixaRegras.FormaDaLinha(DestinoDe(l.ContaId), forma, partes, l.Valor), l.Valor, PedidoId: PedidoDaOrigem(a), Destino: DestinoDe(l.ContaId)));
+                {
+                    var destino = DestinoDe(l.ContaId);
+                    var digital = destino == FormaDestino.Maquininha;
+                    var formaDaLinha = digital ? FormaDigital(destino, forma, partes, l.Valor, a.Descricao) : CaixaRegras.FormaDaLinha(destino, forma, partes, l.Valor);
+                    fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, "venda", a.Descricao, formaDaLinha, l.Valor, PedidoId: PedidoDaOrigem(a), Destino: destino,
+                        Canal: digital ? canal : null, ComMotoboy: digital && ComMotoboy(a, l),
+                        Pendencia: formaDaLinha == FormaCaixa.Outro ? "forma_desconhecida" : null));
+                }
                 continue;
             }
             // Pago antes da entrega: o dinheiro entrou, mas não é venda. A venda aparece na conclusão, com o destino "adiantamento".
@@ -607,14 +658,37 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
                 continue;
             }
             // Recebimento no caixa (6C5) em Pix ou cartão: vai para a maquininha; a forma está no fim da descrição.
-            if (a.Tipo == "pagamento" && a.Descricao.Contains(" recebido no caixa · ") && a.Liquidacoes.All(q => q.ContaId != gaveta))
+            if (a.Tipo == "pagamento" && FormaDoRecebimento(a) is { } formaRecebida && a.Descricao.Contains(" recebido no caixa · ") && a.Liquidacoes.All(q => q.ContaId != gaveta))
             {
-                var formaRecebida = a.Descricao[(a.Descricao.LastIndexOf('·') + 1)..].Trim();
                 if (FormaCaixa.Maquininha.Contains(formaRecebida))
                     foreach (var q in a.Liquidacoes.Where(q => q.CorrigeLiquidacaoId is null))
                         fita.Add(new LinhaFita($"{a.Id}:q:{q.Id}", hora, "venda", a.Descricao, formaRecebida, q.Valor,
-                            PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pm) ? pm : null, Destino: DestinoDe(q.ContaId)));
+                            PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pm) ? pm : null, Destino: DestinoDe(q.ContaId),
+                            Canal: CanalDaLinha.Maquininha));
                 continue;
+            }
+            // Estorno/ajuste de venda ou de recebimento que caiu na maquininha: linha negativa na mesma forma, para o esperado descontar.
+            if ((a.Correcao is Correcao.Estorno or Correcao.Ajuste) && a.CorrigeId is { } alvoId && porId.TryGetValue(alvoId, out var alvoOriginal))
+            {
+                var tipoCorr = a.Correcao == Correcao.Estorno ? "canc" : "corr";
+                if (alvoOriginal.Tipo == "venda")
+                {
+                    var (formaV, partesV) = FormaEPartes(alvoOriginal);
+                    var canalV = CanalDa(alvoOriginal.Dados);
+                    foreach (var l in a.Lancamentos.Where(l => l.Natureza == Natureza.Receita && l.ContaId is { } k && DestinoDe(k) == FormaDestino.Maquininha))
+                    {
+                        var fv = FormaDigital(FormaDestino.Maquininha, formaV, partesV, Math.Abs(l.Valor), a.Descricao);
+                        fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, tipoCorr, a.Descricao, fv, l.Valor, PedidoId: PedidoDaOrigem(alvoOriginal),
+                            Destino: FormaDestino.Maquininha, Canal: canalV, Pendencia: fv == FormaCaixa.Outro ? "forma_desconhecida" : null));
+                    }
+                }
+                else if (alvoOriginal.Tipo == "pagamento" && FormaDoRecebimento(alvoOriginal) is { } formaP && FormaCaixa.Maquininha.Contains(formaP))
+                {
+                    foreach (var q in a.Liquidacoes.Where(q => q.CorrigeLiquidacaoId is not null && DestinoDe(q.ContaId) == FormaDestino.Maquininha))
+                        fita.Add(new LinhaFita($"{a.Id}:q:{q.Id}", hora, tipoCorr, a.Descricao, formaP, q.Valor,
+                            PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pc) ? pc : null, Destino: FormaDestino.Maquininha,
+                            Canal: CanalDaLinha.Maquininha));
+                }
             }
             var tipo = a.Tipo switch
             {
@@ -689,10 +763,12 @@ SELECT a.id, a.em, a.por, a.contado_anterior, a.contado_novo, a.motivo, u.nome::
             new { loja, dia = d.Dia, desde = d.CicloDesde }))
             .Select(a => new AjusteFechamento(a.Id, Utc(a.Em), a.Por, a.Anterior, a.Novo, a.Motivo, a.PorNome)).ToList();
         var vazio = new Dictionary<string, decimal>();
+        var contagens = await ContagensDoCiclo(c, loja, d);
         return new FechamentoDto(dia.ToString("yyyy-MM-dd"), dia, d.FechadoPor!.Value, Utc(d.AbertoEm), Utc(d.FechadoEm!.Value), d.Esperado!.Value,
             d.Contado!.Value, d.Maquininha is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.Maquininha)!,
             d.MaquininhaEsperado is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.MaquininhaEsperado)!,
-            d.Justificativa, d.Fica ?? 0, d.Cofre ?? 0, ajustes, d.FechadoPorNome, d.Turno);
+            d.Justificativa, d.Fica ?? 0, d.Cofre ?? 0, ajustes, d.FechadoPorNome, d.Turno,
+            ConferenciaDigital: LerConferenciaDigital(d.ConferenciaDigital), Contagens: contagens);
     }
 
     /// <summary>Gaveta e cofre da loja, criados na primeira abertura (contas "caixa" do livro, idempotentes pela chave).</summary>
@@ -755,16 +831,6 @@ INSERT INTO gestao_caixas (estabelecimento_id, conta_gaveta_id, conta_cofre_id) 
         if (d.EnvioEm is not null)
             throw new GestaoException("AGUARDANDO_APROVACAO", "O fechamento do caixa espera a aprovação do gerente: nada entra até ele decidir.", 409);
     }
-
-    private static Task GravarContagem(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja, DateOnly dia, int usuario, ContagemCaixa contagem,
-        decimal contado, decimal esperado, string etapa) =>
-        c.ExecuteAsync(@"
-INSERT INTO gestao_caixa_contagens (id, estabelecimento_id, dia, por, em, notas, moedas, contado, esperado, etapa)
-VALUES (@id, @loja, @dia, @usuario, now(), CAST(@notas AS jsonb), @Moedas, @contado, @esperado, @etapa)", new
-        {
-            id = Guid.NewGuid(), loja, dia = dia.ToDateTime(TimeOnly.MinValue), usuario,
-            notas = JsonSerializer.Serialize(contagem.Notas ?? new Dictionary<int, int>()), contagem.Moedas, contado, esperado, etapa,
-        }, tx);
 
     private static List<LancamentoRequest> Transferencia(Guid de, Guid para, decimal valor, DateOnly dia, string descricao) => new()
     {

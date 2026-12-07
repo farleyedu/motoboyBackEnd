@@ -336,7 +336,7 @@ VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @c
                 throw Invalido($"Valor menor que o que falta receber (R$ {total:N2}).");
             foreach (var l in linhas)
             {
-                // A forma vai no fim da descrição: a fita e a conferência da maquininha leem dali (a liquidação não tem dados próprios).
+                // A forma vai em Dados.forma (a fita lê de lá) e, por compatibilidade, no fim da descrição.
                 var descricao = $"Pedido #{pedido} recebido no caixa · {forma}";
                 var chaveDaLinha = $"recebimento:{chave}:{l.LancamentoId}";
                 // Linha que já recebeu uma parte: quita só o saldo. A quitação inteira recusaria (ou cobraria de novo o que já entrou).
@@ -344,12 +344,12 @@ VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @c
                     ? new LiquidarParcialRequest
                     {
                         ChaveIdempotencia = chaveDaLinha, LancamentoId = l.LancamentoId, ContaId = DestinoDe(forma), DataPagamento = hoje,
-                        Descricao = descricao, Valor = l.Liquido,
+                        Descricao = descricao, Valor = l.Liquido, Dados = new Dictionary<string, object?> { ["forma"] = forma },
                     }
                     : new LiquidarRequest
                     {
                         ChaveIdempotencia = chaveDaLinha, LancamentoId = l.LancamentoId, ContaId = DestinoDe(forma), DataPagamento = hoje,
-                        Descricao = descricao,
+                        Descricao = descricao, Dados = new Dictionary<string, object?> { ["forma"] = forma },
                     }, ct);
             }
             await tx.CommitAsync(ct);
@@ -378,6 +378,7 @@ VALUES (@id, @loja, @pedido, @venda, @dinheiro, @integracao, @cartao, @ifood, @c
                     ChaveIdempotencia = $"recebimento:{chave}:{falta[j].Linha.LancamentoId}:{partes[i].Forma}", LancamentoId = falta[j].Linha.LancamentoId,
                     ContaId = DestinoDe(partes[i].Forma), DataPagamento = hoje, Valor = parte,
                     Descricao = $"Pedido #{pedido} recebido no caixa · {partes[i].Forma}",
+                    Dados = new Dictionary<string, object?> { ["forma"] = partes[i].Forma },
                 }, ct);
                 falta[j] = (falta[j].Linha, CaixaRegras.R2(falta[j].Resta - parte));
                 restaDaParte = CaixaRegras.R2(restaDaParte - parte);

@@ -18,7 +18,8 @@ public sealed partial class CaixaService
     public const string DecisaoAprovar = "aprovar", DecisaoDevolver = "devolver";
 
     private sealed record EnvioGravado(ContagemCaixa Contagem, decimal Esperado, decimal Contado, decimal Diferenca,
-        Dictionary<string, decimal> Maquininha, Dictionary<string, decimal> MaquininhaEsperado, string? Justificativa, decimal Fica, decimal Tolerancia);
+        Dictionary<string, decimal> Maquininha, Dictionary<string, decimal> MaquininhaEsperado, string? Justificativa, decimal Fica, decimal Tolerancia,
+        Dictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null);
 
     public async Task<ConfigDoCaixa> Config(Guid loja, CancellationToken ct)
     {
@@ -140,28 +141,38 @@ UPDATE gestao_caixa_dias SET envio_em = NULL, envio_por = NULL, envio = NULL,
         // Aprovar: vale a recontagem do gerente quando houver (a do operador continua em gestao_caixa_contagens e no envio).
         var contagem = req.Recontagem ?? envio.Contagem;
         var contado = CaixaRegras.TotalContado(contagem);
-        var contas = await ContasDoCaixa(c, loja, null, ct);
-        // O caixa ficou travado desde o envio: o saldo da gaveta é o mesmo que o operador conferiu.
-        var esperado = await Saldo(loja, contas.Gaveta, ct);
+        // O caixa ficou travado desde o envio: o saldo da gaveta é o mesmo que o operador conferiu. O digital é recalculado agora.
+        var conf = await CalcularConferencia(c, loja, dia, row, ct);
+        var esperado = conf.Esperado;
         var diferenca = CaixaRegras.Diferenca(esperado, contado);
         var justificativa = diferenca == 0 ? null : (req.Justificativa?.Trim() is { Length: > 0 } j ? j : envio.Justificativa);
         CaixaRegras.ExigirJustificativa(diferenca, justificativa);
         var (fica, cofre) = CaixaRegras.Repartir(contado, req.Fica ?? envio.Fica);
+        // O gerente confere o digital com o que o operador informou, podendo corrigir forma por forma (informado, sem movimento, justificativa).
+        var base_ = envio.ConferenciaDigital?.ToDictionary(k => k.Key, k => new DigitalInformadoRequest(k.Value.Informado, k.Value.SemMovimento, k.Value.Justificativa));
+        var informado = base_ is null && req.Digital is null ? null
+            : (base_ ?? new Dictionary<string, DigitalInformadoRequest>()).Concat(req.Digital ?? new Dictionary<string, DigitalInformadoRequest>())
+                .GroupBy(k => k.Key).ToDictionary(g => g.Key, g => g.Last().Value);
+        var digital = CaixaRegras.ConferirDigital(conf.Digital, informado, envio.Maquininha, justificativa);
+        var maqEsperado = FormaCaixa.Maquininha.ToDictionary(f => f, f => conf.Digital[f].Esperado);
+        var maquininha = FormaCaixa.Maquininha.ToDictionary(f => f, f => digital[f].Informado ?? 0m);
+        // A recontagem do gerente é uma contagem nova (não cega, a do operador fica como substituída).
         if (req.Recontagem is not null)
-            await GravarContagem(c, null, loja, dia, usuario, contagem, contado, esperado, "conferencia");
-        return await Concluir(c, loja, usuario, acesso, dia, contagem, contado, esperado, envio.Maquininha, envio.MaquininhaEsperado,
+            await GravarContagem(c, null, loja, dia, usuario, contagem, contado, esperado, "conferencia", conf.Digital);
+        return await Concluir(c, loja, usuario, acesso, dia, contagem, contado, esperado, maquininha, maqEsperado,
             justificativa is null ? null : Cortar(justificativa, 300), fica, cofre, fechadoPor: req.Recontagem is null ? operador : usuario,
-            aprovadoPor: usuario, hoje, ct);
+            aprovadoPor: usuario, hoje, ct, digital);
     }
 
     /// <summary>Grava o envio do operador (sem nada no livro) e trava o caixa até o gerente decidir.</summary>
     private async Task Enviar(NpgsqlConnection c, Guid loja, int usuario, DateOnly dia, FecharCaixaRequest req, decimal esperado, decimal contado,
         decimal diferenca, IReadOnlyDictionary<string, decimal> maquininha, IReadOnlyDictionary<string, decimal> maqEsperado, string? justificativa,
-        decimal fica, CancellationToken ct)
+        decimal fica, IReadOnlyDictionary<string, ConferenciaDigitalForma> digital, CancellationToken ct)
     {
         var config = await LerConfig(c, loja);
         var envio = new EnvioGravado(req.Contagem, esperado, contado, diferenca, maquininha.ToDictionary(k => k.Key, k => k.Value),
-            maqEsperado.ToDictionary(k => k.Key, k => k.Value), justificativa, fica, config.ToleranciaFechamento);
+            maqEsperado.ToDictionary(k => k.Key, k => k.Value), justificativa, fica, config.ToleranciaFechamento,
+            digital.ToDictionary(k => k.Key, k => k.Value));
         await using var tx = await c.BeginTransactionAsync(ct);
         await GravarContagem(c, tx, loja, dia, usuario, req.Contagem, contado, esperado, "fechamento");
         var n = await c.ExecuteAsync(@"
@@ -191,7 +202,7 @@ UPDATE gestao_caixa_dias SET envio_em = now(), envio_por = @usuario, envio = CAS
         if (d.EnvioEm is not { } em || d.EnvioPor is not { } por || d.Envio is null) return null;
         var e = JsonSerializer.Deserialize<EnvioGravado>(d.Envio, Json)!;
         return new EnvioDoFechamento(Utc(em), por, d.EnvioPorNome, e.Contagem, e.Esperado, e.Contado, e.Diferenca, e.Maquininha, e.MaquininhaEsperado,
-            e.Justificativa, e.Fica, e.Tolerancia);
+            e.Justificativa, e.Fica, e.Tolerancia, e.ConferenciaDigital);
     }
 
     private static DevolucaoDoFechamento? DevolucaoDe(DiaRow d) =>

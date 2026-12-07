@@ -218,7 +218,7 @@ VALUES (@id, @loja, @dia, @ate, @motivo, @usuario, @agora, @fimPrevisto)", new
                 throw new GestaoException(CaixaAtrasoRegras.CaixaNaoAtrasado, "Este caixa não está atrasado: feche pelo fechamento normal.", 409);
         }
         return await FecharMarcandoAtraso(loja, usuario, acesso,
-            new FecharCaixaRequest(req.Dia, req.Contagem, req.Maquininha, req.Justificativa, req.Fica), motivo, ct);
+            new FecharCaixaRequest(req.Dia, req.Contagem, req.Maquininha, req.Justificativa, req.Fica, req.ContagemId, req.Digital), motivo, ct);
     }
 
     public Task<CaixaDoDia> Fechar(Guid loja, int usuario, GestaoPapeis.Acesso acesso, FecharCaixaRequest req, CancellationToken ct) =>

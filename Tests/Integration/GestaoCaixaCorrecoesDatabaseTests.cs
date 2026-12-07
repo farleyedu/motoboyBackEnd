@@ -217,7 +217,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         var pedido = await a.Caixa.Solicitar(a.Loja, 8, a.Operador, Id(dia, "sang"), new("p6", "Sangria errada"), default);
         var esperado = await a.SaldoGaveta();
         await a.Caixa.Fechar(a.Loja, 8, a.Operador, new FecharCaixaRequest(a.Hoje, new ContagemCaixa(new Dictionary<int, int> { [50] = 1 }, esperado - 50),
-            new Dictionary<string, decimal>(), null, 20), default);
+            new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 }, null, 20), default);
         Assert.Equal("FECHADO", await Codigo(() => a.Caixa.Decidir(a.Loja, 7, a.Gerente, pedido.Id, new("aprovar", null), default)));
         Assert.Equal("FECHADO", await Codigo(() => a.Caixa.EstornarMovimento(a.Loja, 7, a.Gerente, Id(dia, "sang"), new("e2", "tarde"), default)));
         Assert.Equal("FECHADO", await Codigo(() => a.Caixa.Solicitar(a.Loja, 8, a.Operador, Id(dia, "sang"), new("p7", "tarde"), default)));
@@ -271,7 +271,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
 
         // Depois do fechamento, nenhuma correção de fundo.
         await a.Caixa.Fechar(a.Loja, 8, a.Operador, new FecharCaixaRequest(a.Hoje, new ContagemCaixa(new Dictionary<int, int> { [20] = 1 }, 0),
-            new Dictionary<string, decimal>(), null, 20), default);
+            new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 }, null, 20), default);
         Assert.Equal("FECHADO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f10", 90, 95, "tarde"), default)));
         Assert.Equal("FECHADO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 8, a.Operador, a.Hoje, new("f11", 90, 95, "tarde"), default)));
         Assert.Equal("P0001", (await Assert.ThrowsAsync<PostgresException>(async () =>
