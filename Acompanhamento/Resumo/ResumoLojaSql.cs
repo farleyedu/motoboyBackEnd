@@ -39,7 +39,7 @@ namespace APIBack.Acompanhamento.Resumo
             var totais = new TotaisResumoDto(pedidos, vendas, ResumoLojaRegras.Ticket(vendas, pedidos), semana, variacaoSemana,
                 ResumoLojaRegras.Variacao(pedidos, anterior.Dias.Sum(d => d.Pedidos)));
 
-            var mapa = await MapaAsync(cx, lojaId, mes.Timezone, hoje, ct);
+            var mapa = await MapaAsync(cx, lojaId, hoje, ct);
             // Folga: o dia da semana que nao teve expediente em nenhuma das 4 semanas.
             var folgas = mes.Dias.GroupBy(d => (int)d.Data.DayOfWeek).Where(g => g.All(d => d.Estado == EstadosDia.Folga)).Select(g => g.Key).OrderBy(d => d).ToList();
 
@@ -59,18 +59,19 @@ namespace APIBack.Acompanhamento.Resumo
 
         private static Task<bool> ExisteAsync(NpgsqlConnection cx, string tabela, CancellationToken ct) => SaudeSql.ExisteAsync(cx, tabela, ct);
 
-        /// <summary>Pedidos por dia da semana e hora (local) nas ultimas 4 semanas.</summary>
-        private static async Task<IReadOnlyList<CelulaMapaDto>> MapaAsync(NpgsqlConnection cx, Guid lojaId, string fuso, DateOnly hoje, CancellationToken ct)
+        /// <summary>
+        /// Pedidos por dia da semana e hora (local) nas ultimas 4 semanas. A tabela pedido nao tem created_at: a hora do pedido e
+        /// data_pedido, texto ja no horario da loja (a mesma leitura de <see cref="DiasOperacaoSql"/>). Texto fora do formato fica de fora.
+        /// </summary>
+        private static async Task<IReadOnlyList<CelulaMapaDto>> MapaAsync(NpgsqlConnection cx, Guid lojaId, DateOnly hoje, CancellationToken ct)
         {
-            var linhas = await cx.QueryAsync<(DateTime Em, int N)>(new CommandDefinition($@"
-SELECT date_trunc('hour', p.created_at AT TIME ZONE 'UTC') AS em, COUNT(*)::int
+            var linhas = await cx.QueryAsync<(int Dia, int Hora, int N)>(new CommandDefinition($@"
+SELECT EXTRACT(DOW FROM LEFT(p.data_pedido::text, 16)::timestamp)::int, EXTRACT(HOUR FROM LEFT(p.data_pedido::text, 16)::timestamp)::int, COUNT(*)::int
   FROM pedido p
- WHERE p.id_estabelecimento = @Loja AND p.created_at >= @Desde AND {PedidoValido}
- GROUP BY 1;", new { Loja = lojaId, Desde = DateTime.SpecifyKind(hoje.AddDays(-27).ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc) }, cancellationToken: ct));
-            return linhas.Select(l => (Local: HorarioRegras.ParaHorarioLocal(DateTime.SpecifyKind(l.Em, DateTimeKind.Utc), fuso), l.N))
-                .GroupBy(l => (Dia: (int)l.Local.DayOfWeek, l.Local.Hour))
-                .Select(g => new CelulaMapaDto(g.Key.Dia, g.Key.Hour, g.Sum(x => x.N)))
-                .OrderBy(x => x.DiaSemana).ThenBy(x => x.Hora).ToList();
+ WHERE p.id_estabelecimento = @Loja AND p.data_pedido::text ~ '^\d{{4}}-\d{{2}}-\d{{2}}[ T]\d{{2}}:\d{{2}}'
+   AND LEFT(p.data_pedido::text, 10) >= @De AND {PedidoValido}
+ GROUP BY 1, 2;", new { Loja = lojaId, De = hoje.AddDays(-27).ToString("yyyy-MM-dd") }, cancellationToken: ct));
+            return linhas.Select(l => new CelulaMapaDto(l.Dia, l.Hora, l.N)).OrderBy(x => x.DiaSemana).ThenBy(x => x.Hora).ToList();
         }
 
         private sealed class ProdutoRow

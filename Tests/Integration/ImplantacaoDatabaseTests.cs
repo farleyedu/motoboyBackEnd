@@ -229,7 +229,8 @@ VALUES (@O, 1, 'aceita', 249, '{""comTeste"": false, ""plano"": ""rota""}');", n
         await db.Execute(@"
 INSERT INTO estabelecimento_horario (estabelecimento_id, dia_semana, fechado, abre_as, fecha_as)
 SELECT @L, d, FALSE, '00:00', '23:59' FROM generate_series(0, 6) d;
-INSERT INTO pedido (id, id_estabelecimento, data_pedido, status_pedido, origem, value) VALUES (1, @L, CURRENT_DATE - 1, 3, 'atendente', 50);
+INSERT INTO pedido (id, id_estabelecimento, data_pedido, status_pedido, origem, value) VALUES (1, @L, to_char(CURRENT_DATE - 1 + TIME '19:30', 'YYYY-MM-DD HH24:MI:SS'), 3, 'atendente', 50);
+INSERT INTO pedido (id, id_estabelecimento, data_pedido, status_pedido, origem, value) VALUES (2, @L, to_char(CURRENT_DATE - 1, 'YYYY-MM-DD'), 3, 'atendente', 0);
 INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade) SELECT 1, id, nome, 2 FROM cardapio_produto;", new { L = db.Loja });
         var horarios = new HorarioOperacaoRepository(db.Source);
 
@@ -245,8 +246,12 @@ INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade) SELECT 1, id, 
             Assert.Equal("Farley", dias.Dias[^1].QuemAbriu);
         }
         var resumo = await ResumoLojaSql.MontarAsync(db.Source, db.Loja, 7, DateTimeOffset.UtcNow, default);
-        Assert.Equal(1, resumo.Totais.Pedidos);
+        Assert.Equal(2, resumo.Totais.Pedidos);
         Assert.Equal(50m, resumo.Totais.Vendas);
+        // pedido nao tem created_at: o mapa sai de data_pedido (texto no horario da loja); data sem hora (ha pedidos assim no banco) fica de fora.
+        var ontem = DateTime.Today.AddDays(-1);
+        var celula = Assert.Single(resumo.Mapa);
+        Assert.Equal(((int)ontem.DayOfWeek, 19, 1), (celula.DiaSemana, celula.Hora, celula.Pedidos));
     }
 
     [DeliveryDatabaseFact]
@@ -306,8 +311,8 @@ CREATE TABLE canal_whatsapp (id_estabelecimento uuid, status text, numero_e164 t
 CREATE TABLE motoboy (id int PRIMARY KEY, is_simulated boolean);
 CREATE TABLE motoboy_estabelecimento (motoboy_id int, estabelecimento_id uuid, ativo boolean);
 CREATE TABLE impressao_estacao (estabelecimento_id uuid, ativa boolean, revogada_em timestamptz);
-CREATE TABLE pedido (id int PRIMARY KEY, id_estabelecimento uuid, data_pedido timestamp, status_pedido int, origem text, value numeric,
-  created_at timestamptz DEFAULT NOW(), itens_json jsonb, ifood_order_id text);
+CREATE TABLE pedido (id int PRIMARY KEY, id_estabelecimento uuid, data_pedido varchar, status_pedido int, origem text, value numeric,
+  itens_json jsonb, ifood_order_id text);
 CREATE TABLE pedido_item (id bigserial PRIMARY KEY, pedido_id int, produto_id uuid, nome text, quantidade numeric, ordem int DEFAULT 0);
 CREATE TABLE pedido_notificacao (pedido_id int, status text, enviada_em timestamptz);
 CREATE TABLE estabelecimento_horario (id bigserial PRIMARY KEY, estabelecimento_id uuid, dia_semana smallint, fechado boolean NOT NULL DEFAULT FALSE,
