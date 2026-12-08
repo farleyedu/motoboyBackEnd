@@ -297,6 +297,14 @@ public sealed class SessaoDatabaseTests
                 INSERT INTO estabelecimentos VALUES (@A, 'Loja A', ARRAY['MESAS']), (@B, 'Loja B', ARRAY['MESAS']);
                 INSERT INTO usuario VALUES (10, 'Ana'), (20, 'Dono'), (30, 'Rafa');
                 """, new { db.A, db.B });
+            Dapper.SqlMapper.AddTypeHandler(new APIBack.Infrastructure.DateOnlyTypeHandler()); // registrado pela API na subida
+            // Mesa nova só abre com a loja aberta: loja de teste aberta o dia todo.
+            await db.Execute("""
+                ALTER TABLE estabelecimentos ADD COLUMN aceita_pedidos boolean DEFAULT true, ADD COLUMN timezone_iana text DEFAULT 'America/Sao_Paulo';
+                CREATE TABLE estabelecimento_horario (estabelecimento_id uuid, dia_semana smallint, fechado bool, abre_as time, fecha_as time);
+                CREATE TABLE estabelecimento_horario_especial (estabelecimento_id uuid, data date, fechado bool, abre_as time, fecha_as time, motivo text);
+                INSERT INTO estabelecimento_horario SELECT e.id, dia, false, TIME '00:00', TIME '23:59:59' FROM estabelecimentos e, generate_series(0, 6) dia;
+                """);
             foreach (var arquivo in new[] { "20261203_03_mesas_nucleo.sql", "20261205_05_mesas_planta.sql", "20261206_01_mesas_sessao.sql", "20261206_01_mesas_sessao.sql" })
                 await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", arquivo)));
             await db.Execute("""

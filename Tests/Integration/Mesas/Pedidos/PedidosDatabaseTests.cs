@@ -61,6 +61,102 @@ public sealed class PedidosDatabaseTests
     }
 
     [DeliveryDatabaseFact]
+    public async Task Cozinha_marca_a_saida_so_onde_o_cliente_busca_ou_sem_garcom()
+    {
+        await using var db = await Database.Create();
+        var mesa = db.Mesa("1");
+        await db.Abrir(mesa);
+        async Task<Guid> Chope() => (await db.Lancar(db.Rafa, mesa, db.Chope)).ItemIds[0];
+        Task Saiu(Guid item) => db.Pedidos.EntregarAsync(db.CozinhaCtx, new(Guid.NewGuid(), item, null, null, null, null), default);
+        async Task<Guid> Pronto()
+        {
+            var item = await Chope();
+            await db.Escalar<int>("WITH u AS (UPDATE mesa_item SET estado = 'pronto' WHERE id = @item RETURNING 1) SELECT count(*)::int FROM u", new { item });
+            return item;
+        }
+
+        var primeiro = await Pronto();
+        Assert.Equal("SEM_PERMISSAO", (await Erro(() => Saiu(primeiro))).Codigo);
+        await db.Config("""{ "retirada": { "modo": "depende" } }""");
+        var cru = await Chope();
+        Assert.Equal("ESTADO_INVALIDO", (await Erro(() => Saiu(cru))).Codigo);
+        await Saiu(primeiro);
+
+        await db.Config("""{ "retirada": { "modo": "garcom" } }""");
+        var segundo = await Pronto();
+        await db.Escalar<int>("WITH u AS (UPDATE gestao_ponto SET saida = NOW() RETURNING 1) SELECT count(*)::int FROM u", new { });
+        await Saiu(segundo);
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Gerente_aprova_ou_nega_o_que_o_garcom_pediu()
+    {
+        await using var db = await Database.Create();
+        var autorizacoes = new AutorizacaoService(db.Source, new MesasComandos(db.Source, new TempoRealFalso()),
+            new IMesasAcaoExecutor[] { db.Pedidos, db.Sessao });
+        var (mesa, outra) = (db.Mesa("1"), db.Mesa("2"));
+        await db.Abrir(mesa);
+        var item = (await db.Lancar(db.Rafa, mesa, db.Chope)).ItemIds[0];
+        await Erro(async () => await db.Pedidos.CortesiaAsync(db.Rafa, new(Guid.NewGuid(), item, await db.Versao(mesa), "Esperou demais"), default));
+        await db.Lancar(db.Rafa, mesa, db.Picanha); // a mesa muda enquanto o gerente pensa
+
+        var pedido = Assert.Single(await autorizacoes.PendentesAsync(db.A, default));
+        Assert.Equal(("cortesia", "Rafa Lima"), (pedido.Tipo, pedido.PedidoPorNome));
+        var garcom = await Erro(() => autorizacoes.ResponderAsync(db.Rafa, new(Guid.NewGuid(), pedido.Id, true, null), default));
+        Assert.Equal("SEM_PERMISSAO", garcom.Codigo);
+
+        var chave = Guid.NewGuid();
+        var r = await autorizacoes.ResponderAsync(db.Gerente, new(chave, pedido.Id, true, null), default);
+        Assert.Equal("aprovada", r.Estado);
+        Assert.NotNull(await db.Escalar<string?>("SELECT cortesia::text FROM mesa_item WHERE id = @item", new { item }, aceitaNulo: true));
+        Assert.Equal("aprovada", (await autorizacoes.ResponderAsync(db.Gerente, new(chave, pedido.Id, true, null), default)).Estado);
+        var deNovo = await Erro(() => autorizacoes.ResponderAsync(db.Gerente, new(Guid.NewGuid(), pedido.Id, false, null), default));
+        Assert.Equal("JA_FEITO", deNovo.Codigo);
+        Assert.Empty(await autorizacoes.PendentesAsync(db.A, default));
+
+        // Pedido de mesa (juntar): negar não muda nada; aprovar junta.
+        await db.Config("""{ "autonomiaGarcom": { "regras": { "juntarMesas": "gerente" } } }""");
+        async Task Pedir() => await Erro(async () => await db.Sessao.JuntarMesasAsync(db.Rafa, new(Guid.NewGuid(), new[] { mesa, outra },
+            new Dictionary<Guid, int> { [mesa] = await db.Versao(mesa), [outra] = await db.Versao(outra) }, null), default));
+        await Pedir();
+        var negar = Assert.Single(await autorizacoes.PendentesAsync(db.A, default));
+        await autorizacoes.ResponderAsync(db.Gerente, new(Guid.NewGuid(), negar.Id, false, "Salão cheio"), default);
+        Assert.Equal("livre", await db.Escalar<string>("SELECT status FROM mesa_estado WHERE mesa_id = @outra", new { outra }));
+        await Pedir();
+        var juntar = Assert.Single(await autorizacoes.PendentesAsync(db.A, default));
+        await autorizacoes.ResponderAsync(db.Gerente, new(Guid.NewGuid(), juntar.Id, true, null), default);
+        Assert.Equal(1, await db.Escalar<int>("SELECT count(DISTINCT sessao_id) FROM mesa_estado WHERE mesa_id IN (@mesa, @outra)", new { mesa, outra }));
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Adicional_pago_entra_no_preco_do_item()
+    {
+        await using var db = await Database.Create();
+        var (grupo, bacon, ovo) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await db.Execute("""
+            INSERT INTO cardapio_grupo_adicional (id, id_estabelecimento, nome, max_selecionados) VALUES (@grupo, @A, 'Extras', 1);
+            INSERT INTO cardapio_grupo_adicional_item (id, id_grupo, nome, preco) VALUES (@bacon, @grupo, 'Bacon', 6), (@ovo, @grupo, 'Ovo', 3);
+            INSERT INTO cardapio_produto_grupo VALUES (@picanha, @grupo);
+            """, new { db.A, grupo, bacon, ovo, picanha = db.Picanha });
+        var mesa = db.Mesa("1");
+        await db.Abrir(mesa);
+        Task<PedidoLancadoDto> Pedir(Guid produto, params Guid[] extras) => db.Pedidos.LancarAsync(db.Rafa, new(Guid.NewGuid(), mesa,
+            new[] { new ItemNovo(produto, 2, "Bacon", null, null, null, null, null, extras) }, null, null, null, null), default);
+
+        var item = (await Pedir(db.Picanha, bacon)).ItemIds[0];
+        Assert.Equal(95.90m, await db.Escalar<decimal>("SELECT preco FROM mesa_item WHERE id = @item", new { item }));
+        Assert.Equal(191.80m, await db.Escalar<decimal>("SELECT sum(valor) FROM mesa_item_parte WHERE item_id = @item", new { item }));
+        Assert.Equal("VALIDACAO", (await Erro(() => Pedir(db.Picanha, bacon, ovo))).Codigo);  // passou do máximo
+        Assert.Equal("VALIDACAO", (await Erro(() => Pedir(db.Chope, bacon))).Codigo);        // não é adicional do chope
+
+        await db.Pedidos.EditarItemAsync(db.Gerente, new(Guid.NewGuid(), item, null, "sem sal", null, null), default);
+        Assert.Equal("Bacon · sem sal", await db.Escalar<string>("SELECT obs FROM mesa_item WHERE id = @item", new { item }));
+
+        var rodada = await db.Pedidos.RepetirRodadaAsync(db.Rafa, new(Guid.NewGuid(), mesa, null, null), default);
+        Assert.Equal(95.90m, await db.Escalar<decimal>("SELECT preco FROM mesa_item WHERE id = @id", new { id = rodada.ItemIds[0] }));
+    }
+
+    [DeliveryDatabaseFact]
     public async Task Cortesia_pede_o_gerente_e_o_garcom_segue_trabalhando()
     {
         await using var db = await Database.Create();
@@ -340,17 +436,32 @@ public sealed class PedidosDatabaseTests
                   atualizado_por integer, atualizado_em timestamptz NOT NULL DEFAULT now());
                 CREATE TABLE gestao_ponto (id uuid PRIMARY KEY, estabelecimento_id uuid NOT NULL, pessoa_id uuid NOT NULL,
                   entrada timestamptz NOT NULL, saida timestamptz NULL);
+                CREATE TABLE gestao_ponto_pausa (ponto_id uuid NOT NULL, inicio timestamptz NOT NULL, fim timestamptz NULL);
                 CREATE TABLE cardapio_categoria (id uuid PRIMARY KEY, id_estabelecimento uuid NOT NULL, nome text NOT NULL, slug text NOT NULL);
                 CREATE TABLE cardapio_produto (id uuid PRIMARY KEY, id_estabelecimento uuid NOT NULL, categoria_id uuid NOT NULL REFERENCES cardapio_categoria (id),
                   nome text NOT NULL, preco_base numeric(10,2) NOT NULL, imagem_url text, ativo boolean NOT NULL DEFAULT true,
                   disponivel boolean NOT NULL DEFAULT true, deleted_at timestamptz);
+                CREATE TABLE cardapio_grupo_adicional (id uuid PRIMARY KEY, id_estabelecimento uuid NOT NULL, nome text NOT NULL,
+                  max_selecionados int NOT NULL DEFAULT 1, ativo boolean NOT NULL DEFAULT true, deleted_at timestamptz);
+                CREATE TABLE cardapio_grupo_adicional_item (id uuid PRIMARY KEY, id_grupo uuid NOT NULL, nome text NOT NULL,
+                  preco numeric(10,2) NOT NULL DEFAULT 0, ativo boolean NOT NULL DEFAULT true);
+                CREATE TABLE cardapio_produto_grupo (id_produto uuid NOT NULL, id_grupo uuid NOT NULL);
                 CREATE FUNCTION gestao_bloqueia_alteracao() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'imutavel'; END $$;
                 CREATE FUNCTION gestao_bloqueia_exclusao() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'sem exclusao'; END $$;
                 INSERT INTO estabelecimentos VALUES (@A, 'Loja A', ARRAY['MESAS']);
                 INSERT INTO usuario VALUES (10, 'Ana Gerente'), (30, 'Rafa Lima'), (40, 'Lia Souza'), (50, 'Cozinha'), (60, 'Marina Alves');
                 """, new { db.A });
+            Dapper.SqlMapper.AddTypeHandler(new APIBack.Infrastructure.DateOnlyTypeHandler()); // registrado pela API na subida
+            // Mesa nova só abre com a loja aberta: loja de teste aberta o dia todo.
+            await db.Execute("""
+                ALTER TABLE estabelecimentos ADD COLUMN aceita_pedidos boolean DEFAULT true, ADD COLUMN timezone_iana text DEFAULT 'America/Sao_Paulo';
+                CREATE TABLE estabelecimento_horario (estabelecimento_id uuid, dia_semana smallint, fechado bool, abre_as time, fecha_as time);
+                CREATE TABLE estabelecimento_horario_especial (estabelecimento_id uuid, data date, fechado bool, abre_as time, fecha_as time, motivo text);
+                INSERT INTO estabelecimento_horario SELECT e.id, dia, false, TIME '00:00', TIME '23:59:59' FROM estabelecimentos e, generate_series(0, 6) dia;
+                """);
             foreach (var arquivo in new[] { "20261203_03_mesas_nucleo.sql", "20261205_05_mesas_planta.sql", "20261206_01_mesas_sessao.sql",
-                         "20261207_01_mesas_pedidos.sql", "20261207_01_mesas_pedidos.sql" })
+                         "20261207_01_mesas_pedidos.sql", "20261207_01_mesas_pedidos.sql", "20261227_01_mesas_item_adicionais.sql",
+                         "20261227_01_mesas_item_adicionais.sql" })
                 await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", arquivo)));
             var (pratos, entradas, bebidas) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
             await db.Execute("""

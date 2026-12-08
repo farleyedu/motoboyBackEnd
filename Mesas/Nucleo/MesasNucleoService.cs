@@ -209,6 +209,17 @@ public sealed class MesasNucleoService(NpgsqlDataSource source) : IMesasNucleoSe
                   FROM motoboy m
                   JOIN motoboy_estabelecimento me ON me.motoboy_id = m.canonical_motoboy_id
                  WHERE m.id_usuario = @usuario AND me.ativo = TRUE
+                UNION
+                -- Dono e gerente entram no app como garçom mesmo sem cadastro na equipe do salão.
+                SELECT l.id, CASE WHEN LOWER(uemp.tipo_acesso::text) = 'dono' THEN 'dono' ELSE 'gerente' END, NULL::uuid
+                  FROM usuario_empresas uemp
+                  JOIN estabelecimentos l ON l.id_empresa = uemp.id_empresa
+                 WHERE uemp.id_usuario = @usuario AND uemp.ativo = TRUE AND LOWER(uemp.tipo_acesso::text) IN ('dono', 'gerente_empresa')
+                UNION
+                SELECT ue.id_estabelecimento, 'gerente', NULL::uuid
+                  FROM usuario_estabelecimentos ue
+                 WHERE ue.id_usuario = @usuario AND ue.ativo = TRUE AND ue.status = 'ativo'
+                   AND LOWER(ue.tipo_acesso::text) IN ('gerente_estabelecimento', 'gerente')
             )
             SELECT f.estabelecimento_id AS "EstabelecimentoId", COALESCE(e.nome_fantasia::text, '') AS "Nome", f.funcao AS "Funcao",
                    f.pessoa_id AS "PessoaId",

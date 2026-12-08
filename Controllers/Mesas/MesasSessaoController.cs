@@ -9,7 +9,8 @@ namespace APIBack.Controllers.Mesas;
 /// o caixa só encerra); trocar o garçom por escolha do gestor e reabrir: <c>Mesas.gerir</c>. Leituras: <c>Mesas.ver</c>.
 /// </summary>
 [Route("api/v2/mesas")]
-public sealed class MesasSessaoController(IMesasNucleoService nucleo, ISessaoService sessao, ISalaoService salao) : MesasControllerBase(nucleo)
+public sealed class MesasSessaoController(IMesasNucleoService nucleo, ISessaoService sessao, ISalaoService salao, AutorizacaoService autorizacoes)
+    : MesasControllerBase(nucleo)
 {
     private CancellationToken Ct => HttpContext.RequestAborted;
 
@@ -21,6 +22,13 @@ public sealed class MesasSessaoController(IMesasNucleoService nucleo, ISessaoSer
 
     [HttpGet("sessoes/{sessaoId:guid}/relatorio")]
     public Task<IActionResult> Relatorio(Guid sessaoId) => Run(MesasPermissoes.Ver, async ctx => await salao.RelatorioAsync(ctx.Loja, sessaoId, Ct));
+
+    [HttpGet("sessoes/autorizacoes")]
+    public Task<IActionResult> Autorizacoes() => Run(MesasPermissoes.Gerir, async ctx => await autorizacoes.PendentesAsync(ctx.Loja, Ct));
+
+    [HttpPost("sessoes/responder-autorizacao")]
+    public Task<IActionResult> ResponderAutorizacao([FromBody] ResponderAutorizacaoRequest? req) =>
+        Run(MesasPermissoes.Gerir, async ctx => await autorizacoes.ResponderAsync(ctx, req ?? new(null, null, null, null), Ct));
 
     [HttpPost("sessoes/abrir-mesa")]
     public Task<IActionResult> AbrirMesa([FromBody] AbrirMesaRequest? req) =>

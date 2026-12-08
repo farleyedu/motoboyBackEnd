@@ -263,8 +263,16 @@ public sealed class GarcomDatabaseTests
                 INSERT INTO estabelecimentos VALUES (@A, 'Loja A', ARRAY['MESAS']);
                 INSERT INTO usuario VALUES (10, 'Ana Gerente'), (30, 'Rafa Lima'), (40, 'Lia Souza'), (60, 'Marina Alves');
                 """, new { db.A });
+            Dapper.SqlMapper.AddTypeHandler(new APIBack.Infrastructure.DateOnlyTypeHandler()); // registrado pela API na subida
+            // Mesa nova só abre com a loja aberta: loja de teste aberta o dia todo.
+            await db.Execute("""
+                ALTER TABLE estabelecimentos ADD COLUMN aceita_pedidos boolean DEFAULT true, ADD COLUMN timezone_iana text DEFAULT 'America/Sao_Paulo';
+                CREATE TABLE estabelecimento_horario (estabelecimento_id uuid, dia_semana smallint, fechado bool, abre_as time, fecha_as time);
+                CREATE TABLE estabelecimento_horario_especial (estabelecimento_id uuid, data date, fechado bool, abre_as time, fecha_as time, motivo text);
+                INSERT INTO estabelecimento_horario SELECT e.id, dia, false, TIME '00:00', TIME '23:59:59' FROM estabelecimentos e, generate_series(0, 6) dia;
+                """);
             foreach (var arquivo in new[] { "20261203_03_mesas_nucleo.sql", "20261205_05_mesas_planta.sql", "20261206_01_mesas_sessao.sql",
-                         "20261207_01_mesas_pedidos.sql", "20261218_01_mesas_push_garcom.sql", "20261218_01_mesas_push_garcom.sql" })
+                         "20261207_01_mesas_pedidos.sql", "20261227_01_mesas_item_adicionais.sql", "20261218_01_mesas_push_garcom.sql", "20261218_01_mesas_push_garcom.sql" })
                 await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", arquivo)));
             var pratos = Guid.NewGuid();
             await db.Execute("""

@@ -154,8 +154,8 @@ public sealed class PedidosService(NpgsqlDataSource source, MesasComandos comand
                      ORDER BY p.criado_em DESC LIMIT 1
                     """, new { loja = ctx.Loja, sessaoId, pessoaId = req.PessoaId }))
                     ?? throw EstadoInvalido("Ainda não há pedido para repetir.");
-                var linhas = await op.C.QueryAsync<(Guid ProdutoId, decimal Qtd, string? Obs, Guid ItemId)>(op.Sql("""
-                    SELECT i.produto_id, i.qtd, i.obs, i.id FROM mesa_item i
+                var linhas = await op.C.QueryAsync<(Guid ProdutoId, decimal Qtd, string? Obs, Guid ItemId, string Adicionais)>(op.Sql("""
+                    SELECT i.produto_id, i.qtd, i.obs, i.id, i.adicionais::text FROM mesa_item i
                      WHERE i.pedido_id = @anterior AND i.estado <> 'cancelado' AND i.refazer = 0
                        AND (CAST(@pessoaId AS uuid) IS NULL OR EXISTS (
                            SELECT 1 FROM mesa_item_parte ip JOIN mesa_comanda c ON c.id = ip.comanda_id WHERE ip.item_id = i.id AND c.pessoa_id = @pessoaId))
@@ -167,7 +167,8 @@ public sealed class PedidosService(NpgsqlDataSource source, MesasComandos comand
                     var cmds = (await op.C.QueryAsync<Guid>(op.Sql("""
                         SELECT ip.comanda_id FROM mesa_item_parte ip JOIN mesa_comanda c ON c.id = ip.comanda_id WHERE ip.item_id = @id AND c.aberta
                         """, new { id = l.ItemId }))).ToList();
-                    novos.Add(new ItemNovo(l.ProdutoId, l.Qtd, l.Obs?.StartsWith("↻") == true ? null : l.Obs, null, null, cmds.Count > 0 ? cmds : null, null, null));
+                    novos.Add(new ItemNovo(l.ProdutoId, l.Qtd, l.Obs?.StartsWith("↻") == true ? null : l.Obs, null, null, cmds.Count > 0 ? cmds : null, null, null,
+                        PedidosAdicionais.Ler(l.Adicionais).Select(a => a.Id).ToList()));
                 }
                 itens = novos;
             }
@@ -238,7 +239,9 @@ public sealed class PedidosService(NpgsqlDataSource source, MesasComandos comand
             }
             var etapas = R.Rotear(cfg, p.Id, p.CategoriaId);
             var estacao = etapas[0].EstacaoId;
-            var aprov = R.RegraAprovacao(cfg, origem, estacao, p.CategoriaId, p.Id, p.PrecoBase);
+            var adicionais = await PedidosAdicionais.Escolhidos(op, p.Id, p.Nome, x.AdicionalIds);
+            var preco = p.PrecoBase + adicionais.Sum(a => a.Preco);
+            var aprov = R.RegraAprovacao(cfg, origem, estacao, p.CategoriaId, p.Id, preco);
             var estado = rascunho ? "rascunho" : aprov.Exige ? "aguardando_aprovacao" : "em_fila";
             if (estado == "aguardando_aprovacao") pendentes++;
             if (estado == "em_fila") estacoes.Add(estacao);
@@ -248,17 +251,17 @@ public sealed class PedidosService(NpgsqlDataSource source, MesasComandos comand
             await op.C.ExecuteAsync(op.Sql("""
                 INSERT INTO mesa_item (id, estabelecimento_id, pedido_id, sessao_id, mesa_id, produto_id, nome, foto_url, tipo_prato, qtd, preco,
                                        estacao_id, etapas, etapa_atual, estado, origem, obs, alergia, regra_aprovacao, quem_leva, quer_buscar, extra,
-                                       criado_em, t_fila)
+                                       criado_em, t_fila, adicionais)
                 VALUES (@itemId, @loja, @pedidoId, @sessaoId, @mesaId, @produtoId, @nome, @foto, @tipo, @qtd, @preco, @estacao,
                         CAST(@etapas AS jsonb), 0, @estado, @origem, @obs, @alergia, @regra, @quemLeva, @querBuscar, @extra, @agora,
-                        CASE WHEN @estado = 'em_fila' THEN CAST(@agora AS timestamptz) END)
+                        CASE WHEN @estado = 'em_fila' THEN CAST(@agora AS timestamptz) END, CAST(@adicionais AS jsonb))
                 """, new
             {
                 itemId, loja, pedidoId, sessaoId, mesaId, produtoId = p.Id, nome = Cortar(p.Nome, 120), foto = p.ImagemUrl, tipo = R.TipoPrato(p.CategoriaSlug),
-                qtd, preco = p.PrecoBase, estacao, etapas = JsonSerializer.Serialize(etapas, MesasComandos.Json), estado, origem, obs, alergia,
+                qtd, preco, adicionais = PedidosAdicionais.Json(adicionais), estacao, etapas = JsonSerializer.Serialize(etapas, MesasComandos.Json), estado, origem, obs, alergia,
                 regra = aprov.Exige ? aprov.Rotulo : null, quemLeva, querBuscar, extra = x.Extra == true, agora = op.Agora
             }));
-            await GravarPartes(op, itemId, p.PrecoBase * qtd, cids);
+            await GravarPartes(op, itemId, preco * qtd, cids);
             await ItemEvento(op, itemId, "lancarPedido", null, estado, null, 0);
             itemIds.Add(itemId);
         }
@@ -735,11 +738,15 @@ public sealed class PedidosService(NpgsqlDataSource source, MesasComandos comand
     public Task<ItensDto> EntregarAsync(MesasContexto ctx, ItensRequest req, CancellationToken ct) =>
         comandos.Executar(ctx, "entregar", req.Chave, req, async op =>
         {
-            R.Exigir(ctx.Papel, "WGD");
+            R.Exigir(ctx.Papel, "KWGD");
             await op.ExigirPontoSeGarcom();
+            var daCozinha = ctx.Papel == MesasPermissoes.PapelCozinha;
+            if (daCozinha && !R.CozinhaMarcaSaida(await op.Config(), await op.C.ExecuteScalarAsync<bool>(op.Sql(R.SqlGarcomNoSalao, new { loja = ctx.Loja }))))
+                throw MesasException.SemPermissao();
             var explicito = req.ItemId is not null || req.ItemIds is { Count: > 0 };
             var lote = await Travar(op, await Escolher(op, req));
-            var its = lote.Itens.Where(i => explicito ? i.Estado is "pronto" or "em_fila" or "em_preparo" : i.Estado == "pronto").ToList();
+            // a cozinha só marca o que já está pronto
+            var its = lote.Itens.Where(i => explicito && !daCozinha ? i.Estado is "pronto" or "em_fila" or "em_preparo" : i.Estado == "pronto").ToList();
             if (its.Count == 0)
             {
                 var e = lote.Itens.FirstOrDefault(i => i.Estado == "entregue");
@@ -850,7 +857,12 @@ public sealed class PedidosService(NpgsqlDataSource source, MesasComandos comand
             await AutonomiaItem(op, R.ChaveEditar(it.Estado), req.Motivo, it, "Mudar " + it.Rotulo, req);
             var antes = it.Rotulo + (string.IsNullOrEmpty(it.Obs) ? "" : " · " + it.Obs);
             if (req.Qtd is decimal nq) it.Qtd = nq;
-            if (obs is not null) it.Obs = obs.Length == 0 ? null : obs;
+            if (obs is not null)
+            {
+                var pagos = await op.C.ExecuteScalarAsync<string?>(op.Sql("SELECT adicionais::text FROM mesa_item WHERE id = @id", new { id = it.Id }));
+                obs = PedidosAdicionais.ManterPagos(obs, PedidosAdicionais.Ler(pagos));
+                it.Obs = obs.Length == 0 ? null : obs;
+            }
             await Salvar(op, it);
             if (req.ComandaIds is { Count: > 0 } cids) await TrocarPartes(op, it, cids);
             else if (req.Qtd is not null) await RecalcularPartes(op, it);
