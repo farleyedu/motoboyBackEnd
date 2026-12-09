@@ -26,6 +26,8 @@ Corrija dois problemas do cardápio web público da Zippy, achados num teste de 
 - API: rota pública que resolve slug → id (por exemplo `GET api/cardapio/slug/{slug}`), com as mesmas barreiras do snapshot (Implantação, Bloqueado ou sem módulo CARDAPIOWEB = 404) e limite de taxa como as outras rotas públicas.
 - Front: na página, se o parâmetro não for GUID, resolver no servidor e seguir com o GUID (renderizar ou redirecionar; escolha e explique). Não achou → "Cardápio não encontrado".
 - Nenhuma rota pública mostra o mock, nem `src/app/cardapio/page.tsx` (sem id). O mock só pode ficar numa rota interna de demonstração, se alguma tela usar.
+- Outros lugares que montam o link: `features/cardapioweb/PublicarCardapioWeb.tsx:86` e `features/configuracoes/loja/LojaScreen.tsx:363` usam o GUID (confira que continuam funcionando). `features/experience/ClientJourney.tsx:402` é o site-pitch, fictício: não mexa.
+- Slug trocado depois de divulgado: o link antigo passa a dar "não encontrado". Diga se vale guardar slugs antigos; não implemente sem eu pedir.
 
 ## B. Loja sem WhatsApp manda o cliente para o número de outra loja (P44)
 

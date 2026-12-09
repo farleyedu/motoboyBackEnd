@@ -34,6 +34,7 @@ Corrija os problemas de retirada e de mensagens ao cliente da Zippy, achados num
    ORDER BY aceito_em;
   ```
   Proponha: criar o pedido retroativo ou acertar à mão. Eu decido.
+- **Pronto quando:** a retirada aceita aparece no quadro de Pedidos, no Caixa (a receber ou paga) e no faturamento, com total igual ao que o cliente viu. Confira por leitura onde o Caixa e o faturamento buscam esses pedidos.
 
 ## B. "Pronto para retirada" num botão só
 
@@ -44,7 +45,7 @@ Corrija os problemas de retirada e de mensagens ao cliente da Zippy, achados num
 ## C. Itens em código na mensagem ao cliente (P38)
 
 `AtendimentoRepository.GetPedidoVariablesAsync` (~303-333) põe a coluna legada `pedido.items` (JSON) em `{itens}` e `endereco_entrega` em `{endereco}`. Usado pela confirmação do atendente, respostas rápidas e avisos de rastreio.
-- `{itens}` a partir de `pedido_item` (nome, quantidade, `adicionais` JSONB, `observacao`, ordem), no formato de `CardapioConfirmacaoRules.LinhaDoItem` ("1x X-Burger QA (+ Bacon extra)"), observação na linha seguinte. Sem linhas (pedido antigo/iFood): formatar o JSON legado; nunca mandar JSON cru.
+- `{itens}` a partir de `pedido_item` (nome, quantidade, `adicionais` JSONB, `observacao`, ordem), no formato de `CardapioConfirmacaoRules.LinhaDoItem` ("1x X-Burger QA (+ Bacon extra)"), observação na linha seguinte. Sem linhas (pedido antigo/iFood): formatar o JSON legado; JSON inválido → omitir os itens, nunca mandar JSON cru.
 - `{endereco}` na retirada: "Retirada no balcão" (hoje sai "Balcão"); se der, o modelo padrão dizer "Retirada" em vez de "📍 Endereço".
 - `{loja}` usa `nome_fantasia`; o cardápio usa o nome público. Me diga se unifico.
 

@@ -55,7 +55,8 @@ Rode API (unitários + integração), painel e app. Compare com a linha de base 
 ## 4. Fechar o que faltou
 
 - Tudo o que as entregas marcaram como "não mexi porque era do outro prompt": faça agora.
-- Itens pendentes de decisão minha: liste e pergunte (retiradas antigas sem pedido, lojas sem canal, vendas de balcão sem adiantamento, encerrar expediente, cancelamento pelo cliente, slug antigo, nome da loja nas mensagens, entregador externo).
+- **Uma regra só de "pronto".** Os prompts 2 (Caixa), 3 (quadro de Pedidos) e 4 (Modo Comando) passaram a ler `pronto_em` cada um na sua tela. Confira que os quatro lugares (com o Chat) usam a mesma regra; se divergirem, unifique e teste.
+- Itens pendentes de decisão minha: liste e pergunte (retiradas antigas sem pedido, lojas sem canal, canal configurando/com erro contar como "sem canal", vendas de balcão sem adiantamento, encerrar expediente, cancelamento pelo cliente, slug antigo, nome da loja nas mensagens, devolução ligada ao pedido, entregador externo).
 - Medidas de lentidão: diga quais logs foram colocados e o que eu preciso fazer para colher os números depois de publicar.
 
 ## 5. Reteste no navegador

@@ -43,6 +43,10 @@ Corrija os problemas de operação da Zippy achados num teste de ponta a ponta. 
 - Usar a função de gravação com repetição do prompt 2: em tempo esgotado, repetir com a mesma chave antes de liberar edição; existindo, limpar o rascunho e abrir o pedido criado.
 - Enquanto o resultado é incerto, travar a edição do rascunho com aviso "conferindo se o pedido foi criado".
 
+## D.1 Lentidão (só medir)
+
+O repositório da fila faz checagem de esquema a cada chamada (`HasOfertaSchemaAsync` em `PedidoQueueRepository*`). Coloque log de tempo nas rotas de oferta/aceite e anote se a checagem pesa; não troque por cache sem medir. O prompt 2 mediu o Caixa e o prompt 3 a criação de pedido.
+
 ## E. Encerrar expediente
 
 `closeDay` (`operations/operatorApi.ts:269`, API `pedidos/encerrar-expediente`) não é usada por nenhuma tela. **Pergunte onde colocar** antes de fazer. No Simulador, ficar online logo após ficar offline dá "O attemptId pertence a uma sessão já encerrada" até recarregar (P45): gere tentativa nova ao reconectar.

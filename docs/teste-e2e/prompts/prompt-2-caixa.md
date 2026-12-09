@@ -34,7 +34,7 @@ Corrija os problemas do Caixa da Zippy achados num teste de ponta a ponta. A inv
 
 ## B. Resumo do Caixa não fecha (P40)
 
-- `CaixaPdv.tsx` ~916-917: `entradasDin`/`saidasDin` sem `contaNaForma`; o pedido pago antes da entrega entra duas vezes (linha `adiant` + `venda` com destino `adiantamento`). Usar `entradasEmDinheiro` e `retiradasEDevolucoes` (`caixaModelo.ts:304-308`); a conta fundo + entradas − saídas = gaveta tem de fechar.
+- `CaixaPdv.tsx` ~916-917: `entradasDin`/`saidasDin` sem `contaNaForma`; o pedido pago antes da entrega entra duas vezes (linha `adiant` + `venda` com destino `adiantamento`). Usar `entradasEmDinheiro` e `retiradasEDevolucoes` (`caixaModelo.ts:304-308`); a conta fundo + entradas − saídas = gaveta tem de fechar. Atenção: `entradasEmDinheiro` inclui suprimento; se separar o suprimento numa linha própria, a conta continua fechando.
 - ~930 "Maquininha": soma só `tipo === 'venda'`; cartão/Pix pago antes da entrega dá R$ 0,00. Usar `somaDaForma` para `pix`, `deb`, `cre`. Revisar "iFood · recebível" do mesmo jeito.
 - `resumoExpediente.ts` (~82, fechamento): entradas = só `venda` em dinheiro; pedido pago e ainda não entregue fica fora, e venda com destino `outro`/pendência entra. Usar a regra `naGaveta` com `venda`, `adiant` e `corr`, e fechar fundo + entradas + suprimentos − sangrias − pagamentos − devoluções = esperado.
 
