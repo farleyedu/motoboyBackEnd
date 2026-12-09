@@ -314,7 +314,8 @@ Só registrados, **nenhum corrigido**. Versões lidas: API `e531c67`, painel `40
 
 ---
 
-## P36 — GRAVE (segurança): checkout público libera os dados do cliente só pelo telefone
+## P36 — MÉDIO (privacidade): checkout público libera os dados do cliente só pelo telefone
+*Reclassificado em 09/12: expõe nome e endereços (não cartão) e só a quem conhece a pessoa e sabe que ela falou com a loja na última hora. Correção no `prompts/prompt-11-seguranca-cliente.md` (link do robô já identifica).*
 **O que acontece:** digitar o telefone de quem falou com a loja na última 1h mostra "WhatsApp confirmado" em qualquer navegador e abre sessão de 30 dias com nome e endereços (ver/editar/excluir) e pedido em nome dele (`Service/ClienteAcessoService.cs`, `Controllers/ClienteAcessoController.cs`).
 **O que precisa ser feito:** exigir prova de posse do número (código ou link enviado ao WhatsApp).
 
