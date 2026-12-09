@@ -207,6 +207,10 @@ namespace APIBack.DTOs.Cardapio
         public string? DeliveryTimeLabel { get; set; }
         public decimal DeliveryFeeValue { get; set; }
         public string? DeliveryFeeLabel { get; set; }
+        /// <summary>Taxa que vale para qualquer endereco (sem zona nem valor por km). Nulo: depende do endereco.</summary>
+        public decimal? TaxaEntregaFixa { get; set; }
+        /// <summary>Pedido a partir deste subtotal tem entrega gratis; nulo sem a regra.</summary>
+        public decimal? EntregaGratisAcimaDe { get; set; }
         public decimal ServiceFeeValue { get; set; }
         public bool AceitaEntrega { get; set; }
         public bool AceitaRetirada { get; set; }

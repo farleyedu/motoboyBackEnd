@@ -17,7 +17,7 @@ namespace APIBack.Acompanhamento.Resumo
     /// <summary>Le o que a ficha da loja operando mostra. Os dias, pedidos e vendas vem da mesma regra de <see cref="DiasOperacaoSql"/>.</summary>
     public static class ResumoLojaSql
     {
-        private const string PedidoValido = "COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) <> 6";
+        private const string PedidoValido = "COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) NOT IN (4, 6)";
 
         public static async Task<ResumoLojaDto> MontarAsync(NpgsqlDataSource db, Guid lojaId, int dias, DateTimeOffset agora, CancellationToken ct)
         {

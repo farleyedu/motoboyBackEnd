@@ -61,9 +61,14 @@ namespace APIBack.Acompanhamento.Implantacao
 
     // ---- respostas
 
+    /// <summary>
+    /// <c>SoGestao</c>: item que a loja nao ve no "Para operar" (criar a loja, usuario do dono, dono entrar, pedido de teste, motoboy,
+    /// impressora). <c>Prontidao</c>: codigo do item de <see cref="APIBack.Service.ProntidaoRegras"/> que este espelha (cardapio,
+    /// area de entrega, WhatsApp): o estado vem de la, para a ficha e a loja nunca discordarem (P18).
+    /// </summary>
     public sealed record ItemImplantacaoDto(
         string Chave, string Titulo, bool Obrigatorio, string Estado, string Quem, DateTimeOffset? FeitoEm, int? FeitoPorUsuarioId, string? Resultado,
-        DateTimeOffset? EsperandoDesde, IReadOnlyList<string> DependeDe, IReadOnlyList<string> Faltam);
+        DateTimeOffset? EsperandoDesde, IReadOnlyList<string> DependeDe, IReadOnlyList<string> Faltam, bool SoGestao = false, string? Prontidao = null);
 
     /// <summary><c>Vencida</c>: a data passou e ninguem retomou (nada volta sozinho).</summary>
     public sealed record PausaImplantacaoDto(DateOnly Ate, string? Motivo, bool Vencida);
@@ -73,7 +78,15 @@ namespace APIBack.Acompanhamento.Implantacao
     public sealed record ImplantacaoDto(
         Guid AcompanhamentoId, Guid? OportunidadeId, Guid? EstabelecimentoId, string Fase, CaminhoDto Caminho, IReadOnlyList<ItemImplantacaoDto> Itens,
         int Feitos, int Obrigatorios, int Pendentes, string? ProximoItem, int? Dias, int MetaDias, int? ParadaHaDias, int FalhasNossas,
-        PausaImplantacaoDto? Pausa, ContatoLeadDto? Contato = null);
+        PausaImplantacaoDto? Pausa, ContatoLeadDto? Contato = null, ProntidaoNaFichaDto? Prontidao = null);
+
+    /// <summary>
+    /// O "Para operar" da loja, lido de <see cref="APIBack.Service.ProntidaoRegras"/> (visao da loja): o MESMO percentual, a mesma
+    /// contagem e os mesmos itens. <c>PendentesSoGestao</c>: obrigatorios que so a Gestao tem (ex.: pedido de teste).
+    /// <c>Pendentes</c> do <see cref="ImplantacaoDto"/> = PendenciasBloqueantes + PendentesSoGestao.
+    /// </summary>
+    public sealed record ProntidaoNaFichaDto(
+        int Percentual, int PendenciasBloqueantes, bool PodeComecarAOperar, int PendentesSoGestao, IReadOnlyList<APIBack.Service.ProntidaoItemDto> Itens);
 
     /// <summary>Quem fechou com a gente (do lead): sugestao para o usuario do dono. Nulo quando o lead nao tem.</summary>
     public sealed record ContatoLeadDto(string? Nome, string? Whatsapp);

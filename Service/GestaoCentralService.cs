@@ -154,6 +154,8 @@ namespace APIBack.Service
         public string? MotivoEncerramento { get; set; }
         public int Entregas7d { get; set; }
         public DateTimeOffset? UltimaEntregaEm { get; set; }
+        /// <summary>Motoboy do Simulador: aparece à parte, nunca conta como vinculado nem ocupa vaga.</summary>
+        public bool Simulado { get; set; }
     }
 
     public sealed class GestaoCentralException(int status, string message) : Exception(message)
@@ -216,7 +218,7 @@ SELECT e.id, e.nome_fantasia AS Nome, e.id_empresa AS EmpresaId, emp.nome_fantas
               COUNT(*) AS p28, MAX(p.data_pedido) AS ultimo
          FROM pedido p
         WHERE p.id_estabelecimento = e.id AND LEFT(p.data_pedido::text, 10) >= (CURRENT_DATE - 28)::text
-          AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) <> 6) ped ON TRUE
+          AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) NOT IN (4, 6)) ped ON TRUE
   LEFT JOIN LATERAL (
        SELECT COUNT(*) AS contratos, MIN(c.status::text) AS status
          FROM crm_contrato c
@@ -579,19 +581,20 @@ SELECT @Usuario, e.id, 'entrou_na_loja', NULL FROM estabelecimentos e WHERE e.id
 
         public async Task<IReadOnlyList<MotoboyDaLojaDto>> MotoboysDaLojaAsync(Guid estabelecimentoId, CancellationToken ct = default)
         {
-            // Vinculados e os que ja sairam (com o motivo), com o quanto entregaram na semana.
+            // Vinculados e os que ja sairam (com o motivo), com o quanto entregaram na semana. O simulado vem marcado (P30): a
+            // Gestao mostra "simulado" a parte, sem contar como vinculado.
             await using var connection = await dataSource.OpenConnectionAsync(ct);
             return (await connection.QueryAsync<MotoboyDaLojaDto>(new CommandDefinition(@"
 SELECT m.id AS MotoboyId, m.nome AS Nome, m.telefone AS Telefone, me.ativo AS Ativo, me.created_at_utc AS VinculadoEm,
        me.disabled_at_utc AS EncerradoEm, me.disabled_reason AS MotivoEncerramento,
-       COALESCE(ent.n, 0)::int AS Entregas7d, ent.ultima AS UltimaEntregaEm
+       COALESCE(ent.n, 0)::int AS Entregas7d, ent.ultima AS UltimaEntregaEm, COALESCE(m.is_simulated, FALSE) AS Simulado
   FROM motoboy_estabelecimento me
   JOIN motoboy m ON m.id = me.motoboy_id
   LEFT JOIN LATERAL (
        SELECT COUNT(*) FILTER (WHERE rs.completed_at_utc >= NOW() - INTERVAL '7 days') AS n, MAX(rs.completed_at_utc) AS ultima
          FROM delivery_route_stops rs
         WHERE rs.estabelecimento_id = me.estabelecimento_id AND rs.motoboy_id = me.motoboy_id AND rs.stop_status = 'completed') ent ON TRUE
- WHERE me.estabelecimento_id = @Loja AND COALESCE(m.is_simulated, FALSE) = FALSE
+ WHERE me.estabelecimento_id = @Loja AND (COALESCE(m.is_simulated, FALSE) = FALSE OR me.ativo = TRUE)
  ORDER BY me.ativo DESC, ent.ultima DESC NULLS LAST, m.nome;", new { Loja = estabelecimentoId }, cancellationToken: ct))).ToList();
         }
     }

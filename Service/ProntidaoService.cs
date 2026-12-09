@@ -106,6 +106,7 @@ namespace APIBack.Service
             public string? WebhookEstado { get; set; }
             public DateTime? UltimoRecebimentoEm { get; set; }
             public DateTime? UltimoEnvioOkEm { get; set; }
+            public DateTime? DesdeNaLoja { get; set; }
         }
 
         private async Task<ProntidaoDados?> CarregarAsync(NpgsqlConnection c, NpgsqlTransaction? tx, Guid id, CancellationToken ct)
@@ -222,7 +223,15 @@ SELECT COUNT(*)::int FROM motoboy_estabelecimento me JOIN motoboy m ON m.id = me
         private static async Task<IReadOnlyList<CanalEstadoLeitura>> LerCanaisAsync(NpgsqlConnection c, NpgsqlTransaction? tx, Guid id, CancellationToken ct)
         {
             // Somente leitura: o canal e mantido por outra area. webhook_estado so existe depois da migracao do numero proprio.
+            // DesdeNaLoja (P21): a ultima vez que o numero chegou a ESTA loja vindo de outra (ou foi criado nela), pela auditoria.
             var rows = await Seguro(() => c.QueryAsync<CanalRow>(new CommandDefinition(@"
+SELECT cw.status AS Status, cw.origem AS Origem, cw.webhook_estado AS WebhookEstado,
+       cw.ultimo_recebimento_em AS UltimoRecebimentoEm, cw.ultimo_envio_ok_em AS UltimoEnvioOkEm,
+       (SELECT MAX(a.created_at_utc) FROM canal_whatsapp_auditoria a
+         WHERE a.id_canal = cw.id AND a.id_estabelecimento_destino = @Id
+           AND a.id_estabelecimento_origem IS DISTINCT FROM @Id) AS DesdeNaLoja
+  FROM canal_whatsapp cw WHERE cw.id_estabelecimento = @Id;", new { Id = id }, tx, cancellationToken: ct)),
+                async () => await Seguro(() => c.QueryAsync<CanalRow>(new CommandDefinition(@"
 SELECT status AS Status, origem AS Origem, webhook_estado AS WebhookEstado,
        ultimo_recebimento_em AS UltimoRecebimentoEm, ultimo_envio_ok_em AS UltimoEnvioOkEm
   FROM canal_whatsapp WHERE id_estabelecimento = @Id;", new { Id = id }, tx, cancellationToken: ct)),
@@ -230,8 +239,9 @@ SELECT status AS Status, origem AS Origem, webhook_estado AS WebhookEstado,
 SELECT status AS Status, 'zippy' AS Origem, NULL AS WebhookEstado,
        ultimo_recebimento_em AS UltimoRecebimentoEm, ultimo_envio_ok_em AS UltimoEnvioOkEm
   FROM canal_whatsapp WHERE id_estabelecimento = @Id;", new { Id = id }, tx, cancellationToken: ct)),
-                    () => Task.FromResult<IEnumerable<CanalRow>>(Array.Empty<CanalRow>())));
-            return rows.Select(r => new CanalEstadoLeitura(r.Status, r.Origem ?? "zippy", r.WebhookEstado, r.UltimoRecebimentoEm, r.UltimoEnvioOkEm)).ToList();
+                    () => Task.FromResult<IEnumerable<CanalRow>>(Array.Empty<CanalRow>()))));
+            return rows.Select(r => new CanalEstadoLeitura(r.Status, r.Origem ?? "zippy", r.WebhookEstado, r.UltimoRecebimentoEm, r.UltimoEnvioOkEm,
+                r.DesdeNaLoja is { } d ? DateTime.SpecifyKind(d, DateTimeKind.Utc) : null)).ToList();
         }
 
         private static Task<int> Contar(NpgsqlConnection c, NpgsqlTransaction? tx, CancellationToken ct, string sql, Guid id) =>

@@ -29,10 +29,12 @@ namespace APIBack.Controllers
             try
             {
                 var situacao = await _situacoes.ObterAsync(estabelecimentoId);
-                if (situacao?.Situacao is SituacoesComerciais.Bloqueado or SituacoesComerciais.Implantacao)
-                    return NotFoundErrorResponse("Cardapio indisponivel no momento.");
+                if (situacao?.Situacao is SituacoesComerciais.Implantacao)
+                    return NotFoundErrorResponse("Esta loja ainda não começou a receber pedidos.");
+                if (situacao?.Situacao is SituacoesComerciais.Bloqueado)
+                    return NotFoundErrorResponse("Cardápio indisponível no momento.");
                 if (!await _situacoes.TemModuloAsync(estabelecimentoId, "CARDAPIOWEB"))
-                    return NotFoundErrorResponse("Cardapio indisponivel no momento.");
+                    return NotFoundErrorResponse("Cardápio indisponível no momento.");
                 var response = await _service.ObterSnapshotPublicoAsync(estabelecimentoId);
                 return Ok(ApiResponse<CardapioPublicoSnapshotDto>.Ok(response));
             }

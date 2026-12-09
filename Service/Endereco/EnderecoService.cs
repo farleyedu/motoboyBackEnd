@@ -114,7 +114,7 @@ namespace APIBack.Service.Endereco
             if (raiz.TryGetProperty("erro", out var erro) && (erro.ValueKind == JsonValueKind.True || erro.GetString() == "true")) return NaoAchouCep();
 
             string? Ler(string nome) => raiz.TryGetProperty(nome, out var v) && v.ValueKind == JsonValueKind.String ? EnderecoRules.Limpo(v.GetString()) : null;
-            return Achou(digitos, Ler("logradouro"), Ler("bairro"), Ler("localidade"), Ler("uf"), Ler("complemento"));
+            return Achou(digitos, Ler("logradouro"), Ler("bairro"), Ler("localidade"), Ler("uf"), null); // o "complemento" do ViaCEP e a faixa de numeracao do CEP ("ate 568/569"), nao um complemento
         }
 
         private async Task<CepResultado> BrasilApiAsync(string digitos, CancellationToken ct)

@@ -78,14 +78,17 @@ namespace APIBack.Acompanhamento.Implantacao
         private readonly IImplantacaoAcoes _acoes;
         private readonly ICrmService _crm;
         private readonly TimeProvider _clock;
+        private readonly IProntidaoService? _prontidao;
 
-        public ImplantacaoService(IAcompanhamentoStore acompanhamento, IImplantacaoStore store, IImplantacaoAcoes acoes, ICrmService crm, TimeProvider? clock = null)
+        public ImplantacaoService(IAcompanhamentoStore acompanhamento, IImplantacaoStore store, IImplantacaoAcoes acoes, ICrmService crm, TimeProvider? clock = null,
+            IProntidaoService? prontidao = null)
         {
             _acompanhamento = acompanhamento;
             _store = store;
             _acoes = acoes;
             _crm = crm;
             _clock = clock ?? TimeProvider.System;
+            _prontidao = prontidao;
         }
 
         private DateTimeOffset Agora => _clock.GetUtcNow();
@@ -100,7 +103,10 @@ namespace APIBack.Acompanhamento.Implantacao
         {
             var agora = Agora;
             var fatos = await _store.FatosAsync(e, ct);
-            var itens = ImplantacaoRegras.Avaliar(fatos, agora);
+            // P18: a mesma prontidao que a loja ve no "Para operar" (visao da loja: mesmos itens e mesmo percentual).
+            var prontidao = e.EstabelecimentoId is { } lojaId && _prontidao != null ? await _prontidao.ObterAsync(lojaId, false, ct) : null;
+            ImplantacaoRegras.AplicarProntidao(fatos, prontidao);
+            var itens = ImplantacaoRegras.Marcar(ImplantacaoRegras.Avaliar(fatos, agora));
             // So a implantacao em andamento grava "desde quando" e os eventos dos itens.
             if (e.Fase == F.Implantacao)
             {
@@ -108,7 +114,9 @@ namespace APIBack.Acompanhamento.Implantacao
                 if (registros.Count > 0 || eventos.Count > 0) await _store.SalvarItensAsync(e.Id, registros, eventos, ct);
             }
 
-            var pendentes = ImplantacaoRegras.Pendentes(itens);
+            // Faltam = o que falta no "Para operar" da loja + o que so a Gestao tem. Os itens espelhados ja estao na conta da loja.
+            var soGestao = itens.Count(i => i.SoGestao && i.Obrigatorio && i.Estado != EstadosItem.Feito);
+            var pendentes = prontidao == null ? ImplantacaoRegras.Pendentes(itens) : prontidao.PendenciasBloqueantes + soGestao;
             var movimentos = itens.Where(i => i.FeitoEm.HasValue).Select(i => i.FeitoEm!.Value)
                 .Concat(new[] { fatos.UltimoMovimento, fatos.Inicio }.Where(x => x.HasValue).Select(x => x!.Value)).ToList();
             var parada = e.Fase == F.Implantacao && movimentos.Count > 0 ? Math.Max(0, (int)(agora - movimentos.Max()).TotalDays) : (int?)null;
@@ -121,7 +129,9 @@ namespace APIBack.Acompanhamento.Implantacao
                 ImplantacaoRegras.Dias(fatos.Inicio, fatos.Fim, agora), ImplantacaoRegras.MetaDias, parada, fatos.FalhasNossas,
                 // Nada volta sozinho: a pausa aparece ate alguem retomar, mesmo com a data passada.
                 fatos.PausaAte is { } ate ? new PausaImplantacaoDto(ate, fatos.PausaMotivo, ate < hoje) : null,
-                fatos.ContatoNome is null && fatos.ContatoWhatsapp is null ? null : new ContatoLeadDto(fatos.ContatoNome, fatos.ContatoWhatsapp));
+                fatos.ContatoNome is null && fatos.ContatoWhatsapp is null ? null : new ContatoLeadDto(fatos.ContatoNome, fatos.ContatoWhatsapp),
+                prontidao == null ? null : new ProntidaoNaFichaDto(prontidao.Percentual, prontidao.PendenciasBloqueantes, prontidao.PodeComecarAOperar,
+                    soGestao, prontidao.Itens));
         }
 
         // ---- loja e usuario

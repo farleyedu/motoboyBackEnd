@@ -53,6 +53,35 @@ namespace APIBack.Acompanhamento.Implantacao
 
         public static int Pendentes(IEnumerable<ItemImplantacaoDto> itens) => itens.Count(i => i.Obrigatorio && i.Estado != EstadosItem.Feito);
 
+        /// <summary>Item da implantacao que espelha um item da prontidao da loja (o estado vem de la).</summary>
+        public static readonly IReadOnlyDictionary<string, string> EspelhoDaProntidao = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [I.Cardapio] = APIBack.Service.ProntidaoRegras.ProdutoVendavel,
+            [I.AreaEntrega] = APIBack.Service.ProntidaoRegras.RaioEntrega,
+            [I.Whatsapp] = APIBack.Service.ProntidaoRegras.WhatsappRecebendo,
+        };
+
+        /// <summary>
+        /// P18: a prontidao da loja manda nos itens espelhados (feito = ok ou nao se aplica; senao, nao feito) e marca o que e so da
+        /// Gestao. Chamar ANTES de <see cref="Avaliar"/>. Sem prontidao (loja ainda nao criada), nada muda.
+        /// </summary>
+        public static void AplicarProntidao(FatosImplantacao fatos, APIBack.Service.ProntidaoDto? prontidao)
+        {
+            if (prontidao == null) return;
+            foreach (var (chave, codigo) in EspelhoDaProntidao)
+            {
+                var item = prontidao.Itens.FirstOrDefault(i => i.Codigo == codigo);
+                if (item == null) continue;
+                var ok = item.Status is APIBack.Service.ProntidaoRegras.Ok or APIBack.Service.ProntidaoRegras.NaoSeAplica;
+                if (!ok) fatos.Feitos.Remove(chave);
+                else if (!fatos.Feitos.ContainsKey(chave)) fatos.Feitos[chave] = new FatoItem(null, null, item.Status == APIBack.Service.ProntidaoRegras.NaoSeAplica ? "não se aplica" : null);
+            }
+        }
+
+        /// <summary>Marca cada item: espelho da prontidao (codigo) ou so da Gestao.</summary>
+        public static IReadOnlyList<ItemImplantacaoDto> Marcar(IReadOnlyList<ItemImplantacaoDto> itens) =>
+            itens.Select(i => EspelhoDaProntidao.TryGetValue(i.Chave, out var codigo) ? i with { Prontidao = codigo } : i with { SoGestao = true }).ToList();
+
         /// <summary>
         /// O que mudou desde a ultima leitura: os registros a gravar e um evento para cada item que acabou de ficar pronto.
         /// A chave do evento leva o inicio da implantacao, entao reler (ou desfazer e refazer) nao repete o evento.

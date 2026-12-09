@@ -78,13 +78,15 @@ namespace APIBack.Acompanhamento.Dias
                 new(e.Data, estado, e.Pedidos, e.Vendas, a?.AbertaEmLocal, a?.QuemAbriu, a?.Origem, atraso, e.Estimado);
 
             var turno = Turno(e.Horario, e.Data);
-            if (turno is not { } t) return Dia(EstadosDia.Folga);
+            // Dia com pedido é dia operado, mesmo fora do horário cadastrado ou sem abertura registrada (P35: no 1º dia do teste,
+            // com pedidos feitos, o calendário dizia "0/0, nenhum dia com horário").
+            if (turno is not { } t) return e.Pedidos > 0 ? Dia(EstadosDia.Operou) : Dia(EstadosDia.Folga);
             if (falhas.Any(f => f.InicioLocal < t.Fim && (f.FimLocal ?? DateTime.MaxValue) > t.Inicio)) return Dia(EstadosDia.FalhaZippy);
 
             var prazo = t.Inicio.AddMinutes(toleranciaMinutos);
             if (e.Estimado)
                 return e.Pedidos > 0 ? Dia(EstadosDia.Operou) : agoraLocal < prazo ? Dia(EstadosDia.Aguardando) : Dia(EstadosDia.NaoAbriu);
-            if (a == null) return agoraLocal < prazo ? Dia(EstadosDia.Aguardando) : Dia(EstadosDia.NaoAbriu);
+            if (a == null) return e.Pedidos > 0 ? Dia(EstadosDia.Operou) : agoraLocal < prazo ? Dia(EstadosDia.Aguardando) : Dia(EstadosDia.NaoAbriu);
 
             var previsto = a.InicioPrevisto is { } p ? e.Data.ToDateTime(TimeOnly.MinValue) + p : t.Inicio;
             var atraso = Math.Max(0, (int)Math.Floor((a.AbertaEmLocal - previsto).TotalMinutes));

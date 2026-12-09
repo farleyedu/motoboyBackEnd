@@ -16,15 +16,35 @@ namespace APIBack.Service
         private readonly ICardapioRepository _repository;
         private readonly IPedidosAbertosService _pedidosAbertos;
         private readonly IPedidoQueueRepository? _delivery;
+        private readonly IRestaurantSettingsRepository? _restaurant;
+        private readonly IDeliveryZonaRepository? _zonas;
 
         public CardapioContractService(
             ICardapioRepository repository,
             IPedidosAbertosService pedidosAbertos,
-            IPedidoQueueRepository? delivery = null)
+            IPedidoQueueRepository? delivery = null,
+            IRestaurantSettingsRepository? restaurant = null,
+            IDeliveryZonaRepository? zonas = null)
         {
             _repository = repository;
             _pedidosAbertos = pedidosAbertos;
             _delivery = delivery;
+            _restaurant = restaurant;
+            _zonas = zonas;
+        }
+
+        /// <summary>
+        /// Taxa de entrega que vale igual para qualquer endereco: sem zona ativa e sem valor por km. Nulo quando a taxa depende
+        /// do endereco (ou nao da para saber): o cardapio entao avisa que ela e calculada depois, em vez de prometer um valor.
+        /// </summary>
+        private async Task<(decimal? Taxa, decimal? GratisAcimaDe)> ObterTaxaFixaAsync(Guid idEstabelecimento)
+        {
+            if (_restaurant == null) return (null, null);
+            var regras = await _restaurant.GetAsync(idEstabelecimento);
+            if (regras == null || (regras.TaxaEntregaPorKm ?? 0m) > 0m) return (null, null);
+            var zonas = _zonas == null ? Array.Empty<APIBack.DTOs.Delivery.DeliveryZonaDto>() : (await _zonas.ListAtivasOrdenadasAsync(idEstabelecimento)).ToArray();
+            if (zonas.Any(z => z.Ativo)) return (null, null);
+            return (decimal.Round(regras.TaxaEntregaFixa ?? 0m, 2), regras.EntregaGratisAcimaDe is > 0m ? regras.EntregaGratisAcimaDe : null);
         }
 
         public Task<bool> EstabelecimentoTemModuloAtivoAsync(Guid idEstabelecimento, string modulo)
@@ -277,6 +297,7 @@ namespace APIBack.Service
             var situacao = await _pedidosAbertos.AvaliarAsync(estabelecimento.Id, estabelecimento.AceitaPedidos);
             var delivery = _delivery == null ? null : await _delivery.GetSettingsAsync(estabelecimento.Id);
             var retiradaAtiva = delivery is { IsDefault: false } ? delivery.RetiradaBalcaoAtiva : estabelecimento.AceitaRetirada;
+            var (taxaFixa, gratisAcimaDe) = await ObterTaxaFixaAsync(estabelecimento.Id);
 
             return new CardapioPublicoSnapshotDto
             {
@@ -290,6 +311,8 @@ namespace APIBack.Service
                 DeliveryTimeLabel = delivery is { IsDefault: false } ? $"Até {delivery.DefaultDeliveryMinutes} min" : estabelecimento.DeliveryTimeLabel,
                 DeliveryFeeValue = 0m,
                 DeliveryFeeLabel = "Calculada no endereço",
+                TaxaEntregaFixa = taxaFixa,
+                EntregaGratisAcimaDe = gratisAcimaDe,
                 ServiceFeeValue = 0m,
                 AceitaEntrega = estabelecimento.AceitaEntrega,
                 AceitaRetirada = retiradaAtiva,

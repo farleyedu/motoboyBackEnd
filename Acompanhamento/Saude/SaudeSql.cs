@@ -166,7 +166,7 @@ SELECT e.id AS LojaId, ac.id AS AcompanhamentoId, ac.oportunidade_id AS Oportuni
               COUNT(DISTINCT LEFT(p.data_pedido::text, 10)) AS dias, MAX(p.data_pedido) AS ultimo
          FROM pedido p
         WHERE p.id_estabelecimento = e.id AND LEFT(p.data_pedido::text, 10) >= (CURRENT_DATE - 28)::text
-          AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) <> 6) ped ON TRUE
+          AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) NOT IN (4, 6)) ped ON TRUE
   LEFT JOIN LATERAL (
        SELECT a.id, a.plano_chave FROM assinatura a
         WHERE a.id_estabelecimento = e.id AND a.status IN ('pendente', 'ativa')

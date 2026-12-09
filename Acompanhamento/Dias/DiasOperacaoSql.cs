@@ -111,7 +111,7 @@ SELECT LEFT(p.data_pedido::text, 10) AS dia, COUNT(*)::int,
        COALESCE(SUM(CASE WHEN p.value::text ~ {Numerico} THEN p.value::text::NUMERIC END), 0)
   FROM pedido p
  WHERE p.id_estabelecimento = @Loja AND LEFT(p.data_pedido::text, 10) BETWEEN @De AND @Ate
-   AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) <> 6
+   AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) NOT IN (4, 6)
  GROUP BY 1;", new { Loja = lojaId, De = de.ToString("yyyy-MM-dd"), Ate = ate.ToString("yyyy-MM-dd") }, cancellationToken: ct));
             var mapa = new Dictionary<DateOnly, (int, decimal)>();
             foreach (var l in linhas)

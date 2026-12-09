@@ -20,9 +20,13 @@ namespace APIBack.Service
     /// <summary>Resumo de uma loja para o painel da Gestao.</summary>
     public sealed record ProntidaoResumoDto(int Percentual, bool PodeComecarAOperar, int PendenciasBloqueantes, IReadOnlyList<string> Principais);
 
-    /// <summary>Estado de um numero de WhatsApp da loja (so leitura, vem de canal_whatsapp).</summary>
+    /// <summary>
+    /// Estado de um numero de WhatsApp da loja (so leitura, vem de canal_whatsapp). <paramref name="DesdeNaLoja"/>: quando o numero
+    /// passou a ser desta loja (auditoria de criacao/movimento); nulo = nao se sabe (vale o criterio antigo).
+    /// </summary>
     public sealed record CanalEstadoLeitura(
-        string Status, string Origem, string? WebhookEstado, DateTime? UltimoRecebimentoEm, DateTime? UltimoEnvioOkEm);
+        string Status, string Origem, string? WebhookEstado, DateTime? UltimoRecebimentoEm, DateTime? UltimoEnvioOkEm,
+        DateTime? DesdeNaLoja = null);
 
     /// <summary>Tudo o que a prontidao precisa saber da loja, ja lido do banco e da configuracao.</summary>
     public sealed class ProntidaoDados
@@ -131,13 +135,17 @@ namespace APIBack.Service
         /// UNICO ponto que le o estado do WhatsApp para a prontidao. Recebendo = existe numero da loja que nao esta inativo/com erro e
         /// que recebeu mensagem de verdade (webhook "recebendo", ultimo_recebimento_em preenchido ou, nos numeros da Zippy/central,
         /// um envio que deu certo). Para mudar o criterio, troque so este metodo.
+        /// P21: quando se sabe desde quando o numero e desta loja (<see cref="CanalEstadoLeitura.DesdeNaLoja"/>), so conta recebimento
+        /// ou envio DEPOIS disso; o estado "recebendo" do webhook e a data antiga vem da loja anterior e nao valem.
         /// </summary>
         public static bool WhatsappEstaRecebendo(IReadOnlyList<CanalEstadoLeitura> canais) =>
             canais.Any(c => !string.Equals(c.Status, "inativo", StringComparison.OrdinalIgnoreCase)
                             && !string.Equals(c.Status, "erro", StringComparison.OrdinalIgnoreCase)
-                            && (string.Equals(c.WebhookEstado, "recebendo", StringComparison.OrdinalIgnoreCase)
-                                || c.UltimoRecebimentoEm.HasValue
-                                || (c.Origem is "zippy" or "central" && c.UltimoEnvioOkEm.HasValue)));
+                            && (c.DesdeNaLoja is { } desde
+                                ? c.UltimoRecebimentoEm > desde || (c.Origem is "zippy" or "central" && c.UltimoEnvioOkEm > desde)
+                                : string.Equals(c.WebhookEstado, "recebendo", StringComparison.OrdinalIgnoreCase)
+                                  || c.UltimoRecebimentoEm.HasValue
+                                  || (c.Origem is "zippy" or "central" && c.UltimoEnvioOkEm.HasValue)));
 
         public static ProntidaoDto Avaliar(ProntidaoDados d, bool visaoGestao, DateTimeOffset agora)
         {
@@ -188,7 +196,9 @@ namespace APIBack.Service
             // O WhatsApp so impede o inicio quando o cardapio web esta ativo (e por ele que o cliente confirma o pedido).
             Add(itens, WhatsappRecebendo, "atendimento", "WhatsApp recebendo mensagens", whatsappRecebendo,
                 "O WhatsApp da loja está recebendo mensagens.",
-                d.Canais.Count == 0 ? "A loja ainda não tem um número de WhatsApp conectado." : "O WhatsApp da loja ainda não recebeu nenhuma mensagem.",
+                d.Canais.Count == 0 ? "A loja ainda não tem um número de WhatsApp conectado."
+                    : d.Canais.Any(c => c.DesdeNaLoja.HasValue) ? "O número chegou a esta loja e ainda não recebeu mensagem por ela."
+                    : "O WhatsApp da loja ainda não recebeu nenhuma mensagem.",
                 temWhatsapp ? "Conecte o número de WhatsApp e mande uma mensagem de teste em Configurações > Atendimento > Números."
                     : "O cardápio web precisa do Atendimento, que não está ligado nesta loja: a Zippy precisa ligar.",
                 // Sem o modulo a loja nao tem a tela: quem resolve e a Zippy, nunca um botao que nao abre.
@@ -252,16 +262,32 @@ namespace APIBack.Service
                 "Vincule os motoboys em Configurações > Equipe.", QuemResolve.Loja, CorrecaoDto.Config("equipe"),
                 naoSeAplica: !delivery);
             var remuneracaoOk = d.RemuneracaoPadraoDefinida || (d.MotoboysVinculados > 0 && d.MotoboysComPlano >= d.MotoboysVinculados);
+            // P19: recomendado de verdade. Sem remuneracao a entrega sai normalmente, so sem o ganho do motoboy registrado.
             Add(itens, "remuneracao_padrao", "delivery", "Remuneração dos motoboys", remuneracaoOk,
-                "A remuneração dos motoboys está definida.", "Defina quanto você paga aos motoboys.",
+                "A remuneração dos motoboys está definida.",
+                "Sem remuneração definida, as entregas saem normalmente, mas sem registro do ganho do motoboy (acerto e relatórios ficam sem valor).",
                 "Defina a remuneração padrão em Configurações > Remuneração; vale para todo motoboy novo.",
                 QuemResolve.Loja, CorrecaoDto.Config("remuneracao"), naoSeAplica: !(delivery && TemModulo(d, "REMUNERACAO")));
 
-            var aplicaveis = itens.Where(i => i.Bloqueia && i.Status != NaoSeAplica).ToList();
-            var pendencias = aplicaveis.Count(i => i.Status == Pendente);
-            var percentual = aplicaveis.Count == 0 ? 100 : (int)Math.Round(100.0 * (aplicaveis.Count - pendencias) / aplicaveis.Count);
+            var (total, pendencias) = Contagem(itens);
+            var percentual = total == 0 ? 100 : (int)Math.Round(100.0 * (total - pendencias) / total);
             DateTimeOffset? fim = d.Situacao == SituacoesComerciais.Teste ? d.TesteTerminaEm : null;
             return new ProntidaoDto(d.Situacao, percentual, pendencias == 0, pendencias, fim, DiasRestantes(fim, agora), itens);
+        }
+
+        /// <summary>
+        /// Quantos itens obrigatorios se aplicam e quantos faltam. A infraestrutura conta como UM item nas duas visoes (a Gestao ve o
+        /// detalhe de cada variavel, a loja ve "Aguardando a Zippy"): assim a loja e a Gestao mostram o mesmo percentual e a mesma
+        /// contagem (P18).
+        /// </summary>
+        public static (int Total, int Pendentes) Contagem(IEnumerable<ProntidaoItemDto> itens)
+        {
+            var aplicaveis = itens.Where(i => i.Bloqueia && i.Status != NaoSeAplica).ToList();
+            var infra = aplicaveis.Where(i => i.Grupo == "infra").ToList();
+            var resto = aplicaveis.Where(i => i.Grupo != "infra").ToList();
+            var total = resto.Count + (infra.Count > 0 ? 1 : 0);
+            var pendentes = resto.Count(i => i.Status == Pendente) + (infra.Any(i => i.Status == Pendente) ? 1 : 0);
+            return (total, pendentes);
         }
 
         /// <summary>Dias que faltam para o fim do teste (negativo = vencido ha N dias). Nulo fora do teste.</summary>

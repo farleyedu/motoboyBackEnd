@@ -44,7 +44,10 @@ SELECT x.id,x.mode,x.rate,x.created_at_utc AS CreatedAtUtc
         if (!await Available(c,tx,ct)) return;
         await Lock(c,tx,store,rider,ct);
         var (plan,_)=await EffectivePlan(c,tx,store,rider,ct);
-        if(plan==null) throw ErrosOperacionais.Excecao(ErrosOperacionais.RiderPayPlanRequired,"Defina a remuneração padrão da loja ou a deste motoboy antes de atribuir entregas.");
+        // P19 (decisão do dono): sem remuneração definida a entrega SAI, só sem ganho registrado. Sem cotação a oferta vai com
+        // Earnings nulo (o aceite não exige expectedVersion) e a entrega vira lançamento sem valor (RecordDelivery com q nulo), que
+        // "Aplicar a regra a pedidos antigos" precifica depois.
+        if(plan==null) return;
         var raw=await c.ExecuteScalarAsync<string?>(new CommandDefinition("SELECT to_jsonb(p)->>'distancia_km' FROM pedido p WHERE id=@Pedido AND id_estabelecimento=@Store",new { Pedido=pedido,Store=store },tx,cancellationToken:ct));
         decimal? distance=decimal.TryParse(raw,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var km)?km:null;
         var quote=RiderPayRules.Quote(plan,distance);
@@ -349,6 +352,22 @@ SELECT s.id AS StopId,s.pedido_id AS PedidoId,s.assigned_at_utc AS FromUtc,s.com
  AND NOT EXISTS(SELECT 1 FROM delivery_rider_work_entries w WHERE w.stop_id=s.id)
 """,new { Store=store,Rider=rider },tx,cancellationToken:ct))).ToList();
         int inserted=0,skipped=0;decimal total=0;
+        // P19: entregas que saíram sem remuneração definida já têm lançamento (sem valor, com o dinheiro do cliente): ganham o valor
+        // da regra atual, se ainda não entraram em um acerto.
+        var unpriced=(await c.QueryAsync<(Guid Id,string? Raw)>(new CommandDefinition("""
+SELECT w.id AS Id,to_jsonb(p)->>'distancia_km' AS Raw
+ FROM delivery_rider_work_entries w JOIN pedido p ON p.id=w.pedido_id AND p.id_estabelecimento=w.estabelecimento_id
+ WHERE w.estabelecimento_id=@Store AND w.motoboy_id=@Rider AND w.kind='delivery' AND w.amount IS NULL AND w.settlement_id IS NULL
+""",new { Store=store,Rider=rider },tx,cancellationToken:ct))).ToList();
+        foreach(var row in unpriced)
+        {
+            var distance=decimal.TryParse(row.Raw,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var km)?km:(decimal?)null;
+            var quote=RiderPayRules.Quote(plan,distance);
+            if(quote.Amount==null){skipped++;continue;}
+            await c.ExecuteAsync(new CommandDefinition("UPDATE delivery_rider_work_entries SET mode=@Mode,plan_id=@Plan,amount=@Amount,distance_km=@Distance,backfilled_by=@User WHERE id=@Id AND amount IS NULL AND settlement_id IS NULL",
+                new { Id=row.Id,Mode=plan.Mode,Plan=plan.Id,Amount=quote.Amount,Distance=quote.DistanceKm,User=user },tx,cancellationToken:ct));
+            inserted++;total+=quote.Amount.Value;
+        }
         foreach(var row in candidates)
         {
             var distance=decimal.TryParse(row.Raw,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var km)?km:(decimal?)null;
@@ -370,8 +389,14 @@ INSERT INTO delivery_rider_work_entries(id,estabelecimento_id,motoboy_id,kind,mo
         await using var c=await Open(ct);await using var tx=await c.BeginTransactionAsync(ct);
         await Linked(c,tx,store,rider,ct);await Lock(c,tx,store,rider,ct);
         if(await c.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT EXISTS(SELECT 1 FROM delivery_rider_settlements WHERE id=@Id AND estabelecimento_id=@Store AND motoboy_id=@Rider)",new { Id=id,Store=store,Rider=rider },tx,cancellationToken:ct))) { await tx.CommitAsync(ct);return id; }
-        var totals=await c.QuerySingleAsync<(int Count,int Unknown,decimal Amount,decimal Cash)>(new CommandDefinition("SELECT COUNT(*)::int AS Count,COUNT(*) FILTER(WHERE amount IS NULL OR cash_confirmed=FALSE)::int AS Unknown,COALESCE(SUM(amount),0) AS Amount,COALESCE(SUM(store_cash),0) AS Cash FROM delivery_rider_work_entries WHERE estabelecimento_id=@Store AND motoboy_id=@Rider AND settlement_id IS NULL",new { Store=store,Rider=rider },tx,cancellationToken:ct));
-        if(totals.Count==0||totals.Unknown>0) throw new DeliveryDomainException(422,"SETTLEMENT_INCOMPLETE",totals.Unknown>0?"Existem entregas sem remuneração ou recebimento conferido. Não é possível tratá-las como valor zero.":"Não há lançamentos novos para acertar.");
+        // P19: entrega sem valor só trava o acerto quando a loja JÁ tem regra (então dá para precificar antes, com "Aplicar a regra a
+        // pedidos antigos"). Sem regra nenhuma, ela entra no acerto como "sem remuneração definida": conta o dinheiro do cliente, não o ganho.
+        // Só regra por entrega/km precifica entrega antiga (por período o "Aplicar" recusa): com ela, nunca trava o acerto.
+        var hasPlan=(await EffectivePlan(c,tx,store,rider,ct)).Plan?.Mode is "delivery" or "distance";
+        var totals=await c.QuerySingleAsync<(int Count,int Unknown,int Unpriced,decimal Amount,decimal Cash)>(new CommandDefinition("SELECT COUNT(*)::int AS Count,COUNT(*) FILTER(WHERE cash_confirmed=FALSE)::int AS Unknown,COUNT(*) FILTER(WHERE amount IS NULL)::int AS Unpriced,COALESCE(SUM(amount),0) AS Amount,COALESCE(SUM(store_cash),0) AS Cash FROM delivery_rider_work_entries WHERE estabelecimento_id=@Store AND motoboy_id=@Rider AND settlement_id IS NULL",new { Store=store,Rider=rider },tx,cancellationToken:ct));
+        if(totals.Count==0) throw new DeliveryDomainException(422,"SETTLEMENT_INCOMPLETE","Não há lançamentos novos para acertar.");
+        if(totals.Unknown>0) throw new DeliveryDomainException(422,"SETTLEMENT_INCOMPLETE","Existem entregas com recebimento ainda não conferido. Confira antes de acertar.");
+        if(totals.Unpriced>0&&hasPlan) throw new DeliveryDomainException(422,"SETTLEMENT_UNPRICED",$"{totals.Unpriced} entrega(s) saíram sem remuneração definida. Use \"Aplicar a regra a pedidos antigos\" para calcular o ganho antes de acertar.");
         await c.ExecuteAsync(new CommandDefinition("INSERT INTO delivery_rider_settlements(id,estabelecimento_id,motoboy_id,earnings,store_cash,created_by) VALUES(@Id,@Store,@Rider,@Amount,@Cash,@User); UPDATE delivery_rider_work_entries SET settlement_id=@Id WHERE estabelecimento_id=@Store AND motoboy_id=@Rider AND settlement_id IS NULL",new { Id=id,Store=store,Rider=rider,totals.Amount,totals.Cash,User=user },tx,cancellationToken:ct));
         await tx.CommitAsync(ct);return id;
     }
