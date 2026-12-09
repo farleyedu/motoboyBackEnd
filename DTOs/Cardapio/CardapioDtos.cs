@@ -137,6 +137,10 @@ namespace APIBack.DTOs.Cardapio
         public string? MotivoFechado { get; set; }
         /// <summary>Quando abre de novo ("hoje as 18:00"), se for por horario.</summary>
         public string? AbreEm { get; set; }
+        /// <summary>Falso quando a loja nao tem como receber pedido pela internet (sem WhatsApp), esteja aberta ou nao.</summary>
+        public bool AceitaPedidoOnline { get; set; } = true;
+        /// <summary>Codigo do motivo (CARDAPIO_SEM_WHATSAPP); nulo quando aceita.</summary>
+        public string? MotivoSemPedidoOnline { get; set; }
         public decimal PedidoMinimo { get; set; }
         public decimal TaxaEntregaFixa { get; set; }
         public int TempoPreparoMin { get; set; }

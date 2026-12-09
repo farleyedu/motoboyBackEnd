@@ -27,6 +27,13 @@ public sealed class ClienteAcessoService(IClienteEnderecoRepository enderecos, I
         if (loja == null || !loja.Publicado) throw new DeliveryDomainException(404, "STORE_NOT_FOUND", "Cardápio não encontrado.");
     }
 
+    /// <summary>P44: sem número que atenda o cardápio, o link não teria como sair; recusa com o motivo.</summary>
+    private async Task ExigirNumeroDaLojaAsync(Guid estabelecimentoId)
+    {
+        if (string.IsNullOrWhiteSpace(await waba.ObterDisplayPhoneParaServicoAsync(estabelecimentoId, "cardapio_web")))
+            throw ErrosOperacionais.Excecao(ErrosOperacionais.CardapioSemWhatsapp);
+    }
+
     private async Task<LinkCardapioCliente> ObterLinkAsync(Guid estabelecimentoId, string? codigo)
     {
         var link = ClienteLinkCardapioRules.FormatoValido(codigo)
@@ -41,16 +48,62 @@ public sealed class ClienteAcessoService(IClienteEnderecoRepository enderecos, I
         var link = await ObterLinkAsync(estabelecimentoId, codigo);
         // Vencido: não abre dados, mas o site oferece "receber um novo" com um toque (o código ainda diz de quem é).
         if (!link.Valido) return new ClienteSessaoDto { LinkVencido = true };
+        var profile = await AbrirSessaoAsync(estabelecimentoId, link.ClienteId);
+        // Outra tela (o computador do QR code) pediu este link: pergunta se libera. Abrir o link sozinho não libera nada.
+        profile.OutraTelaAguardando = await links.ConferenciaAguardandoAsync(estabelecimentoId, CardapioConfirmacaoRules.VariantesTelefone(link.Telefone));
+        return profile;
+    }
+
+    private async Task<ClienteSessaoDto> AbrirSessaoAsync(Guid estabelecimentoId, Guid clienteId)
+    {
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await enderecos.CreateSessionAsync(estabelecimentoId, link.ClienteId, Hash(token), DateTimeOffset.UtcNow.Add(ValidadeDaSessao));
+        await enderecos.CreateSessionAsync(estabelecimentoId, clienteId, Hash(token), DateTimeOffset.UtcNow.Add(ValidadeDaSessao));
         var profile = await ProfileAsync(estabelecimentoId, token);
         profile.Token = token;
         return profile;
     }
 
+    /// <summary>
+    /// P47: a tela que pediu o link (computador, outro navegador) pergunta se o dono do WhatsApp já liberou. Só depois do
+    /// "Liberar" no aparelho que abriu o link ela recebe uma sessão, uma única vez e dentro do prazo. Token desconhecido,
+    /// de outra loja, vencido, recusado ou já usado: "encerrada", sem dado nenhum.
+    /// </summary>
+    public async Task<ClienteSessaoDto> ConsultarEsperaAsync(Guid estabelecimentoId, string? espera)
+    {
+        var encerrada = new ClienteSessaoDto { SituacaoDaEspera = "encerrada" };
+        if (!ClienteLinkCardapioRules.FormatoValido(espera)) return encerrada;
+        var hash = Hash(espera!);
+        var cliente = await links.EntregarEsperaAsync(estabelecimentoId, hash);
+        if (cliente is { } id)
+        {
+            var sessao = await AbrirSessaoAsync(estabelecimentoId, id);
+            sessao.SituacaoDaEspera = "confirmada";
+            return sessao;
+        }
+        var situacao = await links.ObterEsperaAsync(estabelecimentoId, hash);
+        return situacao is { Aguardando: true } ? new ClienteSessaoDto { SituacaoDaEspera = "aguardando", EsperaExpiraEm = situacao.ExpiraEm } : encerrada;
+    }
+
+    /// <summary>Quem abriu o link (sessão deste WhatsApp) libera a tela que mostra o mesmo código. Só esperas deste número.</summary>
+    public async Task<bool> LiberarOutraTelaAsync(Guid estabelecimentoId, string? token, string? conferencia)
+    {
+        var sessao = await RequireAsync(estabelecimentoId, token);
+        if (!ClienteLinkCardapioRules.ConferenciaValida(conferencia)) return false;
+        return await links.LiberarEsperaAsync(estabelecimentoId, CardapioConfirmacaoRules.VariantesTelefone(sessao.Telefone), conferencia!, sessao.ClienteId);
+    }
+
+    /// <summary>"Não fui eu": a tela com este código para de esperar e nunca recebe a sessão.</summary>
+    public async Task<bool> RecusarOutraTelaAsync(Guid estabelecimentoId, string? token, string? conferencia)
+    {
+        var sessao = await RequireAsync(estabelecimentoId, token);
+        if (!ClienteLinkCardapioRules.ConferenciaValida(conferencia)) return false;
+        return await links.RecusarEsperaAsync(estabelecimentoId, CardapioConfirmacaoRules.VariantesTelefone(sessao.Telefone), conferencia!);
+    }
+
     public async Task<ClienteSessaoDto> PedirLinkAsync(Guid estabelecimentoId, string telefone)
     {
         await ExigirLojaAsync(estabelecimentoId);
+        await ExigirNumeroDaLojaAsync(estabelecimentoId);
         var variantes = CardapioConfirmacaoRules.VariantesTelefone(telefone);
         if (variantes.Count == 0) throw new DeliveryDomainException(422, "INVALID_PHONE", "Informe seu WhatsApp com DDD.");
         return await EnviarLinkAsync(estabelecimentoId, variantes);
@@ -60,6 +113,7 @@ public sealed class ClienteAcessoService(IClienteEnderecoRepository enderecos, I
     {
         await ExigirLojaAsync(estabelecimentoId);
         var link = await ObterLinkAsync(estabelecimentoId, codigoVencido);
+        await ExigirNumeroDaLojaAsync(estabelecimentoId);
         // O link novo vai para o WhatsApp do dono do código, nunca para um número informado agora.
         var variantes = CardapioConfirmacaoRules.VariantesTelefone(link.Telefone);
         if (variantes.Count == 0) throw LinkInvalido();
@@ -78,7 +132,13 @@ public sealed class ClienteAcessoService(IClienteEnderecoRepository enderecos, I
         var conversa = await pedidos.ObterConversaPorTelefoneAsync(estabelecimentoId, variantes);
         if (conversa is { JanelaAberta: true } && await envio.EnviarNaConversaAsync(estabelecimentoId, conversa.ConversaId))
             await links.MarcarAtendidoAsync(estabelecimentoId, variantes);
-        return new ClienteSessaoDto { LinkEnviado = true, WhatsappUrl = await LinkParaEscreverALojaAsync(estabelecimentoId) };
+        // A tela que pediu fica esperando a liberação do dono do WhatsApp (P47). Todo número recebe espera: não revela cadastro.
+        var espera = ClienteLinkCardapioRules.GerarCodigo();
+        var conferencia = ClienteLinkCardapioRules.GerarConferencia();
+        var expira = DateTimeOffset.UtcNow.Add(ClienteLinkCardapioRules.ValidadeDaEspera);
+        await links.CriarEsperaAsync(estabelecimentoId, Hash(espera), variantes[0], conferencia, expira);
+        return new ClienteSessaoDto { LinkEnviado = true, WhatsappUrl = await LinkParaEscreverALojaAsync(estabelecimentoId),
+            Espera = espera, Conferencia = conferencia, EsperaExpiraEm = expira, SituacaoDaEspera = "aguardando" };
     }
 
     private async Task<string?> LinkParaEscreverALojaAsync(Guid estabelecimentoId)

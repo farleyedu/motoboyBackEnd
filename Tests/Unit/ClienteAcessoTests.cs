@@ -168,6 +168,105 @@ public sealed class ClienteAcessoTests
         Assert.Equal("CLIENT_PHONE_MISMATCH", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.RequireAsync(_est, new string('A', 64), "34998887777"))).Code);
     }
 
+    // ---- P47: checkout em outro aparelho (computador espera, celular libera) ----
+
+    private string? _esperaHash;
+
+    private void EsperaCriada() => _links.Setup(l => l.CriarEsperaAsync(_est, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>()))
+        .Callback<Guid, string, string, string, DateTimeOffset>((_, h, _, _, _) => _esperaHash = h).Returns(Task.CompletedTask);
+
+    [Fact]
+    public async Task Pedir_link_devolve_token_de_espera_guardado_so_pelo_hash_e_codigo_de_conferencia()
+    {
+        EsperaCriada();
+        Conversa(janelaAberta: false);
+        var result = await Service.PedirLinkAsync(_est, "34991230001");
+        Assert.True(ClienteLinkCardapioRules.FormatoValido(result.Espera));
+        Assert.True(ClienteLinkCardapioRules.ConferenciaValida(result.Conferencia));
+        Assert.Equal(ClienteLinkCardapioRules.Hash(result.Espera!), _esperaHash);
+        Assert.InRange(result.EsperaExpiraEm!.Value, DateTimeOffset.UtcNow.AddMinutes(59), DateTimeOffset.UtcNow.AddMinutes(61));
+        _links.Verify(l => l.CriarEsperaAsync(_est, _esperaHash!, "5534991230001", result.Conferencia!, It.IsAny<DateTimeOffset>()), Times.Once);
+        // Pedir o link não libera nada: só cria a espera.
+        _links.Verify(l => l.LiberarEsperaAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string>(), It.IsAny<Guid>()), Times.Never);
+        Assert.Null(result.Token); Assert.Null(result.Nome);
+    }
+
+    [Fact]
+    public async Task Espera_so_entrega_sessao_depois_de_liberada_e_uma_vez()
+    {
+        var espera = ClienteLinkCardapioRules.GerarCodigo();
+        var hash = ClienteLinkCardapioRules.Hash(espera);
+        _links.SetupSequence(l => l.EntregarEsperaAsync(_est, hash)).ReturnsAsync((Guid?)null).ReturnsAsync(_client).ReturnsAsync((Guid?)null);
+        _links.SetupSequence(l => l.ObterEsperaAsync(_est, hash))
+            .ReturnsAsync(new EsperaLinkCardapio(DateTimeOffset.UtcNow.AddMinutes(50), false, false, false))
+            .ReturnsAsync(new EsperaLinkCardapio(DateTimeOffset.UtcNow.AddMinutes(50), true, false, true));
+
+        var antes = await Service.ConsultarEsperaAsync(_est, espera);
+        Assert.Equal("aguardando", antes.SituacaoDaEspera); Assert.Null(antes.Token); Assert.Null(antes.Nome); Assert.Null(antes.Telefone);
+
+        var liberada = await Service.ConsultarEsperaAsync(_est, espera);
+        Assert.Equal("confirmada", liberada.SituacaoDaEspera); Assert.True(liberada.Autenticado);
+        Assert.Equal(64, liberada.Token!.Length); Assert.Equal("Ana", liberada.Nome);
+
+        var reusada = await Service.ConsultarEsperaAsync(_est, espera);
+        Assert.Equal("encerrada", reusada.SituacaoDaEspera); Assert.Null(reusada.Token);
+        _addresses.Verify(a => a.CreateSessionAsync(_est, _client, It.IsAny<string>(), It.IsAny<DateTimeOffset>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Espera_vencida_recusada_ou_inventada_nao_entrega_sessao()
+    {
+        var vencida = ClienteLinkCardapioRules.GerarCodigo();
+        _links.Setup(l => l.ObterEsperaAsync(_est, ClienteLinkCardapioRules.Hash(vencida)))
+            .ReturnsAsync(new EsperaLinkCardapio(DateTimeOffset.UtcNow.AddMinutes(-1), false, false, false));
+        var recusada = ClienteLinkCardapioRules.GerarCodigo();
+        _links.Setup(l => l.ObterEsperaAsync(_est, ClienteLinkCardapioRules.Hash(recusada)))
+            .ReturnsAsync(new EsperaLinkCardapio(DateTimeOffset.UtcNow.AddMinutes(30), false, true, false));
+
+        foreach (var espera in new[] { vencida, recusada, ClienteLinkCardapioRules.GerarCodigo(), "curto", null })
+        {
+            var r = await Service.ConsultarEsperaAsync(_est, espera);
+            Assert.Equal("encerrada", r.SituacaoDaEspera); Assert.Null(r.Token); Assert.False(r.Autenticado);
+        }
+        _addresses.Verify(a => a.CreateSessionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Abrir_o_link_avisa_que_ha_outra_tela_mas_nao_libera()
+    {
+        Link(TimeSpan.FromHours(20));
+        _links.Setup(l => l.ConferenciaAguardandoAsync(_est, It.Is<IReadOnlyList<string>>(v => v.Contains("5534991230001")))).ReturnsAsync("K7P2");
+        var result = await Service.TrocarCodigoAsync(_est, _codigo);
+        Assert.Equal("K7P2", result.OutraTelaAguardando);
+        _links.Verify(l => l.LiberarEsperaAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string>(), It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Liberar_usa_o_telefone_e_o_cliente_da_sessao_de_quem_abriu_o_link()
+    {
+        _links.Setup(l => l.LiberarEsperaAsync(_est, It.IsAny<IReadOnlyList<string>>(), "K7P2", _client)).ReturnsAsync(true);
+        Assert.True(await Service.LiberarOutraTelaAsync(_est, new string('A', 64), "K7P2"));
+        _links.Verify(l => l.LiberarEsperaAsync(_est, It.Is<IReadOnlyList<string>>(v => v.Contains("5534991230001") && !v.Contains("5534998887777")), "K7P2", _client), Times.Once);
+
+        // Código mal formado não chega ao banco; sem sessão (só digitou o número) é recusado.
+        Assert.False(await Service.LiberarOutraTelaAsync(_est, new string('A', 64), "0000"));
+        Assert.Equal("CLIENT_UNAUTHENTICATED", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.LiberarOutraTelaAsync(_est, null, "K7P2"))).Code);
+        Assert.Equal("CLIENT_UNAUTHENTICATED", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.RecusarOutraTelaAsync(_est, "", "K7P2"))).Code);
+    }
+
+    [Fact]
+    public void Conferencia_tem_4_caracteres_sem_os_que_se_confundem()
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            var c = ClienteLinkCardapioRules.GerarConferencia();
+            Assert.True(ClienteLinkCardapioRules.ConferenciaValida(c));
+            Assert.DoesNotContain(c, ch => ch is '0' or 'O' or '1' or 'I' or 'L');
+        }
+        Assert.False(ClienteLinkCardapioRules.ConferenciaValida("k7p2"));
+        Assert.False(ClienteLinkCardapioRules.ConferenciaValida("K7P22"));
+    }
+
     [Theory]
     [InlineData("", "10", "MG")]
     [InlineData("Rua A", "", "MG")]

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using APIBack.Automation.Interfaces;
 using APIBack.DTOs.Cardapio;
 using APIBack.DTOs.Common;
 using APIBack.Model.Cardapio;
@@ -18,14 +19,17 @@ namespace APIBack.Service
         private readonly IPedidoQueueRepository? _delivery;
         private readonly IRestaurantSettingsRepository? _restaurant;
         private readonly IDeliveryZonaRepository? _zonas;
+        private readonly IWabaPhoneRepository? _waba;
 
         public CardapioContractService(
             ICardapioRepository repository,
             IPedidosAbertosService pedidosAbertos,
             IPedidoQueueRepository? delivery = null,
             IRestaurantSettingsRepository? restaurant = null,
-            IDeliveryZonaRepository? zonas = null)
+            IDeliveryZonaRepository? zonas = null,
+            IWabaPhoneRepository? waba = null)
         {
+            _waba = waba;
             _repository = repository;
             _pedidosAbertos = pedidosAbertos;
             _delivery = delivery;
@@ -298,6 +302,8 @@ namespace APIBack.Service
             var delivery = _delivery == null ? null : await _delivery.GetSettingsAsync(estabelecimento.Id);
             var retiradaAtiva = delivery is { IsDefault: false } ? delivery.RetiradaBalcaoAtiva : estabelecimento.AceitaRetirada;
             var (taxaFixa, gratisAcimaDe) = await ObterTaxaFixaAsync(estabelecimento.Id);
+            var semWhatsapp = _waba != null
+                && string.IsNullOrWhiteSpace(await _waba.ObterDisplayPhoneParaServicoAsync(estabelecimento.Id, "cardapio_web"));
 
             return new CardapioPublicoSnapshotDto
             {
@@ -319,6 +325,8 @@ namespace APIBack.Service
                 AceitaPedidos = situacao.Aberto,
                 MotivoFechado = situacao.Motivo,
                 AbreEm = situacao.AbreEm,
+                AceitaPedidoOnline = !semWhatsapp,
+                MotivoSemPedidoOnline = semWhatsapp ? ErrosOperacionais.CardapioSemWhatsapp : null,
                 Categorias = categorias.Itens
                     .OrderBy(item => item.Ordem)
                     .ThenBy(item => item.Nome)

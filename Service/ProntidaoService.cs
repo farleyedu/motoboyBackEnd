@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Automation.Interfaces;
 using APIBack.Payments.InfinitePay.Cardapio;
 using APIBack.Payments.MercadoPago;
 using Dapper;
@@ -50,6 +51,20 @@ namespace APIBack.Service
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Um aviso opcional nunca derruba a lista de prontidao.
+                return null;
+            }
+        }
+
+        /// <summary>A mesma pergunta que o cardapio publico faz (P44). Nulo = nao deu para saber.</summary>
+        private async Task<bool?> NumeroNoCardapioAsync(Guid loja)
+        {
+            try
+            {
+                if (_servicos?.GetService(typeof(IWabaPhoneRepository)) is not IWabaPhoneRepository waba) return null;
+                return !string.IsNullOrWhiteSpace(await waba.ObterDisplayPhoneParaServicoAsync(loja, "cardapio_web"));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
                 return null;
             }
         }
@@ -183,6 +198,7 @@ SELECT COALESCE(publicado, FALSE) AS Publicado, nome_publico AS NomePublico FROM
 
             dados.Canais = await LerCanaisAsync(c, tx, id, ct);
             dados.PagamentoOnline = await PagamentoOnlineAsync(id, ct);
+            dados.NumeroNoCardapio = await NumeroNoCardapioAsync(id);
 
             dados.IfoodAutorizado = await Contar(c, tx, ct,
                 "SELECT COUNT(*)::int FROM ifood_connections WHERE estabelecimento_id = @Id AND status = 'authorized';", id) > 0;

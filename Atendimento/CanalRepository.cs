@@ -37,7 +37,6 @@ namespace APIBack.Atendimento
         /// <summary>Todos os numeros de teste, o principal primeiro.</summary>
         Task<IReadOnlyList<CanalWhatsapp>> ListarTesteAsync() => throw new NotSupportedException();
         /// <summary>Numero de teste que serve de fallback: o principal se estiver em uso; senao o mais antigo em uso (nao inativo).</summary>
-        Task<CanalWhatsapp?> ObterTesteUtilizavelAsync() => throw new NotSupportedException();
         /// <summary>Aplica a alteracao do numero de teste numa unica transacao (destino, servicos, principal, campos e auditoria).</summary>
         /// <exception cref="CanalConflitoException">Numero ou ID da Meta ja pertence a outro canal.</exception>
         Task AplicarTesteAsync(AlteracaoTeste alteracao) => throw new NotSupportedException();
@@ -255,12 +254,6 @@ UPDATE canal_whatsapp
             }
 
             return canais;
-        }
-
-        public async Task<CanalWhatsapp?> ObterTesteUtilizavelAsync()
-        {
-            await using var connection = new NpgsqlConnection(_connectionString);
-            return await ObterUmAsync(connection, "WHERE teste AND status <> 'inativo' ORDER BY central DESC, created_at_utc", new { });
         }
 
         public async Task AplicarTesteAsync(AlteracaoTeste a)

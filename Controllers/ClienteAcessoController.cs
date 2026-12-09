@@ -38,6 +38,30 @@ public sealed class ClienteAcessoController(IClienteAcessoService acesso, IClien
         return await acesso.PedirLinkAsync(body.EstabelecimentoId, body.Telefone);
     });
 
+    /// <summary>A tela que pediu o link consulta (a cada poucos segundos) se o dono do WhatsApp já liberou.</summary>
+    [HttpPost("espera")]
+    public Task<IActionResult> ConsultarEspera(ClienteEsperaRequest body) => Execute(async () =>
+    {
+        LimitarPorIp("cliente-espera", 600);
+        return await acesso.ConsultarEsperaAsync(body.EstabelecimentoId, body.Espera);
+    });
+
+    /// <summary>Quem abriu o link no WhatsApp libera a outra tela (mesmo código de conferência).</summary>
+    [HttpPost("espera/liberar")]
+    public Task<IActionResult> LiberarEspera(Guid estabelecimentoId, ClienteConferenciaRequest body) => Execute(async () =>
+    {
+        LimitarPorIp("cliente-liberar", 30);
+        return new { liberado = await acesso.LiberarOutraTelaAsync(estabelecimentoId, Token, body.Conferencia) };
+    });
+
+    /// <summary>"Não fui eu": a outra tela para de esperar.</summary>
+    [HttpPost("espera/recusar")]
+    public Task<IActionResult> RecusarEspera(Guid estabelecimentoId, ClienteConferenciaRequest body) => Execute(async () =>
+    {
+        LimitarPorIp("cliente-liberar", 30);
+        return new { recusado = await acesso.RecusarOutraTelaAsync(estabelecimentoId, Token, body.Conferencia) };
+    });
+
     private void LimitarPorIp(string rota, int maximo)
     {
         if (!LimitePublicoDoCardapio.Permitir(HttpContext, cache, rota, maximo, TimeSpan.FromMinutes(10)))

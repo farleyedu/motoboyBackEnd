@@ -89,6 +89,23 @@ SELECT encerramento_auto_ativo AS Ativo, encerramento_auto_horas AS Horas
             return ids.ToList();
         }
 
+        /// <summary>Conta pedidos abertos e motoboys efetivamente em rota antes do encerramento manual.</summary>
+        public async Task<EncerramentoResumoDto> ObterResumoEncerramentoAsync(Guid estabelecimentoId)
+        {
+            await using var connection = await _dataSource.OpenConnectionAsync();
+            var excludeExternal = await connection.ExecuteScalarAsync<bool>("SELECT to_regclass('ifood_order_links') IS NOT NULL")
+                ? "AND NOT EXISTS(SELECT 1 FROM ifood_order_links l WHERE l.pedido_id=p.id AND l.estabelecimento_id=p.id_estabelecimento)" : "";
+            return await connection.QuerySingleAsync<EncerramentoResumoDto>($@"
+SELECT COUNT(DISTINCT p.id)::int AS PedidosAbertos,
+       COUNT(DISTINCT CASE WHEN s.stop_status = 'en_route' THEN s.motoboy_id END)::int AS MotoboysEmRota
+  FROM pedido p
+  LEFT JOIN delivery_route_stops s
+    ON s.pedido_id = p.id AND s.estabelecimento_id = p.id_estabelecimento
+   AND s.stop_status IN ('assigned', 'en_route')
+ WHERE p.id_estabelecimento = @EstabelecimentoId
+   AND COALESCE(p.status_pedido, 1) IN (1, 2, 5, 8) {excludeExternal};", new { EstabelecimentoId = estabelecimentoId });
+        }
+
         /// <summary>Pedidos em aberto do estabelecimento com o instante em que foram feitos (null = sem horario confiavel).</summary>
         public async Task<IReadOnlyList<EncerramentoCandidate>> ListOpenOrdersForEncerramentoAsync(Guid estabelecimentoId)
         {

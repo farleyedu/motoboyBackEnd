@@ -20,6 +20,15 @@ public static class ClienteLinkCardapioRules
     /// <summary>Pediu o link fora da janela do WhatsApp: se escrever para a loja nesse prazo, o robô responde com o link.</summary>
     public static readonly TimeSpan EsperaPelaMensagem = TimeSpan.FromHours(1);
 
+    /// <summary>A tela que pediu o link espera a liberação pelo mesmo prazo do pedido de link pendente.</summary>
+    public static readonly TimeSpan ValidadeDaEspera = EsperaPelaMensagem;
+    /// <summary>Sem 0/O, 1/I/L: o cliente confere de olho entre duas telas.</summary>
+    private const string AlfabetoConferencia = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+    public static string GerarConferencia() => string.Concat(Enumerable.Range(0, 4).Select(_ => AlfabetoConferencia[RandomNumberGenerator.GetInt32(AlfabetoConferencia.Length)]));
+
+    public static bool ConferenciaValida(string? conferencia) => conferencia is { Length: 4 } && conferencia.All(AlfabetoConferencia.Contains);
+
     public const string TextoDoPedidoPeloWhatsapp = "Olá! Quero receber o link do cardápio.";
 
     /// <summary>32 bytes aleatórios em base64url (43 caracteres): vai no link, nunca é gravado.</summary>

@@ -18,6 +18,10 @@ Origem: `docs/teste-e2e/prompt-correcao-v2.md` (investigação de 07/12/2026). C
 | G | `prompt-12-reteste-final.md` (sozinho, depois do 11b) | Reteste no navegador de tudo que não passou; grava no relatório e no painel de testes |
 | — | `prompt-13-painel-testes-na-gestao.md` (a qualquer momento, sem outra sessão na Gestão) | O painel de testes vira a tela `/apps/gestao/testes` |
 
+| H | `prompt-14-retirada-vira-pedido.md` · `prompt-17-aceite-motoboy-simulador.md` · `prompt-18-encerrar-expediente.md` · `prompt-15-checkout-outro-aparelho.md` (em paralelo; arquivos de áreas diferentes) | Defeitos que sobraram do reteste de 09/12: retirada some (P37) · aceite do motoboy no Simulador (P20) · encerrar expediente (P45) · checkout não avança (P47) |
+| I | `prompt-16-loja-sem-whatsapp.md` (depois do 15, pelo checkout/cardápio) + `prompt-19-gestao-acabamentos.md` (começa com 3 perguntas ao dono) | Loja sem WhatsApp (P44) · Gestão: aberta/fechada, pedidos, 404 e layout (P30) |
+| J | `prompt-20-reteste-das-correcoes.md` (sozinho, depois de H e I publicados) | Reteste no navegador de tudo da H e da I; grava no relatório e no painel de testes |
+
 Decisões já tomadas (09/12): P19 despacha sem remuneração, com aviso de onde configurar; P30 "Saúde da loja" na ficha da Gestão; P32 é de propósito, mas taxa fixa aparece desde o começo.
 
 Comece a rodada B só depois que as duas sessões da A terminarem; o 5 só depois da B. A segunda leva (D, E, F) vem depois do 5, na mesma lógica. O P25 ficou com o prompt 3.

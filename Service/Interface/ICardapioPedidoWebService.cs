@@ -42,6 +42,8 @@ namespace APIBack.Service.Interface
         Task RecusarAsync(Guid estabelecimentoId, Guid id, string? motivo);
 
         /// <summary>Disparo manual: avisa que o pedido de retirada ja esta pronto (so depois de aceito, so retirada).</summary>
-        Task ProntoParaRetiradaAsync(Guid estabelecimentoId, Guid id);
+        Task<bool> ProntoParaRetiradaAsync(Guid estabelecimentoId, Guid id);
+        /// <summary>O mesmo aviso pelo numero do pedido real (o que o card de Pedidos conhece).</summary>
+        Task<bool> ProntoParaRetiradaDoPedidoAsync(Guid estabelecimentoId, int pedidoId);
     }
 }

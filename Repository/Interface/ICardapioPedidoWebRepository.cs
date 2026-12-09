@@ -23,6 +23,8 @@ namespace APIBack.Repository.Interface
     {
         Task<CardapioPedidoPublico?> ObterAsync(Guid id);
         Task<CardapioPedidoPublico?> ObterAsync(Guid estabelecimentoId, Guid id);
+        /// <summary>Pre-pedido que virou o pedido real <paramref name="pedidoId"/> (id_pedido), na loja.</summary>
+        Task<CardapioPedidoPublico?> ObterPorPedidoAsync(Guid estabelecimentoId, int pedidoId);
 
         /// <summary>Marca como expirado o que esperava codigo e passou da validade (libera o codigo no indice).</summary>
         Task<int> ExpirarCodigosVencidosAsync(Guid estabelecimentoId);

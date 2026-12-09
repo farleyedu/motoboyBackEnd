@@ -84,6 +84,12 @@ namespace APIBack.Service
                 Estabelecimento = MapEstabelecimento(estabelecimento, await _pedidosAbertos.AvaliarAsync(estabelecimento.Id, estabelecimento.AceitaPedidos))
             };
 
+            if (string.IsNullOrWhiteSpace(await _waba.ObterDisplayPhoneParaServicoAsync(estabelecimento.Id, "cardapio_web")))
+            {
+                response.Estabelecimento.AceitaPedidoOnline = false;
+                response.Estabelecimento.MotivoSemPedidoOnline = ErrosOperacionais.CardapioSemWhatsapp;
+            }
+
             foreach (var categoria in categorias.Itens.OrderBy(x => x.Ordem).ThenBy(x => x.Nome))
             {
                 if (!produtosPorCategoria.TryGetValue(categoria.Id, out var produtosDaCategoria) || produtosDaCategoria.Count == 0)

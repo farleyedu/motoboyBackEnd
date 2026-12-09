@@ -58,7 +58,8 @@ namespace APIBack.Service
             var created = await _queue.CreatePedidoAsync(estabelecimentoId, actorUserId, order);
             if (!created.JaExistia) await SaveAddressAsync(estabelecimentoId, order, request);
             var isPending = string.Equals(created.Status, "pendente", StringComparison.OrdinalIgnoreCase);
-            if (autoAtribuir && !created.JaExistia && isPending)
+            // Retirada nunca vai para motoboy: nem tenta a autoatribuicao.
+            if (autoAtribuir && !created.JaExistia && isPending && order.Modalidade != PedidoModalidade.Retirada)
             {
                 await TryAutoAssignAsync(estabelecimentoId, actorUserId, created.Id);
             }
@@ -290,7 +291,9 @@ namespace APIBack.Service
 
             var priced = PedidoPricing.Price(request.Itens, products, rules.AllowFreeLines);
             var evaluation = OrderCoreRules.Evaluate(restaurant, priced.Subtotal, manual.Latitude, manual.Longitude, rules, request.TaxaEntrega, zonas, ignorarPausa: !verificaLoja);
-            var total = decimal.Round(priced.Subtotal + evaluation.DeliveryFee, 2);
+            // Retirada nao tem entrega: nunca cobra taxa (a taxa fixa da loja valeria ate no ponto da propria loja).
+            var taxaEntrega = PedidoModalidade.Normalize(request.Modalidade) == PedidoModalidade.Retirada ? 0m : evaluation.DeliveryFee;
+            var total = decimal.Round(priced.Subtotal + taxaEntrega, 2);
             if (total > OrderCoreRules.MaxMoney)
             {
                 throw new DeliveryDomainException(422, "INVALID_ORDER", "Valor do pedido invalido.");
@@ -307,7 +310,7 @@ namespace APIBack.Service
                 Rascunho = forcarRascunho ?? request.Rascunho,
                 Lines = priced.Lines,
                 Subtotal = priced.Subtotal,
-                TaxaEntrega = evaluation.DeliveryFee,
+                TaxaEntrega = taxaEntrega,
                 Value = total,
                 Items = LegacyItemsJson(priced.Lines),
                 TipoPagamento = OrderCoreRules.NormalizePayment(manual.TipoPagamento),

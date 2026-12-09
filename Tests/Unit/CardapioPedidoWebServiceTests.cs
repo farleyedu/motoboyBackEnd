@@ -209,7 +209,9 @@ namespace APIBack.Tests.Unit
             pedido.PagamentoOnline = true;
             pedido.IdIntentPago = Guid.NewGuid();
             f.Repo.Setup(r => r.ObterAsync(Estabelecimento, pedido.Id)).ReturnsAsync(pedido);
-            f.Repo.Setup(r => r.MarcarAceitoAsync(Estabelecimento, pedido.Id, null)).ReturnsAsync(true);
+            f.Core.Setup(c => c.CreateAsync(Estabelecimento, 1, It.IsAny<CreatePedidoRequest>(), null, true))
+                .ReturnsAsync(new CreatedPedidoDto { Id = 90, Status = "pendente", Total = 64.9m });
+            f.Repo.Setup(r => r.MarcarAceitoAsync(Estabelecimento, pedido.Id, 90)).ReturnsAsync(true);
             f.Repo.Setup(r => r.ReservarAvisosDePagamentoAsync(20, pedido.Id)).ReturnsAsync(new[] { pedido });
 
             await f.Build().AceitarAsync(Estabelecimento, 1, pedido.Id);
@@ -574,18 +576,67 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
-        public async Task Accepting_a_pickup_does_not_create_a_delivery_order()
+        public async Task Accepting_a_pickup_creates_a_real_pickup_order_and_links_it()
+        {
+            // P37: a retirada aceita sumia (o pre-pedido ficava aceito sem linha em pedido). Agora nasce o pedido de retirada.
+            var f = new Fixture();
+            var pedido = Pedido(CardapioPedidoStatus.AguardandoAceite, tipoEntrega: "retirada", conversa: Conversa);
+            f.Repo.Setup(r => r.ObterAsync(Estabelecimento, pedido.Id)).ReturnsAsync(pedido);
+            CreatePedidoRequest? enviado = null;
+            f.Core.Setup(c => c.CreateAsync(Estabelecimento, 9, It.IsAny<CreatePedidoRequest>(), null, true))
+                .Callback<Guid, int, CreatePedidoRequest, string?, bool>((_, _, request, _, _) => enviado = request)
+                .ReturnsAsync(new CreatedPedidoDto { Id = 81, Status = "pendente", Total = 64.9m });
+            f.Repo.Setup(r => r.MarcarAceitoAsync(Estabelecimento, pedido.Id, 81)).ReturnsAsync(true);
+
+            var resultado = await f.Build().AceitarAsync(Estabelecimento, 9, pedido.Id);
+
+            Assert.Equal(81, resultado.PedidoId);
+            Assert.Equal(64.9m, resultado.TotalPedido);
+            f.Repo.Verify(r => r.MarcarAceitoAsync(Estabelecimento, pedido.Id, 81), Times.Once);
+            Assert.NotNull(enviado);
+            Assert.Equal("retirada", enviado!.Modalidade);
+            Assert.Equal("cardapio_web", enviado.Origem);
+            Assert.Equal("CDP-ABC12345", enviado.OrigemRef);
+            Assert.Equal(Conversa, enviado.ConversaId);
+            Assert.Null(enviado.TaxaEntrega);
+            // Sem endereco: o nucleo poe a retirada na posicao da loja.
+            Assert.Null(enviado.Rua);
+            Assert.Null(enviado.Latitude);
+            Assert.Single(enviado.Itens!);
+            Assert.Contains("confirmou seu pedido", Assert.Single(f.Enviadas));
+        }
+
+        [Fact]
+        public async Task Accepting_a_delivery_still_sends_the_delivery_modality()
+        {
+            var f = new Fixture();
+            var pedido = Pedido(CardapioPedidoStatus.AguardandoAceite, conversa: Conversa);
+            f.Repo.Setup(r => r.ObterAsync(Estabelecimento, pedido.Id)).ReturnsAsync(pedido);
+            CreatePedidoRequest? enviado = null;
+            f.Core.Setup(c => c.CreateAsync(Estabelecimento, 9, It.IsAny<CreatePedidoRequest>(), null, true))
+                .Callback<Guid, int, CreatePedidoRequest, string?, bool>((_, _, request, _, _) => enviado = request)
+                .ReturnsAsync(new CreatedPedidoDto { Id = 82, Status = "pendente", Total = 70m });
+            f.Repo.Setup(r => r.MarcarAceitoAsync(Estabelecimento, pedido.Id, 82)).ReturnsAsync(true);
+
+            await f.Build().AceitarAsync(Estabelecimento, 9, pedido.Id);
+
+            Assert.Equal("delivery", enviado!.Modalidade);
+        }
+
+        [Fact]
+        public async Task A_core_rejection_of_a_pickup_keeps_it_waiting()
         {
             var f = new Fixture();
             var pedido = Pedido(CardapioPedidoStatus.AguardandoAceite, tipoEntrega: "retirada", conversa: Conversa);
             f.Repo.Setup(r => r.ObterAsync(Estabelecimento, pedido.Id)).ReturnsAsync(pedido);
-            f.Repo.Setup(r => r.MarcarAceitoAsync(Estabelecimento, pedido.Id, null)).ReturnsAsync(true);
+            f.Core.Setup(c => c.CreateAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<CreatePedidoRequest>(), null, true))
+                .ThrowsAsync(new DeliveryDomainException(409, "LOJA_SEM_COORDENADA", "Cadastre o endereco da loja."));
 
-            var resultado = await f.Build().AceitarAsync(Estabelecimento, 9, pedido.Id);
+            await Assert.ThrowsAsync<DeliveryDomainException>(() => f.Build().AceitarAsync(Estabelecimento, 9, pedido.Id));
 
-            Assert.Null(resultado.PedidoId);
-            f.Core.Verify(c => c.CreateAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<CreatePedidoRequest>(), It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
-            Assert.Contains("confirmou seu pedido", Assert.Single(f.Enviadas));
+            f.Repo.Verify(r => r.DesfazerAceiteAsync(Estabelecimento, pedido.Id), Times.Once);
+            f.Repo.Verify(r => r.MarcarAceitoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<int?>()), Times.Never);
+            Assert.Empty(f.Enviadas);
         }
 
         [Fact]
@@ -802,6 +853,67 @@ namespace APIBack.Tests.Unit
 
             Assert.Equal("CARDAPIO_PEDIDO_STATUS", ex.Code);
             Assert.Empty(f.Enviadas);
+        }
+
+        [Fact]
+        public async Task Ready_for_pickup_from_the_orders_card_finds_the_cardapio_order_by_the_real_number()
+        {
+            var f = new Fixture();
+            var pedido = Pedido(CardapioPedidoStatus.Aceito, tipoEntrega: "retirada", conversa: Conversa);
+            pedido.IdPedido = 81;
+            f.Repo.Setup(r => r.ObterPorPedidoAsync(Estabelecimento, 81)).ReturnsAsync(pedido);
+            f.Repo.Setup(r => r.ObterStatusPedidoRealAsync(Estabelecimento, 81)).ReturnsAsync("pendente");
+
+            var avisado = await f.Build().ProntoParaRetiradaDoPedidoAsync(Estabelecimento, 81);
+
+            Assert.True(avisado);
+            Assert.Contains("pronto", Assert.Single(f.Enviadas), StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Theory]
+        [InlineData("concluido")]
+        [InlineData("cancelado")]
+        [InlineData("encerrado_auto")]
+        public async Task Ready_for_pickup_is_refused_once_the_real_order_is_closed(string statusReal)
+        {
+            var f = new Fixture();
+            var pedido = Pedido(CardapioPedidoStatus.Aceito, tipoEntrega: "retirada", conversa: Conversa);
+            pedido.IdPedido = 81;
+            f.Repo.Setup(r => r.ObterPorPedidoAsync(Estabelecimento, 81)).ReturnsAsync(pedido);
+            f.Repo.Setup(r => r.ObterStatusPedidoRealAsync(Estabelecimento, 81)).ReturnsAsync(statusReal);
+
+            var ex = await Assert.ThrowsAsync<DeliveryDomainException>(() => f.Build().ProntoParaRetiradaDoPedidoAsync(Estabelecimento, 81));
+
+            Assert.Equal("CARDAPIO_PEDIDO_STATUS", ex.Code);
+            Assert.Empty(f.Enviadas);
+        }
+
+        [Fact]
+        public async Task Ready_for_pickup_of_an_order_that_did_not_come_from_the_cardapio_is_not_found()
+        {
+            var f = new Fixture();
+
+            var ex = await Assert.ThrowsAsync<DeliveryDomainException>(() => f.Build().ProntoParaRetiradaDoPedidoAsync(Estabelecimento, 55));
+
+            Assert.Equal(404, ex.StatusCode);
+            Assert.Empty(f.Enviadas);
+        }
+
+        [Fact]
+        public async Task An_accepted_pickup_shows_the_real_order_progress_without_a_map_link()
+        {
+            var f = new Fixture();
+            var pedido = Pedido(CardapioPedidoStatus.Aceito, tipoEntrega: "retirada");
+            pedido.IdPedido = 81;
+            f.Repo.Setup(r => r.ObterAsync(pedido.Id)).ReturnsAsync(pedido);
+            f.Repo.Setup(r => r.ObterStatusPedidoRealAsync(Estabelecimento, 81)).ReturnsAsync("concluido");
+
+            var status = await f.Build().ObterStatusAsync(pedido.Id);
+
+            Assert.Equal("concluido", status!.StatusEntrega);
+            Assert.Null(status.RastreioToken);
+            Assert.Equal(81, status.NumeroPedido);
+            f.Rastreio.Verify(r => r.EnsureTokenAsync(It.IsAny<int>()), Times.Never);
         }
 
         [Fact]

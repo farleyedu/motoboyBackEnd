@@ -482,6 +482,32 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
+        public async Task Pickup_from_the_cardapio_never_charges_delivery_fee_nor_goes_to_a_courier()
+        {
+            // P37: retirada do cardapio web vira pedido de verdade; a taxa fixa da loja nao vale para quem busca no balcao.
+            var product = CoreFixtures.Product(P1, 30m);
+            var (service, queue, _, _) = Create(CoreFixtures.Restaurant(fixedFee: 6m), product);
+            queue.Setup(q => q.GetSettingsAsync(It.IsAny<Guid>()))
+                .ReturnsAsync(new DeliverySettingsDto { DefaultDeliveryMinutes = 45, AutoatribuirMotoboy = true });
+            queue.Setup(q => q.FindSingleAvailableMotoboyAsync(It.IsAny<Guid>())).ReturnsAsync(5);
+            queue.Setup(q => q.CreatePedidoAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<ManualOrder>()))
+                .ReturnsAsync((Guid _, int _, ManualOrder o) => new CreatedPedidoDto { Id = 10, Total = o.Value, Status = "pendente" });
+            var request = CoreFixtures.Request();
+            request.Origem = "cardapio_web";
+            request.Modalidade = "retirada";
+            request.JaRecebidoComLojaAberta = true;
+            request.Itens = new List<PedidoItemRequest> { new() { ProdutoId = P1, Quantidade = 2 } };
+
+            await service.CreateAsync(CoreFixtures.Est, 1, request, null);
+
+            var order = Captured(queue);
+            Assert.Equal("retirada", order.Modalidade);
+            Assert.Equal(0m, order.TaxaEntrega);
+            Assert.Equal(60m, order.Value);
+            queue.Verify(q => q.AssignAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<int>()), Times.Never);
+        }
+
+        [Fact]
         public async Task IdempotencyKey_BecomesOrigemRef_UnlessOrigemRefIsGiven()
         {
             var (service, queue, _, _) = Create();

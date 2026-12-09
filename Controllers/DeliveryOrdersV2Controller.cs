@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Attributes;
 using APIBack.DTOs.Common;
@@ -351,15 +352,26 @@ namespace APIBack.Controllers
             }
         }
 
-        /// <summary>O atendente encerrou o expediente: todo pedido ainda em aberto e encerrado agora.</summary>
+        /// <summary>Impacto mostrado antes de encerrar manualmente o expediente.</summary>
+        [HttpGet("pedidos/encerrar-expediente/resumo")]
+        [RequirePermission("Delivery", "atribuir_motoboy")]
+        public async Task<IActionResult> CloseDaySummary()
+        {
+            if (!TryGetActor(out _, out var estabelecimentoId, out var error)) return error!;
+            return Ok(ApiResponse<EncerramentoResumoDto>.Ok(await _encerramento.ObterResumoAgoraAsync(estabelecimentoId)));
+        }
+
+        /// <summary>Fecha a loja para o dia e encerra todo pedido ainda aberto; o Caixa continua no fluxo financeiro proprio.</summary>
         [HttpPost("pedidos/encerrar-expediente")]
         [RequirePermission("Delivery", "atribuir_motoboy")]
-        public async Task<IActionResult> CloseDay()
+        public async Task<IActionResult> CloseDay(CancellationToken cancellationToken)
         {
             if (!TryGetActor(out var actorUserId, out var estabelecimentoId, out var error)) return error!;
             try
             {
+                var loja = await _horarioRepository.FecharAgoraAsync(estabelecimentoId, actorUserId, cancellationToken);
                 var result = await _encerramento.EncerrarExpedienteAgoraAsync(estabelecimentoId, actorUserId);
+                result.LojaFechada = !loja.AbertoAgora;
                 return Ok(ApiResponse<EncerramentoResultDto>.Ok(result));
             }
             catch (DeliveryDomainException ex)

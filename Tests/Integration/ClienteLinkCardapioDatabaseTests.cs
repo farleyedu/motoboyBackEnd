@@ -64,6 +64,57 @@ public sealed class ClienteLinkCardapioDatabaseTests
         Assert.False(await repo.ConsumirPendenteAsync(db.Est, CardapioConfirmacaoRules.VariantesTelefone("34998887777"), TimeSpan.FromHours(1)));
     }
 
+    [DeliveryDatabaseFact]
+    public async Task Espera_liberada_so_pelo_proprio_numero_e_entregue_uma_vez()
+    {
+        await using var db = await Database.Create();
+        var repo = new ClienteLinkCardapioRepository(db.Source);
+        var ana = CardapioConfirmacaoRules.VariantesTelefone("+5534991230001");
+        var outro = CardapioConfirmacaoRules.VariantesTelefone("+5534998887777");
+        await repo.CriarEsperaAsync(db.Est, "e-ana", "5534991230001", "K7P2", DateTimeOffset.UtcNow.AddHours(1));
+
+        Assert.Equal("K7P2", await repo.ConferenciaAguardandoAsync(db.Est, ana));
+        Assert.Null(await repo.ConferenciaAguardandoAsync(db.Est, outro));
+        Assert.Null(await repo.EntregarEsperaAsync(db.Est, "e-ana")); // ainda não liberada
+        Assert.True((await repo.ObterEsperaAsync(db.Est, "e-ana"))!.Aguardando);
+
+        // Sessão de outro número, código errado ou outra loja não liberam.
+        Assert.False(await repo.LiberarEsperaAsync(db.Est, outro, "K7P2", db.Client));
+        Assert.False(await repo.LiberarEsperaAsync(db.Est, ana, "ZZZZ", db.Client));
+        Assert.False(await repo.LiberarEsperaAsync(Guid.NewGuid(), ana, "K7P2", db.Client));
+        Assert.Null(await repo.EntregarEsperaAsync(db.Est, "e-ana"));
+
+        Assert.True(await repo.LiberarEsperaAsync(db.Est, CardapioConfirmacaoRules.VariantesTelefone("+553491230001"), "K7P2", db.Client));
+        Assert.Null(await repo.EntregarEsperaAsync(Guid.NewGuid(), "e-ana"));
+        var entregas = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => repo.EntregarEsperaAsync(db.Est, "e-ana")));
+        Assert.Equal(new Guid?[] { db.Client }, entregas.Where(c => c != null).ToArray());
+        Assert.True((await repo.ObterEsperaAsync(db.Est, "e-ana"))!.Entregue);
+        Assert.Null(await repo.ConferenciaAguardandoAsync(db.Est, ana));
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Espera_vencida_ou_recusada_nao_libera_nem_entrega()
+    {
+        await using var db = await Database.Create();
+        var repo = new ClienteLinkCardapioRepository(db.Source);
+        var ana = CardapioConfirmacaoRules.VariantesTelefone("+5534991230001");
+        await repo.CriarEsperaAsync(db.Est, "e-vencida", "5534991230001", "AAAA", DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.Null(await repo.ConferenciaAguardandoAsync(db.Est, ana));
+        Assert.False(await repo.LiberarEsperaAsync(db.Est, ana, "AAAA", db.Client));
+
+        // Liberada e depois vencida: também não entrega.
+        await repo.CriarEsperaAsync(db.Est, "e-liberada", "5534991230001", "BBBB", DateTimeOffset.UtcNow.AddHours(1));
+        Assert.True(await repo.LiberarEsperaAsync(db.Est, ana, "BBBB", db.Client));
+        await db.Execute("UPDATE cliente_esperas_link_cardapio SET expira_em = NOW() - INTERVAL '1 second' WHERE token_hash = 'e-liberada'");
+        Assert.Null(await repo.EntregarEsperaAsync(db.Est, "e-liberada"));
+
+        await repo.CriarEsperaAsync(db.Est, "e-recusada", "5534991230001", "CCCC", DateTimeOffset.UtcNow.AddHours(1));
+        Assert.True(await repo.RecusarEsperaAsync(db.Est, ana, "CCCC"));
+        Assert.False(await repo.LiberarEsperaAsync(db.Est, ana, "CCCC", db.Client));
+        Assert.Null(await repo.EntregarEsperaAsync(db.Est, "e-recusada"));
+        Assert.True((await repo.ObterEsperaAsync(db.Est, "e-recusada"))!.Recusada);
+    }
+
     private sealed class Database : IAsyncDisposable
     {
         public NpgsqlDataSource Source { get; private set; } = null!;
@@ -91,6 +142,9 @@ INSERT INTO conversas(id, id_estabelecimento, id_cliente) VALUES(@Conversa, @Est
             var migracao = Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261229_01_cliente_links_cardapio.sql");
             await db.Execute(await File.ReadAllTextAsync(migracao));
             await db.Execute(await File.ReadAllTextAsync(migracao)); // reaplicar não quebra
+            var esperas = Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261230_01_cliente_esperas_link.sql");
+            await db.Execute(await File.ReadAllTextAsync(esperas));
+            await db.Execute(await File.ReadAllTextAsync(esperas));
             return db;
         }
 

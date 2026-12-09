@@ -1,9 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using APIBack.DTOs.Delivery;
 using APIBack.Model.Enum;
+using APIBack.Repository.Interface;
 using APIBack.Service;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit;
 
 namespace APIBack.Tests.Unit
@@ -152,6 +157,29 @@ namespace APIBack.Tests.Unit
                 EncerramentoRules.MotivoConclusaoSemMotoboy(EncerramentoRules.OrigemBalcao, null));
             Assert.Equal("motivo informado",
                 EncerramentoRules.MotivoConclusaoSemMotoboy(EncerramentoRules.OrigemEntregaManual, "  motivo informado  "));
+        }
+    }
+
+    public sealed class EncerramentoServiceTests
+    {
+        [Fact]
+        public async Task Encerramento_manual_devolve_impacto_e_encerra_todos_os_pedidos_abertos()
+        {
+            var loja = Guid.NewGuid();
+            var queue = new Mock<IPedidoQueueRepository>();
+            queue.Setup(q => q.ObterResumoEncerramentoAsync(loja))
+                .ReturnsAsync(new EncerramentoResumoDto { PedidosAbertos = 2, MotoboysEmRota = 1 });
+            queue.Setup(q => q.ListOpenOrdersForEncerramentoAsync(loja))
+                .ReturnsAsync(new List<EncerramentoCandidate> { new() { Id = 11 }, new() { Id = 12 } });
+            queue.Setup(q => q.EncerrarPedidoAsync(loja, It.IsAny<int>(), EncerramentoRules.MotivoManual, 7)).ReturnsAsync(true);
+            var service = new EncerramentoService(queue.Object, Mock.Of<IHorarioOperacaoRepository>(), Mock.Of<ITrackingRepository>(),
+                NullLogger<EncerramentoService>.Instance);
+
+            var result = await service.EncerrarExpedienteAgoraAsync(loja, 7);
+
+            Assert.Equal((2, 1, 2, 0), (result.PedidosAbertos, result.MotoboysEmRota, result.Encerrados, result.Falhas));
+            queue.Verify(q => q.EncerrarPedidoAsync(loja, 11, EncerramentoRules.MotivoManual, 7), Times.Once);
+            queue.Verify(q => q.EncerrarPedidoAsync(loja, 12, EncerramentoRules.MotivoManual, 7), Times.Once);
         }
     }
 

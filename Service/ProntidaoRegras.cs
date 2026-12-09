@@ -15,7 +15,11 @@ namespace APIBack.Service
     /// </summary>
     public sealed record ProntidaoDto(
         string Situacao, int Percentual, bool PodeComecarAOperar, int PendenciasBloqueantes,
-        DateTimeOffset? TesteTerminaEm, int? DiasTesteRestantes, IReadOnlyList<ProntidaoItemDto> Itens);
+        DateTimeOffset? TesteTerminaEm, int? DiasTesteRestantes, IReadOnlyList<ProntidaoItemDto> Itens)
+    {
+        /// <summary>P44: cardapio web ligado e nenhum numero que o atenda. A loja nao recebe pedido online, mesmo aberta.</summary>
+        public bool SemPedidoOnline { get; init; }
+    }
 
     /// <summary>Resumo de uma loja para o painel da Gestao.</summary>
     public sealed record ProntidaoResumoDto(int Percentual, bool PodeComecarAOperar, int PendenciasBloqueantes, IReadOnlyList<string> Principais);
@@ -53,6 +57,8 @@ namespace APIBack.Service
         public bool CardapioWebConfigurado { get; set; }
         public bool CardapioWebPublicado { get; set; }
         public IReadOnlyList<CanalEstadoLeitura> Canais { get; set; } = Array.Empty<CanalEstadoLeitura>();
+        /// <summary>Ha numero de WhatsApp que atende o cardapio web. Nulo = nao foi consultado.</summary>
+        public bool? NumeroNoCardapio { get; set; }
         // Avisos.
         /// <summary>O cliente consegue pagar online no cardapio web. Nulo = nao deu para saber (o item nao aparece).</summary>
         public bool? PagamentoOnline { get; set; }
@@ -155,7 +161,8 @@ namespace APIBack.Service
             var pedidos = TemModulo(d, "PEDIDOS");
             var cardapio = cardapioWeb || TemModulo(d, "CARDAPIO");
             var temWhatsapp = TemModulo(d, "WHATSAPP");
-            var whatsappRecebendo = WhatsappEstaRecebendo(d.Canais);
+            var semPedidoOnline = cardapioWeb && d.NumeroNoCardapio == false;
+            var whatsappRecebendo = !semPedidoOnline && WhatsappEstaRecebendo(d.Canais);
 
             // ---- Obrigatorios ----
             Add(itens, TipoEstabelecimento, "negocio", "Tipo de estabelecimento", d.TipoEstabelecimentoId.HasValue && d.TipoEstabelecimentoId != Guid.Empty,
@@ -196,7 +203,8 @@ namespace APIBack.Service
             // O WhatsApp so impede o inicio quando o cardapio web esta ativo (e por ele que o cliente confirma o pedido).
             Add(itens, WhatsappRecebendo, "atendimento", "WhatsApp recebendo mensagens", whatsappRecebendo,
                 "O WhatsApp da loja está recebendo mensagens.",
-                d.Canais.Count == 0 ? "A loja ainda não tem um número de WhatsApp conectado."
+                semPedidoOnline ? "Sem número de WhatsApp conectado, a loja não recebe pedidos pelo cardápio."
+                    : d.Canais.Count == 0 ? "A loja ainda não tem um número de WhatsApp conectado."
                     : d.Canais.Any(c => c.DesdeNaLoja.HasValue) ? "O número chegou a esta loja e ainda não recebeu mensagem por ela."
                     : "O WhatsApp da loja ainda não recebeu nenhuma mensagem.",
                 temWhatsapp ? "Conecte o número de WhatsApp e mande uma mensagem de teste em Configurações > Atendimento > Números."
@@ -272,7 +280,7 @@ namespace APIBack.Service
             var (total, pendencias) = Contagem(itens);
             var percentual = total == 0 ? 100 : (int)Math.Round(100.0 * (total - pendencias) / total);
             DateTimeOffset? fim = d.Situacao == SituacoesComerciais.Teste ? d.TesteTerminaEm : null;
-            return new ProntidaoDto(d.Situacao, percentual, pendencias == 0, pendencias, fim, DiasRestantes(fim, agora), itens);
+            return new ProntidaoDto(d.Situacao, percentual, pendencias == 0, pendencias, fim, DiasRestantes(fim, agora), itens) { SemPedidoOnline = semPedidoOnline };
         }
 
         /// <summary>

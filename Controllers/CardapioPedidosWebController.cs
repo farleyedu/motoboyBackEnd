@@ -50,8 +50,18 @@ namespace APIBack.Controllers
         public Task<IActionResult> ProntoParaRetirada(Guid id) =>
             ExecuteAsync(async (estabelecimentoId, _) =>
             {
-                await _service.ProntoParaRetiradaAsync(estabelecimentoId, id);
-                return new { id };
+                var clienteAvisado = await _service.ProntoParaRetiradaAsync(estabelecimentoId, id);
+                return new { id, clienteAvisado };
+            });
+
+        /// <summary>O mesmo aviso pelo numero do pedido real: o botao "Pronto para retirada" do card de Pedidos.</summary>
+        [HttpPost("pedido/{pedidoId:int}/pronto-retirada")]
+        [RequirePermission("Delivery", "criar_pedido")]
+        public Task<IActionResult> ProntoParaRetiradaDoPedido(int pedidoId) =>
+            ExecuteAsync(async (estabelecimentoId, _) =>
+            {
+                var clienteAvisado = await _service.ProntoParaRetiradaDoPedidoAsync(estabelecimentoId, pedidoId);
+                return new { pedidoId, clienteAvisado };
             });
 
         // ---- Pagamento online e reembolsos ---------------------------------------------------------------

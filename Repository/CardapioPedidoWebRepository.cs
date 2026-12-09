@@ -79,6 +79,11 @@ id_estorno, idempotency_key, tentativas, ultimo_erro, concluido_em, created_at";
                 $"SELECT {Colunas} FROM cardapio_pedido_publico WHERE id = @Id AND id_estabelecimento = @EstabelecimentoId;",
                 new { Id = id, EstabelecimentoId = estabelecimentoId }));
 
+        public Task<CardapioPedidoPublico?> ObterPorPedidoAsync(Guid estabelecimentoId, int pedidoId) =>
+            GuardAsync(connection => connection.QueryFirstOrDefaultAsync<CardapioPedidoPublico>(
+                $"SELECT {Colunas} FROM cardapio_pedido_publico WHERE id_pedido = @PedidoId AND id_estabelecimento = @EstabelecimentoId ORDER BY aceito_em DESC NULLS LAST LIMIT 1;",
+                new { PedidoId = pedidoId, EstabelecimentoId = estabelecimentoId }));
+
         public Task<int> ExpirarCodigosVencidosAsync(Guid estabelecimentoId) =>
             GuardAsync(connection => connection.ExecuteAsync(@"
 UPDATE cardapio_pedido_publico

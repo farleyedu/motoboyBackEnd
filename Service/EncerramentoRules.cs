@@ -120,10 +120,20 @@ namespace APIBack.Service
         public DateTimeOffset? FeitoEmUtc { get; set; }
     }
 
+    /// <summary>Impacto operacional mostrado antes do encerramento manual.</summary>
+    public sealed class EncerramentoResumoDto
+    {
+        public int PedidosAbertos { get; set; }
+        public int MotoboysEmRota { get; set; }
+    }
+
     /// <summary>Resultado de encerrar o expediente (automatico ou manual).</summary>
     public sealed class EncerramentoResultDto
     {
+        public int PedidosAbertos { get; set; }
+        public int MotoboysEmRota { get; set; }
         public int Encerrados { get; set; }
         public int Falhas { get; set; }
+        public bool LojaFechada { get; set; }
     }
 }

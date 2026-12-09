@@ -94,9 +94,18 @@ namespace APIBack.Service
             new(TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), tz), TimeSpan.Zero);
 
         /// <summary>O atendente encerrou o expediente: todo pedido ainda em aberto e encerrado agora.</summary>
+        public Task<EncerramentoResumoDto> ObterResumoAgoraAsync(Guid estabelecimentoId) =>
+            _queue.ObterResumoEncerramentoAsync(estabelecimentoId);
+
+        /// <summary>O atendente encerrou o expediente: todo pedido ainda em aberto e encerrado agora.</summary>
         public async Task<EncerramentoResultDto> EncerrarExpedienteAgoraAsync(Guid estabelecimentoId, int actorUserId)
         {
-            var result = new EncerramentoResultDto();
+            var resumo = await _queue.ObterResumoEncerramentoAsync(estabelecimentoId);
+            var result = new EncerramentoResultDto
+            {
+                PedidosAbertos = resumo.PedidosAbertos,
+                MotoboysEmRota = resumo.MotoboysEmRota
+            };
             var abertos = await _queue.ListOpenOrdersForEncerramentoAsync(estabelecimentoId);
             await EncerrarAsync(estabelecimentoId, abertos.Select(c => c.Id), EncerramentoRules.MotivoManual, actorUserId, result);
             return result;

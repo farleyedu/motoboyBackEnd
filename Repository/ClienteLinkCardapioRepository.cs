@@ -65,4 +65,64 @@ WHERE id_estabelecimento = @Est AND telefone_digitos = ANY(@Variantes) AND atend
 WHERE id_estabelecimento = @Est AND telefone_digitos = ANY(@Variantes) AND atendido_em IS NULL AND pedido_em > NOW() - @Janela",
             new { Est = estabelecimentoId, Variantes = variantes.ToArray(), Janela = janela }) > 0;
     }
+
+    public async Task CriarEsperaAsync(Guid estabelecimentoId, string hash, string telefoneDigitos, string conferencia, DateTimeOffset expiraEm)
+    {
+        await using var cx = await source.OpenConnectionAsync();
+        await cx.ExecuteAsync("DELETE FROM cliente_esperas_link_cardapio WHERE id_estabelecimento = @Est AND expira_em < NOW() - INTERVAL '1 day'", new { Est = estabelecimentoId });
+        await cx.ExecuteAsync(@"INSERT INTO cliente_esperas_link_cardapio (token_hash, id_estabelecimento, telefone_digitos, conferencia, expira_em)
+VALUES (@Hash, @Est, @Telefone, @Conferencia, @Expira)", new { Hash = hash, Est = estabelecimentoId, Telefone = telefoneDigitos, Conferencia = conferencia, Expira = expiraEm });
+    }
+
+    private const string Aguardando = "liberado_em IS NULL AND recusado_em IS NULL AND entregue_em IS NULL AND expira_em > NOW()";
+
+    public async Task<string?> ConferenciaAguardandoAsync(Guid estabelecimentoId, IReadOnlyList<string> variantes)
+    {
+        if (variantes.Count == 0) return null;
+        await using var cx = await source.OpenConnectionAsync();
+        return await cx.QueryFirstOrDefaultAsync<string?>($@"SELECT conferencia FROM cliente_esperas_link_cardapio
+WHERE id_estabelecimento = @Est AND telefone_digitos = ANY(@Variantes) AND {Aguardando} ORDER BY criado_em DESC LIMIT 1",
+            new { Est = estabelecimentoId, Variantes = variantes.ToArray() });
+    }
+
+    public async Task<bool> LiberarEsperaAsync(Guid estabelecimentoId, IReadOnlyList<string> variantes, string conferencia, Guid clienteId)
+    {
+        if (variantes.Count == 0) return false;
+        await using var cx = await source.OpenConnectionAsync();
+        // Só a espera daquele código e daquele número; se houver duas iguais (improvável), libera a mais recente.
+        return await cx.ExecuteAsync($@"UPDATE cliente_esperas_link_cardapio SET liberado_em = NOW(), id_cliente = @Cliente
+WHERE token_hash = (SELECT token_hash FROM cliente_esperas_link_cardapio
+    WHERE id_estabelecimento = @Est AND telefone_digitos = ANY(@Variantes) AND conferencia = @Conferencia AND {Aguardando}
+    ORDER BY criado_em DESC LIMIT 1) AND {Aguardando}",
+            new { Est = estabelecimentoId, Variantes = variantes.ToArray(), Conferencia = conferencia, Cliente = clienteId }) > 0;
+    }
+
+    public async Task<bool> RecusarEsperaAsync(Guid estabelecimentoId, IReadOnlyList<string> variantes, string conferencia)
+    {
+        if (variantes.Count == 0) return false;
+        await using var cx = await source.OpenConnectionAsync();
+        return await cx.ExecuteAsync($@"UPDATE cliente_esperas_link_cardapio SET recusado_em = NOW()
+WHERE id_estabelecimento = @Est AND telefone_digitos = ANY(@Variantes) AND conferencia = @Conferencia AND {Aguardando}",
+            new { Est = estabelecimentoId, Variantes = variantes.ToArray(), Conferencia = conferencia }) > 0;
+    }
+
+    public async Task<EsperaLinkCardapio?> ObterEsperaAsync(Guid estabelecimentoId, string hash)
+    {
+        await using var cx = await source.OpenConnectionAsync();
+        return await cx.QuerySingleOrDefaultAsync<EsperaLinkCardapio>(@"SELECT expira_em AS ExpiraEm, liberado_em IS NOT NULL AS Liberada,
+recusado_em IS NOT NULL AS Recusada, entregue_em IS NOT NULL AS Entregue
+FROM cliente_esperas_link_cardapio WHERE token_hash = @Hash AND id_estabelecimento = @Est", new { Hash = hash, Est = estabelecimentoId });
+    }
+
+    public async Task<Guid?> EntregarEsperaAsync(Guid estabelecimentoId, string hash)
+    {
+        await using var cx = await source.OpenConnectionAsync();
+        // Um UPDATE só: duas consultas ao mesmo tempo não recebem duas sessões.
+        return await cx.QuerySingleOrDefaultAsync<Guid?>(@"UPDATE cliente_esperas_link_cardapio e SET entregue_em = NOW()
+FROM clientes cl
+WHERE e.token_hash = @Hash AND e.id_estabelecimento = @Est AND e.liberado_em IS NOT NULL AND e.recusado_em IS NULL
+  AND e.entregue_em IS NULL AND e.expira_em > NOW()
+  AND cl.id = e.id_cliente AND cl.id_estabelecimento = e.id_estabelecimento AND cl.ativo
+RETURNING e.id_cliente", new { Hash = hash, Est = estabelecimentoId });
+    }
 }

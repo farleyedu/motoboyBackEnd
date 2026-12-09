@@ -213,13 +213,16 @@ namespace APIBack.Service
             };
         }
 
-        /// <summary>Depois do aceite o cliente acompanha o pedido real; o link do mapa so existe com motoboy a caminho.</summary>
+        /// <summary>
+        /// Depois do aceite o cliente acompanha o pedido real (entrega e retirada); o link do mapa so existe na entrega com motoboy
+        /// a caminho.
+        /// </summary>
         private async Task<(string? Status, string? Rastreio)> AndamentoDaEntregaAsync(CardapioPedidoPublico pedido)
         {
-            if (pedido.Status != CardapioPedidoStatus.Aceito || pedido.IdPedido is not { } idPedido || !EhEntrega(pedido)) return (null, null);
+            if (pedido.Status != CardapioPedidoStatus.Aceito || pedido.IdPedido is not { } idPedido) return (null, null);
 
             var status = await _repository.ObterStatusPedidoRealAsync(pedido.IdEstabelecimento, idPedido);
-            if (status is not ("atribuido" or "em_rota")) return (status, null);
+            if (!EhEntrega(pedido) || status is not ("atribuido" or "em_rota")) return (status, null);
             try
             {
                 return (status, await _rastreio.EnsureTokenAsync(idPedido));
@@ -370,27 +373,25 @@ namespace APIBack.Service
             int? pedidoId = null;
             decimal? totalPedido = null;
             var avisos = new List<string>();
-            if (EhEntrega(pedido))
+            try
             {
-                try
+                // O pedido real nasce pelo nucleo, com a origem cardapio_web e o codigo do pedido como origemRef:
+                // aceitar de novo (clique duplo, dois atendentes) devolve o mesmo pedido em vez de criar outro.
+                // Entrega e retirada nascem igual: a modalidade (MontarPedido) tira a retirada da fila de motoboy e da taxa.
+                var criado = await _core.CreateAsync(estabelecimentoId, actorUserId, MontarPedido(pedido), idempotencyKey: null);
+                if (string.Equals(criado.Status, "rascunho", StringComparison.OrdinalIgnoreCase))
                 {
-                    // O pedido real nasce pelo nucleo, com a origem cardapio_web e o codigo do pedido como origemRef:
-                    // aceitar de novo (clique duplo, dois atendentes) devolve o mesmo pedido em vez de criar outro.
-                    var criado = await _core.CreateAsync(estabelecimentoId, actorUserId, MontarPedido(pedido), idempotencyKey: null);
-                    if (string.Equals(criado.Status, "rascunho", StringComparison.OrdinalIgnoreCase))
-                    {
-                        // A loja pode exigir confirmacao dos pedidos de cliente; aqui o atendente acabou de aceitar.
-                        criado = await _core.ConfirmAsync(estabelecimentoId, actorUserId, criado.Id);
-                    }
-                    pedidoId = criado.Id;
-                    totalPedido = criado.Total;
-                    avisos.AddRange(criado.Avisos);
+                    // A loja pode exigir confirmacao dos pedidos de cliente; aqui o atendente acabou de aceitar.
+                    criado = await _core.ConfirmAsync(estabelecimentoId, actorUserId, criado.Id);
                 }
-                catch
-                {
-                    await _repository.DesfazerAceiteAsync(estabelecimentoId, id);
-                    throw;
-                }
+                pedidoId = criado.Id;
+                totalPedido = criado.Total;
+                avisos.AddRange(criado.Avisos);
+            }
+            catch
+            {
+                await _repository.DesfazerAceiteAsync(estabelecimentoId, id);
+                throw;
             }
             if (pedido.PagamentoOnline && totalPedido.HasValue && totalPedido.Value > pedido.Total)
             {
@@ -475,24 +476,49 @@ namespace APIBack.Service
             }
         }
 
-        /// <summary>Disparo manual: avisa que o pedido de retirada ja esta pronto (so depois de aceito, so retirada).</summary>
-        public async Task ProntoParaRetiradaAsync(Guid estabelecimentoId, Guid id)
+        /// <summary>
+        /// Disparo manual: avisa que o pedido de retirada ja esta pronto (so depois de aceito, so retirada). Devolve se a mensagem
+        /// saiu (false: aviso desligado nas configuracoes, pedido sem conversa ou WhatsApp recusou).
+        /// </summary>
+        public async Task<bool> ProntoParaRetiradaAsync(Guid estabelecimentoId, Guid id)
         {
             var pedido = await _repository.ObterAsync(estabelecimentoId, id)
                 ?? throw new DeliveryDomainException(404, "CARDAPIO_PEDIDO_NOT_FOUND", "Pedido do cardapio nao encontrado.");
+            return await AvisarProntoAsync(estabelecimentoId, pedido);
+        }
+
+        /// <summary>
+        /// O mesmo aviso pelo numero do pedido real: e o que o card de Pedidos conhece. So vale para a retirada do cardapio web
+        /// ainda em aberto (pedido concluido, cancelado ou encerrado nao recebe "pronto").
+        /// </summary>
+        public async Task<bool> ProntoParaRetiradaDoPedidoAsync(Guid estabelecimentoId, int pedidoId)
+        {
+            var pedido = await _repository.ObterPorPedidoAsync(estabelecimentoId, pedidoId)
+                ?? throw new DeliveryDomainException(404, "CARDAPIO_PEDIDO_NOT_FOUND",
+                    "Esse aviso so existe para pedido de retirada feito pelo cardapio web.");
+            var statusReal = await _repository.ObterStatusPedidoRealAsync(estabelecimentoId, pedidoId);
+            if (statusReal is "concluido" or "cancelado" or "encerrado_auto")
+            {
+                throw new DeliveryDomainException(409, "CARDAPIO_PEDIDO_STATUS", "Esse pedido ja foi encerrado.");
+            }
+            return await AvisarProntoAsync(estabelecimentoId, pedido);
+        }
+
+        private async Task<bool> AvisarProntoAsync(Guid estabelecimentoId, CardapioPedidoPublico pedido)
+        {
             if (pedido.Status != CardapioPedidoStatus.Aceito || EhEntrega(pedido))
             {
                 throw new DeliveryDomainException(409, "CARDAPIO_PEDIDO_STATUS",
                     "Esse aviso so vale para pedido de retirada ja aceito.");
             }
-            if (!pedido.IdConversa.HasValue) return;
+            if (!pedido.IdConversa.HasValue) return false;
 
             var settings = await _rastreio.GetSettingsAsync(estabelecimentoId);
-            if (!settings.ProntoRetiradaEnabled) return;
+            if (!settings.ProntoRetiradaEnabled) return false;
 
             var nomeLoja = await NomeDaLojaAsync(estabelecimentoId);
             var texto = QuickReplyRenderer.Render(settings.ProntoRetiradaText, ValoresDoPedido(pedido, nomeLoja)).Texto;
-            await TentarEnviarAsync(pedido.IdConversa.Value, estabelecimentoId, texto);
+            return await TentarEnviarAsync(pedido.IdConversa.Value, estabelecimentoId, texto);
         }
 
         // =====================================================================

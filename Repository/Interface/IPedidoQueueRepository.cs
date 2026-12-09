@@ -89,6 +89,7 @@ namespace APIBack.Repository.Interface
         // ---- Encerramento automatico de pedidos em aberto ----
         Task<APIBack.Service.EncerramentoSettings> GetEncerramentoSettingsAsync(Guid estabelecimentoId);
         Task<IReadOnlyList<Guid>> ListEstablishmentsWithOpenOrdersAsync();
+        Task<APIBack.Service.EncerramentoResumoDto> ObterResumoEncerramentoAsync(Guid estabelecimentoId);
         Task<IReadOnlyList<APIBack.Service.EncerramentoCandidate>> ListOpenOrdersForEncerramentoAsync(Guid estabelecimentoId);
         Task<bool> EncerrarPedidoAsync(Guid estabelecimentoId, int pedidoId, string motivo, int? actorUserId);
         Task<CreatedPedidoDto> ReabrirEncerradoAsync(Guid estabelecimentoId, int actorUserId, int pedidoId);

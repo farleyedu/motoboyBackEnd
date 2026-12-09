@@ -417,3 +417,35 @@ Antes de colocar a loja do amigo:
 3. Provar aceite e rota com o app ZippyBoy num celular real (o Simulador falha por defeito próprio, P20).
 
 Por decisão do Farley, o número de WhatsApp de teste fica na "Lanchonete QA". Dados novos: pedidos #206–#209, 2 pedidos web de retirada (1 aceito, 1 recusado), motoboy simulado "João Silva", caixa do 2º turno aberto.
+
+---
+
+## Reteste de 09/12 (em andamento)
+
+Ambiente: produção (painel `zippy-admin-one.vercel.app`, API na Render). Versões: API `25af0c2`, painel `b3e806d`, app `6731f08` (4 commits locais sem push). Gestão no navegador embutido, loja (Gerente QA, Lanchonete QA) no Chrome. Deploy da Render/Vercel não confirmado daqui.
+
+| ID | Status | Resumo do reteste |
+|----|---|---|
+| M1 | ⚠️ | "Em teste" e "Teste acaba 22/12" batem. A ficha da Gestão ainda não mostra aberta/fechada. |
+| M2 | ⚠️ | Só a contagem ("8 pedidos no teste"), sem o estado de cada pedido. |
+| M3 | ⚠️ | A aba Motoboys agora lista os 2 do Simulador ("não conta como vinculado", 0 entregas na semana). Motoboy em rota não conferido (sem despacho ativo). |
+| M4 | ✅ | 8 pedidos no teste, 8 na semana e 8 em 7 dias na lista de Lojas: batem. |
+| M5 | ❌ | A Gestão não mostra valor de pedido nem cliente (P30 continua). |
+| E6 | ❌ | Retirada web chega em "Aguardando aceite" e é aceita, mas depois não aparece em Pedidos, no Caixa nem no histórico do cliente (P37 continua). |
+| E9 | ⛔ | Depende do E6: sem pedido de retirada na loja, não há onde marcar "pronto". O backend tem a rota `pronto-retirada` e o painel tem `avisarProntoParaRetirada`, mas nenhuma tela chama. |
+| E7 | ❌ | Reteste na "ZippyGo Restaurante" (sem número): cardápio segue "Aberto para pedidos" e o checkout abre sem aviso algum (P44). Número usado pelo link não conferido (exigiria enviar WhatsApp). |
+| H2 | ❌ | Reproduzido: pedido #212 enviado ao João (oferta chega), mas Aceitar volta 409 `OFFER_EARNINGS_CHANGED` ("Confira novamente os pedidos e os ganhos…"), mesmo recarregando. Simulador manda `queue.version` desatualizado (RouteReceiveModal.tsx:244) ou a versão muda a cada leitura. H3–H8 e F8 seguem ⛔. |
+| F9 | ❌ | Opções da loja só têm "Fechar agora" e "Alterar horário". `closeDay` continua sem uso em nenhuma tela (P45). |
+
+### Defeitos novos
+- **P47 — Checkout do cardápio web não avança sozinho depois da confirmação por WhatsApp.** O cliente monta o pedido no computador, pede o link, confirma no celular, e a tela do computador continua em "Mandamos um link no seu WhatsApp". Recarregar não reconhece o cliente (pede o WhatsApp de novo, preenchido mas não verificado) e a escolha de Retirar volta para Entrega. A sacola, que a tela diz ficar "guardada", só existe no navegador do computador. Hoje o cliente é levado a refazer o pedido no celular.
+
+### Não retestado nesta rodada
+A2, A3, A4, A6 (criar empresa, loja e gerente gravam dado real e mandam link por WhatsApp; esperam dado de teste do Farley). E7, F9, H2 e os demais ⛔ ainda por fazer.
+
+### Observações
+- `/apps/gestao/lojas` dá 404; a lista de lojas está em `/apps/gestao/carteira`.
+- A ficha da loja na Gestão, em janela estreita, fica com botões sobrepostos.
+- O Caixa de 07/12 continua aberto ("passou do fim do expediente há 36 h"), e isso bloqueia venda de balcão hoje.
+
+Passagem para quem for investigar e corrigir (evidências, pistas no código, como provar a correção): `entregas/reteste-09-12-handoff.md`.

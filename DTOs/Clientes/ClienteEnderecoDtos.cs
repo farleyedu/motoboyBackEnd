@@ -26,6 +26,15 @@ public sealed class ClienteSessaoDto
     public bool LinkVencido { get; set; }
     /// <summary>Pedido de link aceito. Mesma resposta para todo número: não revela se há cadastro.</summary>
     public bool LinkEnviado { get; set; }
+    /// <summary>P47: token da espera, só para a tela que pediu o link. Ela consulta com ele até o dono do WhatsApp liberar.</summary>
+    public string? Espera { get; set; }
+    /// <summary>Código curto mostrado nas duas telas para o cliente conferir antes de liberar.</summary>
+    public string? Conferencia { get; set; }
+    public DateTimeOffset? EsperaExpiraEm { get; set; }
+    /// <summary>Abriu o link e há uma tela esperando por este WhatsApp: o código dela, para perguntar "liberar?". Nunca libera sozinho.</summary>
+    public string? OutraTelaAguardando { get; set; }
+    /// <summary>Resposta da consulta da espera: aguardando, confirmada (com Token) ou encerrada (vencida, recusada ou já entregue).</summary>
+    public string? SituacaoDaEspera { get; set; }
     public IReadOnlyList<ClienteEnderecoDto> Enderecos { get; set; } = Array.Empty<ClienteEnderecoDto>();
 }
 
@@ -33,6 +42,19 @@ public sealed class ClientePedirLinkRequest
 {
     public Guid EstabelecimentoId { get; set; }
     public string Telefone { get; set; } = string.Empty;
+}
+
+/// <summary>A tela que pediu o link pergunta se o dono do WhatsApp já liberou.</summary>
+public sealed class ClienteEsperaRequest
+{
+    public Guid EstabelecimentoId { get; set; }
+    public string Espera { get; set; } = string.Empty;
+}
+
+/// <summary>O dono do WhatsApp (sessão aberta pelo link) libera ou recusa a tela com este código.</summary>
+public sealed class ClienteConferenciaRequest
+{
+    public string Conferencia { get; set; } = string.Empty;
 }
 
 /// <summary>Código do link do cardápio (?c=): para trocar por sessão ou, vencido, para pedir um link novo.</summary>

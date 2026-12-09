@@ -69,13 +69,9 @@ namespace APIBack.Automation.Infra
             var daLoja = await _canais.ListarPorLojaAsync(idEstabelecimento);
             var deTeste = daLoja?.FirstOrDefault(c => c.SemBarreiraDeServico && c.Status != StatusCanal.Inativo
                 && c.ServicosAtendidos.Contains(servicoCodigo, StringComparer.OrdinalIgnoreCase));
-            if (deTeste != null) return deTeste.NumeroE164;
-
-            // Loja de teste (criada com "numero de teste") nao tem numero proprio: o link do cardapio abre o numero de teste principal
-            // (ou, sem principal em uso, outro numero de teste em uso).
-            // So vale para loja sem nenhum numero; uma loja com numero proprio que nao atende o servico continua sem link.
-            if (daLoja?.Count > 0) return null;
-            return (await _canais.ObterTesteUtilizavelAsync())?.NumeroE164;
+            // Sem numero da propria loja nao ha numero: o de teste so vale quando a Gestao o vinculou a ela (P44).
+            // Emprestar o de outra loja mandava a mensagem do cliente para la, e o pedido nunca era confirmado.
+            return deTeste?.NumeroE164;
         }
 
         public async Task<string?> ObterPhoneNumberIdPorDisplayPhoneAsync(string displayPhoneNumber)

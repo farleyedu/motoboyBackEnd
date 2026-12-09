@@ -92,6 +92,33 @@ UPDATE motoboy_active_sessions SET expires_at_utc=NOW()+interval '1 hour';
         Assert.Equal(2,(await repo.AcceptPricedOfferAsync(db.StoreId,1,offer,3)).Next.Count+1);
         Assert.Equal(0,await db.Scalar<int>("SELECT COUNT(*)::int FROM delivery_rider_work_entries"));
     }
+    [DeliveryDatabaseFact] public async Task WorkOfferAcceptedWithTheReadVersionGoesEnRouteAndExpiredOrRefusedGoesBackToStore()
+    {
+        await using var db=await WorkDatabase();await WorkPlan(db);await CaptureWork(db);await CaptureWork(db,2,24);
+        var offer=Guid.NewGuid();
+        await db.Execute("ALTER TABLE delivery_route_stops ADD COLUMN refused_at_utc timestamptz,ADD COLUMN refusal_reason text");
+        const string Offer="UPDATE delivery_route_stops SET stop_status='assigned',offer_id=@Offer,offered_at_utc=NOW()-make_interval(mins=>@Minutes); UPDATE pedido SET status_pedido=8; UPDATE delivery_settings SET require_motoboy_acceptance=TRUE;";
+        await db.Execute(Offer,new { Offer=offer,Minutes=10 });
+        var repo=new PedidoQueueRepository(db.Source);
+
+        // P20: o Simulador aceitava sem versão; com ganhos na oferta o servidor recusa (é a proteção, e continua).
+        var semVersao=await Assert.ThrowsAsync<DeliveryDomainException>(()=>repo.AcceptOfferAsync(db.StoreId,1));
+        Assert.Equal("OFFER_EARNINGS_CHANGED",semVersao.Code);
+        var expirada=await repo.GetQueueAsync(db.StoreId,1);
+        var vencida=await Assert.ThrowsAsync<DeliveryDomainException>(()=>repo.AcceptPricedOfferAsync(db.StoreId,1,offer,expirada.Version));
+        Assert.Equal((410,"OFFER_EXPIRED"),(vencida.StatusCode,vencida.Code));
+
+        var recusada=await repo.RejectOfferForAsync(db.StoreId,1,offer,"Não consigo fazer esta rota.");
+        Assert.Null(recusada.Offer);
+        Assert.Equal(2,await db.Scalar<int>("SELECT COUNT(*)::int FROM pedido WHERE id IN (23,24) AND status_pedido=1"));
+
+        offer=Guid.NewGuid();
+        await db.Execute(Offer,new { Offer=offer,Minutes=0 });
+        var lida=await repo.GetQueueAsync(db.StoreId,1);
+        var aceita=await repo.AcceptPricedOfferAsync(db.StoreId,1,lida.Offer!.OfferId!.Value,lida.Version);
+        Assert.Null(aceita.Offer);Assert.NotNull(aceita.Current);
+        Assert.Equal(2,await db.Scalar<int>($"SELECT status_pedido FROM pedido WHERE id={aceita.Current!.PedidoId}"));
+    }
     [DeliveryDatabaseFact] public async Task WorkHourlyPeriodsAreIdempotentAndRejectOverlaps()
     {
         await using var db=await WorkDatabase();var plan=await WorkPlan(db,"hour",20);await db.Execute("UPDATE delivery_rider_pay_plans SET created_at_utc=NOW()-interval '2 days'");
