@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "zippy-admin",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "../zippy-admin", "run", "dev", "--", "-p", "3001"],
+      "port": 3001
+    },
+    {
+      "name": "zippy-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "APIBack.csproj", "--launch-profile", "http"],
+      "port": 5165
+    }
+  ]
+}
