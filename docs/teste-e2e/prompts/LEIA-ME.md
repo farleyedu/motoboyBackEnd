@@ -12,9 +12,10 @@ Origem: `docs/teste-e2e/prompt-correcao-v2.md` (investigação de 07/12/2026). C
 
 | D | `prompt-6-criar-loja.md` + `prompt-9-pedidos-e-atendimento.md` | Criar empresa/loja na Gestão (P1–P9, P11) · Pedidos, atendimento e clientes (P24, P27–P29, P31, P34, P35) |
 | E | `prompt-7-prontidao-e-gestao.md` + `prompt-8-cardapio-e-horario.md` | Prontidão e visão da Gestão (P10, P12, P13, P18, P19, P21, P30, P33) · Cardápio, horário e CEP (P14–P17, P22, P32) |
-| F | `prompt-10-testes-e-fechamento-2.md` (sozinho) | Testes e reteste da segunda leva |
+| F | ~~`prompt-10-testes-e-fechamento-2.md`~~ | Interrompido em 09/12 nas suítes completas; o resto foi para o 11b |
 | — | `prompt-11-seguranca-cliente.md` (depois do 5, sem o 1, 3 ou 8 rodando) | P36: o link do cardápio enviado pelo robô já identifica o cliente; digitar o telefone só manda o link |
-| G | `prompt-12-reteste-final.md` (sozinho, depois do 11) | Reteste no navegador de tudo que não passou; grava no relatório e no painel de testes |
+| — | `prompt-11b-testes-segunda-leva.md` (sozinho, depois do 11) | Termina os testes da segunda leva (6–9) a partir do que o 10 fez: investiga as falhas novas, conserta regressões, limpa. Sem navegador |
+| G | `prompt-12-reteste-final.md` (sozinho, depois do 11b) | Reteste no navegador de tudo que não passou; grava no relatório e no painel de testes |
 | — | `prompt-13-painel-testes-na-gestao.md` (a qualquer momento, sem outra sessão na Gestão) | O painel de testes vira a tela `/apps/gestao/testes` |
 
 Decisões já tomadas (09/12): P19 despacha sem remuneração, com aviso de onde configurar; P30 "Saúde da loja" na ficha da Gestão; P32 é de propósito, mas taxa fixa aparece desde o começo.

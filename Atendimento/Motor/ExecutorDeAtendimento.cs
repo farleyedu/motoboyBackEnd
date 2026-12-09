@@ -46,6 +46,7 @@ namespace APIBack.Atendimento.Motor
         private readonly IRestaurantSettingsRepository? _restaurant;
         private readonly IDeliveryZonaRepository? _zonas;
         private readonly IPedidoQueueRepository? _delivery;
+        private readonly IClienteLinkCardapioService? _links;
 
         public ExecutorDeAtendimento(
             AtendimentoMotor motor, IFluxoEstadoRepository estados, IEnviadorDeRespostas enviador, IEstabelecimentoRepository lojas,
@@ -53,8 +54,9 @@ namespace APIBack.Atendimento.Motor
             IConfiguration configuration, ILogger<ExecutorDeAtendimento> logger,
             IContextoPedidoAtendimento? pedidos = null, IExecucaoAtendimentoRepository? execucoes = null,
             IRestaurantSettingsRepository? restaurant = null, IDeliveryZonaRepository? zonas = null,
-            IPedidoQueueRepository? delivery = null)
+            IPedidoQueueRepository? delivery = null, IClienteLinkCardapioService? links = null)
         {
+            _links = links;
             _pedidos = pedidos; _execucoes = execucoes;
             _motor = motor;
             _estados = estados;
@@ -82,7 +84,7 @@ namespace APIBack.Atendimento.Motor
                 mensagem.PrimeiraMensagem, mensagem.QuandoUtc);
 
             entrada = entrada with { TipoMensagem = mensagem.TipoMensagem };
-            var decisao = salva?.Decisao ?? _motor.Decidir(entrada, estado, DateTime.UtcNow);
+            var decisao = salva?.Decisao ?? await ComLinkDoClienteAsync(_motor.Decidir(entrada, estado, DateTime.UtcNow), loja, mensagem.ConversaId, entrada.CardapioUrl);
             // Registra a passagem para humano antes da mensagem que confirma o encaminhamento.
             decisao = decisao with { Acoes = decisao.Acoes.OrderBy(a => a is AcaoChamarAtendente ? 0 : 1).ToList() };
             if (_execucoes != null && mensagem.WaChave != null && salva == null)
@@ -232,6 +234,36 @@ namespace APIBack.Atendimento.Motor
             }
         }
 
+        /// <summary>
+        /// O link do cardápio vai com um código novo daquele cliente (P36): ao abrir, o cardápio já sabe quem é, sem pedir
+        /// telefone. Gerado só quando a resposta leva o link, antes de guardar a decisão: se o envio for refeito, sai o mesmo link.
+        /// </summary>
+        private async Task<ResultadoMotor> ComLinkDoClienteAsync(ResultadoMotor decisao, Guid loja, Guid conversa, string? urlDoCardapio)
+        {
+            if (_links == null || urlDoCardapio == null || conversa == Guid.Empty) return decisao;
+            bool Leva(string texto) => texto.Contains(urlDoCardapio, StringComparison.Ordinal);
+            if (!decisao.Acoes.Any(a => a is AcaoResponder r && Leva(r.Mensagem) || a is AcaoBotoes b && Leva(b.Mensagem))) return decisao;
+            string? link;
+            try { link = await _links.GerarLinkParaConversaAsync(loja, conversa); }
+            catch (Exception ex)
+            {
+                // Sem o código o cliente ainda recebe o cardápio e pode pedir o link pelo site.
+                _logger.LogWarning(ex, "[atend] ev=link_sem_codigo conversa={Conversa} loja={Loja}", conversa, loja);
+                return decisao;
+            }
+            if (link == null) return decisao;
+            string Trocar(string texto) => ClienteLinkCardapioRules.TrocarNoTexto(texto, urlDoCardapio, link);
+            return decisao with
+            {
+                Acoes = decisao.Acoes.Select(a => a switch
+                {
+                    AcaoResponder r => r with { Mensagem = Trocar(r.Mensagem) },
+                    AcaoBotoes b => b with { Mensagem = Trocar(b.Mensagem) },
+                    _ => a
+                }).ToList()
+            };
+        }
+
         private string? MontarUrlDoCardapio(Guid loja)
         {
             var baseUrl = _configuration["Atendimento:CardapioBaseUrl"];
@@ -241,7 +273,7 @@ namespace APIBack.Atendimento.Motor
                 return null;
             }
 
-            return $"{baseUrl.TrimEnd('/')}/cardapio/{loja}";
+            return ClienteLinkCardapioRules.UrlDoCardapio(baseUrl, loja);
         }
 
         private static string NomeDaAcao(AcaoMotor acao) => acao switch

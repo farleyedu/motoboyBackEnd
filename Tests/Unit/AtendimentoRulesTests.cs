@@ -216,7 +216,7 @@ namespace APIBack.Tests.Unit
         {
             Assert.Throws<DeliveryDomainException>(() => MotoboyMessageRules.Normalize(null, "portao_trancado", operatorSide: true));
             var (body, _) = MotoboyMessageRules.Normalize(null, "portao_trancado", operatorSide: false);
-            Assert.Contains("Portao", body);
+            Assert.Equal("Portão trancado, aguardando o cliente.", body); // P35: textos padrão com acento
             Assert.Throws<DeliveryDomainException>(() => MotoboyMessageRules.Normalize(null, "inexistente", operatorSide: false));
         }
     }

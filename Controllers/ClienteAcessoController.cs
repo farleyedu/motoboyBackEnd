@@ -14,13 +14,35 @@ public sealed class ClienteAcessoController(IClienteAcessoService acesso, IClien
 {
     private string? Token => Request.Headers["X-Cliente-Sessao"].FirstOrDefault();
 
-    [HttpPost("autenticar")]
-    public Task<IActionResult> Authenticate(ClienteAutenticarRequest body) => Execute(async () =>
+    /// <summary>Abriu o cardápio pelo link do robô (?c=): troca o código por uma sessão.</summary>
+    [HttpPost("link")]
+    public Task<IActionResult> TrocarCodigo(ClienteCodigoLinkRequest body) => Execute(async () =>
     {
-        if (!LimitePublicoDoCardapio.Permitir(HttpContext, cache, "cliente-acesso", 180, TimeSpan.FromMinutes(10)))
-            throw new DeliveryDomainException(429, "RATE_LIMIT", "Muitas tentativas. Aguarde alguns minutos.");
-        return await acesso.AuthenticateAsync(body.EstabelecimentoId, body.Telefone);
+        LimitarPorIp("cliente-link", 120);
+        return await acesso.TrocarCodigoAsync(body.EstabelecimentoId, body.Codigo);
     });
+
+    /// <summary>Link vencido: manda um novo para o WhatsApp do dono do código.</summary>
+    [HttpPost("link/reenviar")]
+    public Task<IActionResult> Reenviar(ClienteCodigoLinkRequest body) => Execute(async () =>
+    {
+        LimitarPorIp("cliente-acesso", 30);
+        return await acesso.ReenviarLinkAsync(body.EstabelecimentoId, body.Codigo);
+    });
+
+    /// <summary>Chegou sem o link e digitou o telefone: o link vai para aquele WhatsApp; a tela não recebe dado nenhum.</summary>
+    [HttpPost("pedir-link")]
+    public Task<IActionResult> PedirLink(ClientePedirLinkRequest body) => Execute(async () =>
+    {
+        LimitarPorIp("cliente-acesso", 30);
+        return await acesso.PedirLinkAsync(body.EstabelecimentoId, body.Telefone);
+    });
+
+    private void LimitarPorIp(string rota, int maximo)
+    {
+        if (!LimitePublicoDoCardapio.Permitir(HttpContext, cache, rota, maximo, TimeSpan.FromMinutes(10)))
+            throw new DeliveryDomainException(429, "RATE_LIMIT", "Muitas tentativas. Aguarde alguns minutos.");
+    }
 
     [HttpGet("sessao")]
     public Task<IActionResult> Profile(Guid estabelecimentoId) => Execute(() => acesso.ProfileAsync(estabelecimentoId, Token));

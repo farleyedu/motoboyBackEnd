@@ -15,7 +15,7 @@ namespace APIBack.Service.Interface
         /// <summary>Endereco de um ponto do mapa ("usar minha localizacao").</summary>
         Task<CardapioEnderecoDoPontoDto> ObterEnderecoDoPontoAsync(CardapioEnderecoDoPontoRequest request);
 
-        /// <summary>Prefill seguro do checkout pelo telefone (Fase 3c): ver IdentificarClienteRecenteAsync.</summary>
-        Task<CardapioClienteIdentificadoDto> IdentificarClienteAsync(Guid? idEstabelecimento, string? estabelecimentoSlug, string? telefone);
+        /// <summary>Nome e endereco principal do cliente, so com a sessao aberta pelo link do WhatsApp (P36); sem ela, nada.</summary>
+        Task<CardapioClienteIdentificadoDto> IdentificarClienteAsync(Guid? idEstabelecimento, string? estabelecimentoSlug, string? sessaoCliente);
     }
 }

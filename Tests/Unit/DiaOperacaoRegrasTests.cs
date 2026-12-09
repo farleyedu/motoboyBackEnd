@@ -27,7 +27,17 @@ namespace APIBack.Tests.Unit
         public void Folga_quando_o_dia_nao_tem_expediente()
         {
             Assert.Equal(EstadosDia.Folga, Estado(null, null));
-            Assert.Equal(EstadosDia.Folga, Estado(new HorarioDia(true, null, null), null, pedidos: 3));
+            Assert.Equal(EstadosDia.Folga, Estado(new HorarioDia(true, null, null), null));
+        }
+
+        [Fact]
+        public void Dia_com_pedido_e_dia_operado_mesmo_sem_horario_ou_sem_abertura()
+        {
+            // P35: no 1º dia do teste, com pedidos feitos, o calendario dizia "nenhum dia com horario".
+            Assert.Equal(EstadosDia.Operou, Estado(null, null, pedidos: 1));
+            Assert.Equal(EstadosDia.Operou, Estado(new HorarioDia(true, null, null), null, pedidos: 3));
+            Assert.Equal(EstadosDia.Operou, Estado(Turno18a23, null, pedidos: 2));
+            Assert.Equal(EstadosDia.NaoAbriu, Estado(Turno18a23, null, pedidos: 0));
         }
 
         [Fact]

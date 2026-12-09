@@ -302,6 +302,8 @@ builder.Services.AddScoped<IHorarioOperacaoRepository, HorarioOperacaoRepository
 builder.Services.AddScoped<IClienteCadastroRepository, ClienteCadastroRepository>();
 builder.Services.AddScoped<IClienteEnderecoRepository, ClienteEnderecoRepository>();
 builder.Services.AddScoped<IClienteAcessoService, ClienteAcessoService>();
+builder.Services.AddScoped<IClienteLinkCardapioRepository, ClienteLinkCardapioRepository>();
+builder.Services.AddScoped<IClienteLinkCardapioService, ClienteLinkCardapioService>();
 builder.Services.AddScoped<ISimulatedCustomerGuard, SimulatedCustomerGuard>();
 builder.Services.AddScoped<IClienteSimulatorService, ClienteSimulatorService>();
 builder.Services.AddScoped<IReservaRepository, ReservaRepository>();

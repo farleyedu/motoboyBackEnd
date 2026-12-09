@@ -22,8 +22,6 @@ namespace APIBack.Service
         private const string TipoEntrega = "entrega";
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-        private static readonly TimeSpan JanelaIdentificacao = ClienteAcessoService.JanelaWhatsapp;
-
         private readonly ICardapioPedidoWebRepository _repository;
         private readonly ICardapioRepository _cardapio;
         private readonly IConversationRepository _conversas;
@@ -76,35 +74,6 @@ namespace APIBack.Service
                 throw new KeyNotFoundException(CardapioPublicService.MensagemIndisponivel);
             if (!await _situacoes.TemModuloAsync(estabelecimentoId, "CARDAPIOWEB"))
                 throw new KeyNotFoundException(CardapioPublicService.MensagemIndisponivel);
-        }
-
-        public async Task<CardapioClienteIdentificadoDto> IdentificarClienteRecenteAsync(Guid estabelecimentoId, string? telefoneBruto)
-        {
-            var variantes = CardapioConfirmacaoRules.VariantesTelefone(telefoneBruto);
-            if (variantes.Count == 0) return new CardapioClienteIdentificadoDto();
-
-            var conversa = await _repository.ObterConversaPorTelefoneAsync(estabelecimentoId, variantes);
-            if (conversa == null || !conversa.FalouRecentemente(JanelaIdentificacao))
-            {
-                // Sem prova de que e o dono do numero: nao revela nem se existe cadastro.
-                return new CardapioClienteIdentificadoDto();
-            }
-
-            var cliente = await _clientesCadastro.GetByTelefoneAsync(estabelecimentoId, telefoneBruto);
-            if (cliente == null) return new CardapioClienteIdentificadoDto();
-
-            return new CardapioClienteIdentificadoDto
-            {
-                Identificado = true,
-                Nome = cliente.Nome,
-                Logradouro = cliente.Logradouro,
-                Numero = cliente.Numero,
-                Complemento = cliente.Complemento,
-                Bairro = cliente.Bairro,
-                Cidade = cliente.Cidade,
-                Uf = cliente.Uf,
-                Cep = cliente.Cep
-            };
         }
 
         /// <summary>Monta os valores comuns dos templates configuraveis (avisos ao cliente) para um pedido do cardapio.</summary>

@@ -1,12 +1,12 @@
 # Prompt 12 — Reteste final do teste de ponta a ponta
 
-Copie tudo abaixo da linha em uma sessão nova. Roda **sozinho**, depois que os prompts 1 a 11 terminaram (e foram commitados e publicados, se o reteste for na Render).
+Copie tudo abaixo da linha em uma sessão nova. Roda **sozinho**, depois que os prompts 1 a 11 e o **11b** terminaram (e foram commitados e publicados, se o reteste for na Render).
 
 ---
 
 Refaça no navegador, de verdade, tudo o que **não passou** no teste de ponta a ponta da Zippy de 07/12/2026, agora que as correções (prompts 1 a 11) foram feitas. Você atua como QA: opera pela loja (gerente/atendente) e confere pela Gestão se cada ação aparece lá.
 
-**Leia primeiro:** `motoboyBackEnd/docs/teste-e2e/README.md` (papel, ambiente, pergunta de negócio), `fluxos.md` (o passo a passo de cada fluxo), `relatorio.md` (o resultado de 07/12 e os P__), e `entregas/prompt-1.md` a `prompt-11.md` (o que mudou e as decisões do dono).
+**Leia primeiro:** `motoboyBackEnd/docs/teste-e2e/README.md` (papel, ambiente, pergunta de negócio), `fluxos.md` (o passo a passo de cada fluxo), `relatorio.md` (o resultado de 07/12 e os P__), e `entregas/prompt-1.md` a `prompt-9.md`, `prompt-11.md` e `prompt-11b.md` (o que mudou, os testes automáticos e as decisões do dono). **O prompt 10 foi interrompido e o 11b não abre o navegador: nenhum fluxo foi retestado no navegador ainda — é tudo seu.** Leia em `entregas/prompt-11b.md` o que ficou "sem verificar, precisa do navegador".
 
 **Repositórios** (raiz = `C:\Users\farley.silva\MotoboyApp` ou `C:\Users\farle\TI\Zippy`): API `motoboyBackEnd` · painel `zippy-admin` · app `zippygo-motoboy`.
 
@@ -19,11 +19,13 @@ Refaça no navegador, de verdade, tudo o que **não passou** no teste de ponta a
 
 ## O que retestar
 
-1. **Todos os ❌ e ⚠️** da tabela do `relatorio.md` (34 fluxos), na ordem dos grupos A → M.
+1. **Todos os ❌ e ⚠️** da tabela do `relatorio.md` (34 fluxos), na ordem dos grupos A → M. Inclui os da segunda leva (prompts 6–9): A2, A3, A4, A6, B1, B4, B5, C3, C4, D2, E1, F3/F4 (cartão de retirada), F6, H7 (entregues), K3, M1–M5 e J2/J6.
+   - Os ✅ que já estão no `zippy-admin/testes/ponta-a-ponta/resultados.json` de 09/12 (fase 1) **não** precisam ser refeitos, salvo pelo item 4.
 2. **Os ⛔ que estavam bloqueados por defeito** e agora podem rodar: H2, H4, H5, H6, H8, F8 (dependiam do P20); F9 (encerrar expediente); E9 (pronto para retirada); E11 (cliente cancelar, se o dono aprovou no prompt 3).
 3. **Os ⛔ que dependem de mim** (G1–G4 com motoboy real, L1–L9 iFood sandbox, E10/E12 pagamento online): pergunte se vamos fazer agora; se não, deixe ⛔ com o motivo.
-4. **Uma volta rápida nos ✅** que passam por arquivos mudados nas entregas (veja os arquivos citados em cada entrega): refaça só o caminho principal, para pegar regressão.
-5. **Cada P__ corrigido** tem que ser conferido na tela pelo que o "O que precisa ser feito" dele pedia, não só pelo fluxo.
+4. **Uma volta rápida nos ✅** que passam por arquivos mudados nas entregas (veja os arquivos citados em cada entrega): refaça só o caminho principal, para pegar regressão. Inclua os que passam pelos arquivos do prompt 11 e pelos consertos do 11b.
+5. **P36 (prompt 11):** teste o link do cardápio enviado pelo robô (entra identificado, reabre em 24 h, link vencido pede um novo) e que digitar o telefone de outra pessoa não mostra dados.
+6. **Cada P__ corrigido** tem que ser conferido na tela pelo que o "O que precisa ser feito" dele pedia, não só pelo fluxo.
 
 ## Onde gravar
 

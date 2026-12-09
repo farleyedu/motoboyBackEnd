@@ -8,49 +8,149 @@ using Xunit;
 
 namespace APIBack.Tests.Unit;
 
+/// <summary>P36: o cardápio identifica o cliente pelo link com código do WhatsApp, nunca pelo telefone digitado.</summary>
 public sealed class ClienteAcessoTests
 {
     private readonly Guid _est = Guid.NewGuid();
     private readonly Guid _client = Guid.NewGuid();
+    private readonly Guid _conversa = Guid.NewGuid();
     private readonly Mock<IClienteEnderecoRepository> _addresses = new();
-    private readonly Mock<IClienteCadastroRepository> _clients = new();
     private readonly Mock<ICardapioPedidoWebRepository> _orders = new();
     private readonly Mock<ICardapioRepository> _menu = new();
     private readonly Mock<IWabaPhoneRepository> _waba = new();
-    private ClienteAcessoService Service => new(_addresses.Object, _clients.Object, _orders.Object, _menu.Object, _waba.Object);
+    private readonly Mock<IClienteLinkCardapioRepository> _links = new();
+    private readonly Mock<IClienteLinkCardapioService> _envio = new();
+    private readonly string _codigo = ClienteLinkCardapioRules.GerarCodigo();
+    private DateTimeOffset? _sessaoCriadaAte;
+
+    private ClienteAcessoService Service => new(_addresses.Object, _orders.Object, _menu.Object, _waba.Object, _links.Object, _envio.Object);
+
     public ClienteAcessoTests()
     {
         _menu.Setup(m => m.ObterEstabelecimentoPublicoAsync(_est, null)).ReturnsAsync(new CardapioEstabelecimentoPublico { Id = _est, Publicado = true });
         _waba.Setup(w => w.ObterDisplayPhoneParaServicoAsync(_est, "cardapio_web")).ReturnsAsync("+553433330000");
-        _clients.Setup(c => c.GetByTelefoneAsync(_est, It.IsAny<string?>())).ReturnsAsync(new ClienteDto { Id = _client, Nome = "Maria", Telefone = "+5534991230001" });
         _addresses.Setup(a => a.ListAsync(_est, _client)).ReturnsAsync(new[] { new ClienteEnderecoDto { Id = Guid.NewGuid(), Principal = true, Logradouro = "Rua A" } });
-        _addresses.Setup(a => a.GetSessionAsync(_est, It.IsAny<string>())).ReturnsAsync(new ClienteSessao(_client, _est, "+5534991230001", "Maria", DateTimeOffset.UtcNow.AddDays(30)));
+        _addresses.Setup(a => a.GetSessionAsync(_est, It.IsAny<string>())).ReturnsAsync(new ClienteSessao(_client, _est, "+5534991230001", "Ana", DateTimeOffset.UtcNow.AddDays(7)));
+        _addresses.Setup(a => a.CreateSessionAsync(_est, _client, It.IsAny<string>(), It.IsAny<DateTimeOffset>()))
+            .Callback<Guid, Guid, string, DateTimeOffset>((_, _, _, expira) => _sessaoCriadaAte = expira).Returns(Task.CompletedTask);
+        _links.Setup(l => l.RegistrarPedidoAsync(_est, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<TimeSpan>())).ReturnsAsync(true);
+        _envio.Setup(e => e.EnviarNaConversaAsync(_est, It.IsAny<Guid>())).ReturnsAsync(true);
     }
 
-    [Theory]
-    [InlineData(-59, true)]
-    [InlineData(-61, false)]
-    [InlineData(-90, false)]
-    [InlineData(5, false)]
-    public async Task Apenas_entrada_na_ultima_hora_autentica(int minutes, bool authenticated)
+    private void Link(TimeSpan expiraEm) => _links.Setup(l => l.ObterAsync(_est, ClienteLinkCardapioRules.Hash(_codigo), ClienteLinkCardapioRules.ReconhecerVencidoPor))
+        .ReturnsAsync(new LinkCardapioCliente(_client, "+5534991230001", DateTimeOffset.UtcNow.Add(expiraEm)));
+
+    private void Conversa(bool janelaAberta) => _orders.Setup(o => o.ObterConversaPorTelefoneAsync(_est, It.IsAny<IReadOnlyList<string>>()))
+        .ReturnsAsync(new ConversaPorTelefone(_conversa, DateTimeOffset.UtcNow.AddHours(janelaAberta ? 5 : -5), DateTimeOffset.UtcNow.AddHours(-1)));
+
+    [Fact]
+    public async Task Codigo_valido_abre_sessao_de_7_dias_com_nome_e_enderecos_e_reabre_dentro_de_24h()
     {
-        _orders.Setup(o => o.ObterConversaPorTelefoneAsync(_est, It.IsAny<IReadOnlyList<string>>()))
-            .ReturnsAsync(new ConversaPorTelefone(Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(24), DateTimeOffset.UtcNow.AddMinutes(minutes)));
-        var result = await Service.AuthenticateAsync(_est, "34991230001");
-        Assert.Equal(authenticated, result.Autenticado);
-        if (authenticated) { Assert.Equal(64, result.Token!.Length); Assert.Single(result.Enderecos); }
-        else { Assert.Null(result.Token); Assert.Null(result.Nome); Assert.Empty(result.Enderecos); Assert.Contains("wa.me/553433330000", result.WhatsappUrl); }
+        Link(TimeSpan.FromHours(20));
+        var primeira = await Service.TrocarCodigoAsync(_est, _codigo);
+        Assert.True(primeira.Autenticado); Assert.Equal("Ana", primeira.Nome); Assert.Single(primeira.Enderecos);
+        Assert.Equal(64, primeira.Token!.Length);
+        Assert.InRange(_sessaoCriadaAte!.Value, DateTimeOffset.UtcNow.AddDays(7).AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(7).AddMinutes(1));
+
+        // Mesmo link aberto de novo (outro navegador, à noite): outra sessão, sem "uso único".
+        var segunda = await Service.TrocarCodigoAsync(_est, _codigo);
+        Assert.True(segunda.Autenticado); Assert.NotEqual(primeira.Token, segunda.Token);
+        _addresses.Verify(a => a.CreateSessionAsync(_est, _client, It.IsAny<string>(), It.IsAny<DateTimeOffset>()), Times.Exactly(2));
     }
 
     [Fact]
-    public async Task Janela_de_24h_sem_entrada_recente_nao_libera_dados()
+    public void Sessao_vale_7_dias() => Assert.Equal(TimeSpan.FromDays(7), ClienteAcessoService.ValidadeDaSessao);
+
+    [Fact]
+    public async Task Codigo_vencido_nao_abre_dados_mas_avisa_que_venceu()
     {
-        _orders.Setup(o => o.ObterConversaPorTelefoneAsync(_est, It.IsAny<IReadOnlyList<string>>()))
-            .ReturnsAsync(new ConversaPorTelefone(Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(24), null));
-        Assert.False((await Service.AuthenticateAsync(_est, "34991230001")).Autenticado);
-        _clients.Verify(c => c.GetByTelefoneAsync(It.IsAny<Guid>(), It.IsAny<string?>()), Times.Never);
+        Link(TimeSpan.FromHours(-2));
+        var result = await Service.TrocarCodigoAsync(_est, _codigo);
+        Assert.True(result.LinkVencido); Assert.False(result.Autenticado);
+        Assert.Null(result.Token); Assert.Null(result.Nome); Assert.Null(result.Telefone); Assert.Empty(result.Enderecos);
+        _addresses.Verify(a => a.CreateSessionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("curto")]
+    [InlineData("34991230001")]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!")]
+    public async Task Codigo_inventado_ou_mal_formado_e_recusado(string? codigo)
+    {
+        Assert.Equal("LINK_INVALID", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.TrocarCodigoAsync(_est, codigo))).Code);
+        Assert.Equal("LINK_INVALID", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.ReenviarLinkAsync(_est, codigo))).Code);
+    }
+
+    [Fact]
+    public async Task Codigo_de_outra_loja_e_recusado()
+    {
+        Link(TimeSpan.FromHours(20)); // existe só na loja _est
+        var outra = Guid.NewGuid();
+        _menu.Setup(m => m.ObterEstabelecimentoPublicoAsync(outra, null)).ReturnsAsync(new CardapioEstabelecimentoPublico { Id = outra, Publicado = true });
+        Assert.Equal("LINK_INVALID", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.TrocarCodigoAsync(outra, _codigo))).Code);
+        Assert.Equal("LINK_INVALID", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.ReenviarLinkAsync(outra, _codigo))).Code);
+    }
+
+    [Fact]
+    public async Task Reenviar_com_codigo_vencido_manda_o_link_novo_para_o_telefone_do_dono_do_codigo()
+    {
+        Link(TimeSpan.FromDays(-3));
+        Conversa(janelaAberta: true);
+        var result = await Service.ReenviarLinkAsync(_est, _codigo);
+        Assert.True(result.LinkEnviado); Assert.Null(result.Nome); Assert.Empty(result.Enderecos);
+        _orders.Verify(o => o.ObterConversaPorTelefoneAsync(_est, It.Is<IReadOnlyList<string>>(v => v.Contains("5534991230001"))), Times.Once);
+        _envio.Verify(e => e.EnviarNaConversaAsync(_est, _conversa), Times.Once);
+        _links.Verify(l => l.MarcarAtendidoAsync(_est, It.Is<IReadOnlyList<string>>(v => v.Contains("5534991230001"))), Times.Once);
+    }
+
+    [Fact]
+    public async Task Telefone_digitado_so_envia_o_link_e_nunca_devolve_dados()
+    {
+        Conversa(janelaAberta: true);
+        var result = await Service.PedirLinkAsync(_est, "34991230001");
+        Assert.True(result.LinkEnviado); Assert.False(result.Autenticado);
+        Assert.Null(result.Token); Assert.Null(result.Nome); Assert.Null(result.Telefone); Assert.Empty(result.Enderecos);
+        _envio.Verify(e => e.EnviarNaConversaAsync(_est, _conversa), Times.Once);
+        _addresses.Verify(a => a.CreateSessionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>()), Times.Never);
         _addresses.Verify(a => a.ListAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
     }
+
+    [Fact]
+    public async Task Mesma_resposta_com_e_sem_cadastro_e_com_a_janela_fechada()
+    {
+        Conversa(janelaAberta: true);
+        var comConversa = await Service.PedirLinkAsync(_est, "34991230001");
+        _orders.Setup(o => o.ObterConversaPorTelefoneAsync(_est, It.IsAny<IReadOnlyList<string>>())).ReturnsAsync((ConversaPorTelefone?)null);
+        var semCadastro = await Service.PedirLinkAsync(_est, "34998887777");
+        Conversa(janelaAberta: false);
+        var janelaFechada = await Service.PedirLinkAsync(_est, "34991230001");
+
+        foreach (var r in new[] { semCadastro, janelaFechada })
+        {
+            Assert.Equal(comConversa.LinkEnviado, r.LinkEnviado);
+            Assert.Equal(comConversa.WhatsappUrl, r.WhatsappUrl);
+            Assert.Equal(comConversa.Autenticado, r.Autenticado);
+            Assert.Equal(comConversa.Nome, r.Nome);
+        }
+        Assert.Contains("wa.me/553433330000", comConversa.WhatsappUrl);
+        // Fora da janela não tenta mandar (a Meta recusaria): o pedido fica pendente para quando a pessoa escrever.
+        _envio.Verify(e => e.EnviarNaConversaAsync(_est, _conversa), Times.Once);
+        _links.Verify(l => l.RegistrarPedidoAsync(_est, It.IsAny<string>(), 3, TimeSpan.FromMinutes(10)), Times.Exactly(3));
+    }
+
+    [Fact]
+    public async Task Passou_do_limite_por_telefone_recusa_sem_enviar()
+    {
+        _links.Setup(l => l.RegistrarPedidoAsync(_est, "5534991230001", 3, TimeSpan.FromMinutes(10))).ReturnsAsync(false);
+        Assert.Equal("LINK_RATE_LIMIT", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.PedirLinkAsync(_est, "34991230001"))).Code);
+        _envio.Verify(e => e.EnviarNaConversaAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Telefone_invalido_e_recusado()
+        => Assert.Equal("INVALID_PHONE", (await Assert.ThrowsAsync<DeliveryDomainException>(() => Service.PedirLinkAsync(_est, "123"))).Code);
 
     [Fact]
     public async Task Cliente_logado_carrega_enderecos_sem_consultar_whatsapp()
@@ -74,4 +174,90 @@ public sealed class ClienteAcessoTests
     [InlineData("Rua A", "10", "M")]
     public void Endereco_incompleto_nao_e_salvo(string rua, string numero, string uf) => Assert.Throws<DeliveryDomainException>(() =>
         ClienteEnderecoRules.Validate(new ClienteEnderecoRequest { Logradouro = rua, Numero = numero, Uf = uf, Bairro = "Centro", Cidade = "Uberlândia" }));
+}
+
+/// <summary>Formato do código, troca do link no texto do robô e o link pendente pedido pelo site.</summary>
+public sealed class ClienteLinkCardapioTests
+{
+    private readonly Guid _loja = Guid.NewGuid();
+    private readonly Guid _conversa = Guid.NewGuid();
+    private readonly Mock<IClienteLinkCardapioRepository> _repo = new();
+    private readonly Mock<ITrackingNoticeSender> _sender = new();
+
+    private ClienteLinkCardapioService Service(string? baseUrl = "https://app.zippygo.com.br/") => new(_repo.Object, _sender.Object,
+        new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Atendimento:CardapioBaseUrl"] = baseUrl }).Build(),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<ClienteLinkCardapioService>.Instance);
+
+    [Fact]
+    public void Codigo_tem_32_bytes_aleatorios_e_vai_em_base64url()
+    {
+        var a = ClienteLinkCardapioRules.GerarCodigo();
+        Assert.Equal(43, a.Length); Assert.True(ClienteLinkCardapioRules.FormatoValido(a));
+        Assert.NotEqual(a, ClienteLinkCardapioRules.GerarCodigo());
+        Assert.DoesNotContain(a, c => c is '+' or '/' or '=');
+    }
+
+    [Fact]
+    public void Troca_so_o_link_inteiro_do_cardapio()
+    {
+        var url = $"https://app.zippygo.com.br/cardapio/{_loja}";
+        var texto = $"Peça aqui: {url}\nOu veja {url}.\nPromo: {url}/produto/x";
+        var trocado = ClienteLinkCardapioRules.TrocarNoTexto(texto, url, url + "?c=ABC");
+        Assert.Equal($"Peça aqui: {url}?c=ABC\nOu veja {url}?c=ABC.\nPromo: {url}/produto/x", trocado);
+    }
+
+    [Fact]
+    public async Task Link_da_conversa_leva_codigo_novo_guardado_so_pelo_hash_e_vale_24h()
+    {
+        var cliente = Guid.NewGuid();
+        string? hash = null; DateTimeOffset expira = default;
+        _repo.Setup(r => r.ObterClienteDaConversaAsync(_loja, _conversa)).ReturnsAsync(cliente);
+        _repo.Setup(r => r.CriarAsync(_loja, cliente, _conversa, It.IsAny<string>(), "robo", It.IsAny<DateTimeOffset>(), TimeSpan.FromDays(30)))
+            .Callback<Guid, Guid, Guid?, string, string, DateTimeOffset, TimeSpan>((_, _, _, h, _, e, _) => { hash = h; expira = e; }).Returns(Task.CompletedTask);
+
+        var link = await Service().GerarLinkParaConversaAsync(_loja, _conversa);
+
+        Assert.StartsWith($"https://app.zippygo.com.br/cardapio/{_loja}?c=", link);
+        var codigo = link![(link.IndexOf("?c=") + 3)..];
+        Assert.DoesNotContain("5534", link); // o telefone não vai no link
+        Assert.Equal(ClienteLinkCardapioRules.Hash(codigo), hash);
+        Assert.NotEqual(codigo, hash);
+        Assert.InRange(expira, DateTimeOffset.UtcNow.AddHours(24).AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(24).AddMinutes(1));
+    }
+
+    [Fact]
+    public async Task Sem_endereco_configurado_ou_sem_cliente_nao_gera_link()
+    {
+        Assert.Null(await Service(null).GerarLinkParaConversaAsync(_loja, _conversa));
+        _repo.Setup(r => r.ObterClienteDaConversaAsync(_loja, _conversa)).ReturnsAsync((Guid?)null);
+        Assert.Null(await Service().GerarLinkParaConversaAsync(_loja, _conversa));
+        Assert.False(await Service().EnviarNaConversaAsync(_loja, _conversa));
+        _sender.Verify(s => s.SendAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Enviar_na_conversa_manda_toque_aqui_com_o_link()
+    {
+        _repo.Setup(r => r.ObterClienteDaConversaAsync(_loja, _conversa)).ReturnsAsync(Guid.NewGuid());
+        Assert.True(await Service().EnviarNaConversaAsync(_loja, _conversa));
+        _sender.Verify(s => s.SendAsync(_conversa, _loja, It.Is<string>(t => t.StartsWith("Toque aqui para continuar seu pedido: https://app.zippygo.com.br/cardapio/") && t.Contains("?c="))), Times.Once);
+    }
+
+    [Fact]
+    public async Task Envio_recusado_pela_meta_devolve_falso()
+    {
+        _repo.Setup(r => r.ObterClienteDaConversaAsync(_loja, _conversa)).ReturnsAsync(Guid.NewGuid());
+        _sender.Setup(s => s.SendAsync(_conversa, _loja, It.IsAny<string>())).ThrowsAsync(new InvalidOperationException("janela fechada"));
+        Assert.False(await Service().EnviarNaConversaAsync(_loja, _conversa));
+    }
+
+    [Fact]
+    public async Task Mensagem_depois_de_pedir_no_site_recebe_o_link_uma_vez()
+    {
+        _repo.Setup(r => r.ObterClienteDaConversaAsync(_loja, _conversa)).ReturnsAsync(Guid.NewGuid());
+        _repo.SetupSequence(r => r.ConsumirPendenteAsync(_loja, It.Is<IReadOnlyList<string>>(v => v.Contains("5534991230001")), TimeSpan.FromHours(1)))
+            .ReturnsAsync(true).ReturnsAsync(false);
+        Assert.StartsWith("Toque aqui para continuar seu pedido:", await Service().TextoDoLinkPendenteAsync(_loja, _conversa, "+5534991230001"));
+        Assert.Null(await Service().TextoDoLinkPendenteAsync(_loja, _conversa, "+5534991230001"));
+    }
 }

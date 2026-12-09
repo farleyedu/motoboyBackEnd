@@ -255,6 +255,31 @@ INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade) SELECT 1, id, 
     }
 
     [DeliveryDatabaseFact]
+    public async Task Pedido_cancelado_nao_conta_nos_dias_nem_no_resumo()
+    {
+        // P30: cancelado (status 4) entrava como venda e como dia operado.
+        await using var db = await Banco.Criar(situacao: "ativo");
+        await db.Preparar();
+        await db.Execute(@"
+INSERT INTO estabelecimento_horario (estabelecimento_id, dia_semana, fechado, abre_as, fecha_as)
+SELECT @L, d, FALSE, '00:00', '23:59' FROM generate_series(0, 6) d;
+INSERT INTO pedido (id, id_estabelecimento, data_pedido, status_pedido, origem, value) VALUES
+  (1, @L, to_char(CURRENT_DATE - 1 + TIME '19:30', 'YYYY-MM-DD HH24:MI:SS'), 3, 'atendente', 50),
+  (2, @L, to_char(CURRENT_DATE - 1 + TIME '20:00', 'YYYY-MM-DD HH24:MI:SS'), 4, 'atendente', 999),
+  (3, @L, to_char(CURRENT_DATE - 2 + TIME '20:00', 'YYYY-MM-DD HH24:MI:SS'), 4, 'atendente', 999);", new { L = db.Loja });
+
+        var resumo = await ResumoLojaSql.MontarAsync(db.Source, db.Loja, 7, DateTimeOffset.UtcNow, default);
+        Assert.Equal(1, resumo.Totais.Pedidos);
+        Assert.Equal(50m, resumo.Totais.Vendas);
+
+        await using var cx = await db.Source.OpenConnectionAsync();
+        var hoje = APIBack.Payments.Assinaturas.FusoComercial.Data(DateTimeOffset.UtcNow);
+        var dias = await DiasOperacaoSql.MontarAsync(cx, db.Loja, hoje.AddDays(-6), hoje, DateTimeOffset.UtcNow, default);
+        Assert.Equal(1, dias.Dias.Single(d => d.Data == hoje.AddDays(-1)).Pedidos);
+        Assert.Equal(0, dias.Dias.Single(d => d.Data == hoje.AddDays(-2)).Pedidos);
+    }
+
+    [DeliveryDatabaseFact]
     public async Task Clicar_em_abrir_a_loja_registra_quem_abriu()
     {
         await using var db = await Banco.Criar(situacao: "ativo");

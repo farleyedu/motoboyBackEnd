@@ -103,12 +103,11 @@ namespace APIBack.Controllers
         }
 
         /// <summary>
-        /// Prefill seguro do checkout (Fase 3c): so devolve nome/endereco quando o telefone falou com a loja
-        /// ha pouco; senao, devolve "nao identificado" sem revelar se existe cadastro.
+        /// Prefill do checkout: so devolve nome/endereco com a sessao do cliente (cabecalho X-Cliente-Sessao, aberta pelo
+        /// link do WhatsApp). O telefone digitado nao identifica mais ninguem (P36). Sem sessao: "nao identificado".
         /// </summary>
         [HttpGet("cliente")]
         public async Task<IActionResult> IdentificarCliente(
-            [FromQuery] string telefone,
             [FromQuery] Guid? estabelecimentoId = null,
             [FromQuery] string? estabelecimentoSlug = null)
         {
@@ -119,7 +118,7 @@ namespace APIBack.Controllers
 
             try
             {
-                var response = await _service.IdentificarClienteAsync(estabelecimentoId, estabelecimentoSlug, telefone);
+                var response = await _service.IdentificarClienteAsync(estabelecimentoId, estabelecimentoSlug, Request.Headers["X-Cliente-Sessao"].FirstOrDefault());
                 return Ok(ApiResponse<CardapioClienteIdentificadoDto>.Ok(response));
             }
             catch (RequestValidationException ex)

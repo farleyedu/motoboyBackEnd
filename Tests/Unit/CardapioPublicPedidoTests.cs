@@ -790,5 +790,31 @@ namespace APIBack.Tests.Unit
             Assert.Equal(CardapioPedidoStatus.AguardandoPagamento, online.Status);
             Assert.Equal(CardapioPedidoStatus.AguardandoAceite, presencial.Status);
         }
+    
+        [Fact]
+        public async Task Identificar_sem_sessao_nao_devolve_nome_nem_endereco()
+        {
+            var f = new Fixture();
+            var semSessao = await f.Build().IdentificarClienteAsync(Estabelecimento, null, null);
+            Assert.False(semSessao.Identificado); Assert.Null(semSessao.Nome); Assert.Null(semSessao.Logradouro);
+
+            f.Acesso.Setup(a => a.ProfileAsync(Estabelecimento, "invalida")).ThrowsAsync(new DeliveryDomainException(403, "CLIENT_UNAUTHENTICATED", "x"));
+            var invalida = await f.Build().IdentificarClienteAsync(Estabelecimento, null, "invalida");
+            Assert.False(invalida.Identificado); Assert.Null(invalida.Nome);
+            f.Confirmacao.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task Identificar_com_sessao_devolve_nome_e_endereco_principal()
+        {
+            var f = new Fixture();
+            f.Acesso.Setup(a => a.ProfileAsync(Estabelecimento, "token")).ReturnsAsync(new ClienteSessaoDto
+            {
+                Autenticado = true, Nome = "Ana",
+                Enderecos = new[] { new ClienteEnderecoDto { Logradouro = "Rua B" }, new ClienteEnderecoDto { Logradouro = "Rua A", Principal = true, Bairro = "Centro" } }
+            });
+            var r = await f.Build().IdentificarClienteAsync(Estabelecimento, null, "token");
+            Assert.True(r.Identificado); Assert.Equal("Ana", r.Nome); Assert.Equal("Rua A", r.Logradouro); Assert.Equal("Centro", r.Bairro);
+        }
     }
 }

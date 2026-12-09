@@ -146,8 +146,9 @@ UPDATE motoboy_active_sessions SET expires_at_utc=NOW()+interval '1 hour';
     [DeliveryDatabaseFact] public async Task WorkRejectsMissingPlanAndDistanceInsteadOfInventingZero()
     {
         await using var db=await WorkDatabase();
-        var missing=await Assert.ThrowsAsync<DeliveryDomainException>(()=>CaptureWork(db));
-        Assert.Equal("RIDER_PAY_PLAN_REQUIRED",missing.Code);
+        // P19 (decisão do dono): sem remuneração a entrega sai, só sem cotação (nada de valor zero inventado).
+        await CaptureWork(db);
+        Assert.Equal(0,await db.Scalar<int>("SELECT COUNT(*)::int FROM delivery_rider_quotes"));
         await WorkPlan(db);await db.Execute("UPDATE pedido SET distancia_km=NULL WHERE id=23");
         var distance=await Assert.ThrowsAsync<DeliveryDomainException>(()=>CaptureWork(db));
         Assert.Equal("RIDER_DISTANCE_MISSING",distance.Code);

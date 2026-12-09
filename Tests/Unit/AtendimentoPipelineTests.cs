@@ -190,6 +190,7 @@ namespace APIBack.Tests.Unit
             public Mock<IChatRealtimePublisher> TempoReal { get; } = new();
             public List<AcaoMotor> Enviadas { get; } = new();
             public string? BaseUrl { get; set; } = "https://app.zippygo.com.br/";
+            public Mock<IClienteLinkCardapioService>? Links { get; set; }
             public CanalWhatsapp Canal { get; } = new()
             {
                 Id = Guid.NewGuid(), IdEstabelecimento = Loja, PhoneNumberId = "821317791056700", NumeroE164 = "+5534991480112",
@@ -209,7 +210,7 @@ namespace APIBack.Tests.Unit
                 new AtendimentoMotor(new IFluxoDeServico[] { new FluxoCardapioWeb(), new FluxoDelivery(), new FluxoAgendamento() }),
                 Estados.Object, Enviador.Object, Lojas.Object, Config.Object, Conversas.Object, TempoReal.Object,
                 new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Atendimento:CardapioBaseUrl"] = BaseUrl }).Build(),
-                NullLogger<ExecutorDeAtendimento>.Instance);
+                NullLogger<ExecutorDeAtendimento>.Instance, links: Links?.Object);
 
             public MensagemRecebida Mensagem(string texto = "oi", bool primeira = true) =>
                 new(Conversa, Canal, "+5534999990000", texto, texto, primeira, DateTime.UtcNow);
@@ -226,6 +227,34 @@ namespace APIBack.Tests.Unit
             Assert.Contains($"https://app.zippygo.com.br/cardapio/{Loja}", resposta.Mensagem);
             Assert.Contains("Pizza Bom Centro", resposta.Mensagem);
             f.Estados.Verify(e => e.SalvarAsync(Conversa, It.IsAny<EstadoFluxo>(), "cardapio_web"), Times.Once);
+        }
+
+        [Fact]
+        public async Task O_link_do_cardapio_vai_com_um_codigo_daquele_cliente()
+        {
+            var f = new Fixture { Links = new Mock<IClienteLinkCardapioService>() };
+            var url = $"https://app.zippygo.com.br/cardapio/{Loja}";
+            f.Links.Setup(l => l.GerarLinkParaConversaAsync(Loja, Conversa, "robo")).ReturnsAsync(url + "?c=CODIGO");
+
+            await f.Build().ExecutarAsync(f.Mensagem());
+
+            var resposta = Assert.IsType<AcaoResponder>(Assert.Single(f.Enviadas));
+            Assert.Contains(url + "?c=CODIGO", resposta.Mensagem);
+            Assert.DoesNotContain(url + " ", resposta.Mensagem);
+            f.Links.Verify(l => l.GerarLinkParaConversaAsync(Loja, Conversa, "robo"), Times.Once);
+        }
+
+        [Fact]
+        public async Task Resposta_sem_o_link_nao_gera_codigo_e_falha_no_codigo_ainda_manda_o_cardapio()
+        {
+            var f = new Fixture { Links = new Mock<IClienteLinkCardapioService>() };
+            await f.Build().ExecutarAsync(f.Mensagem("quero falar com um atendente", primeira: false));
+            f.Links.Verify(l => l.GerarLinkParaConversaAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+
+            var g = new Fixture { Links = new Mock<IClienteLinkCardapioService>() };
+            g.Links.Setup(l => l.GerarLinkParaConversaAsync(Loja, Conversa, "robo")).ThrowsAsync(new InvalidOperationException("banco"));
+            await g.Build().ExecutarAsync(g.Mensagem());
+            Assert.Contains($"https://app.zippygo.com.br/cardapio/{Loja}", Assert.IsType<AcaoResponder>(Assert.Single(g.Enviadas)).Mensagem);
         }
 
         [Theory]

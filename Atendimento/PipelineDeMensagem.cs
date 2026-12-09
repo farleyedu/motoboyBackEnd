@@ -6,6 +6,7 @@ using APIBack.Automation.Helpers;
 using APIBack.Automation.Interfaces;
 using APIBack.Automation.Models;
 using APIBack.Automation.Services;
+using APIBack.Service;
 using APIBack.Service.Interface;
 using Microsoft.Extensions.Logging;
 
@@ -68,6 +69,7 @@ namespace APIBack.Atendimento
         private readonly ICardapioPedidoWebService? _pedidosWeb;
         private readonly ILogger<PipelineDeMensagem> _logger;
         private readonly IAssistenteInternoWhatsapp? _assistente;
+        private readonly IClienteLinkCardapioService? _links;
 
         public PipelineDeMensagem(
             IIngressoDeConversa ingresso,
@@ -76,8 +78,10 @@ namespace APIBack.Atendimento
             IEnviadorDeRespostas enviador,
             ILogger<PipelineDeMensagem> logger,
             ICardapioPedidoWebService? pedidosWeb = null, IExecucaoAtendimentoRepository? execucoes = null,
-            APIBack.Service.ISituacaoComercialService? situacoes = null, IAssistenteInternoWhatsapp? assistente = null)
+            APIBack.Service.ISituacaoComercialService? situacoes = null, IAssistenteInternoWhatsapp? assistente = null,
+            IClienteLinkCardapioService? links = null)
         {
+            _links = links;
             _assistente = assistente;
             _situacoes = situacoes;
             _execucoes = execucoes;
@@ -168,6 +172,14 @@ namespace APIBack.Atendimento
             if (await TentarConfirmarPedidoAsync(idConversa, textoUsuario))
             {
                 _logger.LogInformation("[atend] ev=decisao conversa={Conversa} regra=codigo_cardapio acao=pedido_confirmado", idConversa);
+                return;
+            }
+
+            // Pediu o link no site com a janela do WhatsApp fechada e agora escreveu: o link chega já (P36), mesmo com a loja em
+            // modo humano, porque o site prometeu. A conversa não segue para o robô para não responder duas vezes.
+            if (await TentarMandarLinkPendenteAsync(idConversa, canal, telefone))
+            {
+                _logger.LogInformation("[atend] ev=decisao conversa={Conversa} regra=link_cardapio_pedido_no_site acao=link_enviado", idConversa);
                 return;
             }
 
@@ -276,6 +288,23 @@ namespace APIBack.Atendimento
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "[atend] ev=erro conversa={Conversa} etapa=confirmacao_cardapio", idConversa);
+                return false;
+            }
+        }
+
+        private async Task<bool> TentarMandarLinkPendenteAsync(Guid idConversa, CanalWhatsapp canal, string telefone)
+        {
+            if (_links == null) return false;
+            try
+            {
+                var texto = await _links.TextoDoLinkPendenteAsync(canal.IdEstabelecimento, idConversa, telefone);
+                if (texto == null) return false;
+                await _enviador.EnviarAsync(idConversa, canal, telefone, new AcaoResponder(texto));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[atend] ev=erro conversa={Conversa} etapa=link_cardapio_pendente", idConversa);
                 return false;
             }
         }

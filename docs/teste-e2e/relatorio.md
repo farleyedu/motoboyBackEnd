@@ -318,6 +318,14 @@ Só registrados, **nenhum corrigido**. Versões lidas: API `e531c67`, painel `40
 *Reclassificado em 09/12: expõe nome e endereços (não cartão) e só a quem conhece a pessoa e sabe que ela falou com a loja na última hora. Correção no `prompts/prompt-11-seguranca-cliente.md` (link do robô já identifica).*
 **O que acontece:** digitar o telefone de quem falou com a loja na última 1h mostra "WhatsApp confirmado" em qualquer navegador e abre sessão de 30 dias com nome e endereços (ver/editar/excluir) e pedido em nome dele (`Service/ClienteAcessoService.cs`, `Controllers/ClienteAcessoController.cs`).
 **O que precisa ser feito:** exigir prova de posse do número (código ou link enviado ao WhatsApp).
+**Status (09/12/2026): corrigido no código e ainda não publicado.**
+- O robô manda o link do cardápio com um código novo a cada envio (`?c=`). O código vale 24 h e o servidor guarda só o hash.
+- A sessão vale 7 dias.
+- Link vencido: um toque manda um link novo ao WhatsApp do dono.
+- Quem digita o telefone não vê nenhum dado: o link vai para aquele WhatsApp, com limite de 3 envios a cada 10 min.
+- A identificação por telefone (`IdentificarClienteRecenteAsync`) e a rota `autenticar` foram removidas.
+- Decidido em 09/12/2026: não rodar `Migrations/Delivery/manual/20261229_encerrar_sessoes_pelo_telefone.sql`. As sessões abertas só com o telefone vencem sozinhas no prazo antigo de 30 dias.
+- API e front precisam ser publicados juntos.
 
 ## P37 — CRÍTICO: pedido web de RETIRADA aceito desaparece
 **O que acontece:** a loja aceita, o cliente vê "Pedido aceito / Em preparo / avisamos quando estiver pronto", mas nenhum pedido é criado: não aparece em Pedidos, Histórico, Caixa nem Chats, e não entra no faturamento. Causa: `Service/CardapioPedidoWebService.cs` `AceitarAsync` só cria o pedido dentro de `if (EhEntrega(pedido))`. `avisarProntoParaRetirada` existe em `zippy-admin/src/features/delivery/operations/cardapioPedidosApi.ts` mas nenhuma tela a chama.

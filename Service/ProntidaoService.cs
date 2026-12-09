@@ -223,13 +223,15 @@ SELECT COUNT(*)::int FROM motoboy_estabelecimento me JOIN motoboy m ON m.id = me
         private static async Task<IReadOnlyList<CanalEstadoLeitura>> LerCanaisAsync(NpgsqlConnection c, NpgsqlTransaction? tx, Guid id, CancellationToken ct)
         {
             // Somente leitura: o canal e mantido por outra area. webhook_estado so existe depois da migracao do numero proprio.
-            // DesdeNaLoja (P21): a ultima vez que o numero chegou a ESTA loja vindo de outra (ou foi criado nela), pela auditoria.
+            // DesdeNaLoja (P21): a ultima vez que o numero chegou a ESTA loja vindo de OUTRA loja, pela auditoria. So movimento entre
+            // lojas conta: as linhas com origem vazia (criado, conectado e as tentativas de conexao da Meta, inclusive canceladas ou
+            // com erro) nao trazem mensagem de outra loja, e conta-las deixaria pendente um numero que ja recebe nesta loja.
             var rows = await Seguro(() => c.QueryAsync<CanalRow>(new CommandDefinition(@"
 SELECT cw.status AS Status, cw.origem AS Origem, cw.webhook_estado AS WebhookEstado,
        cw.ultimo_recebimento_em AS UltimoRecebimentoEm, cw.ultimo_envio_ok_em AS UltimoEnvioOkEm,
        (SELECT MAX(a.created_at_utc) FROM canal_whatsapp_auditoria a
          WHERE a.id_canal = cw.id AND a.id_estabelecimento_destino = @Id
-           AND a.id_estabelecimento_origem IS DISTINCT FROM @Id) AS DesdeNaLoja
+           AND a.id_estabelecimento_origem IS NOT NULL AND a.id_estabelecimento_origem <> @Id) AS DesdeNaLoja
   FROM canal_whatsapp cw WHERE cw.id_estabelecimento = @Id;", new { Id = id }, tx, cancellationToken: ct)),
                 async () => await Seguro(() => c.QueryAsync<CanalRow>(new CommandDefinition(@"
 SELECT status AS Status, origem AS Origem, webhook_estado AS WebhookEstado,

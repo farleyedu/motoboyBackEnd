@@ -106,10 +106,27 @@ namespace APIBack.Service
             return response;
         }
 
-        public async Task<CardapioClienteIdentificadoDto> IdentificarClienteAsync(Guid? idEstabelecimento, string? estabelecimentoSlug, string? telefone)
+        public async Task<CardapioClienteIdentificadoDto> IdentificarClienteAsync(Guid? idEstabelecimento, string? estabelecimentoSlug, string? sessaoCliente)
         {
             var estabelecimento = await ResolverEstabelecimentoAsync(idEstabelecimento, estabelecimentoSlug);
-            return await _confirmacao.IdentificarClienteRecenteAsync(estabelecimento.Id, telefone);
+            // P36: sem a sessão aberta pelo link do WhatsApp nao devolve nome nem endereco (nem diz se ha cadastro).
+            if (string.IsNullOrEmpty(sessaoCliente)) return new CardapioClienteIdentificadoDto();
+            ClienteSessaoDto perfil;
+            try { perfil = await _acesso.ProfileAsync(estabelecimento.Id, sessaoCliente); }
+            catch (DeliveryDomainException) { return new CardapioClienteIdentificadoDto(); }
+            var principal = perfil.Enderecos.FirstOrDefault(e => e.Principal) ?? perfil.Enderecos.FirstOrDefault();
+            return new CardapioClienteIdentificadoDto
+            {
+                Identificado = true,
+                Nome = perfil.Nome,
+                Logradouro = principal?.Logradouro,
+                Numero = principal?.Numero,
+                Complemento = principal?.Complemento,
+                Bairro = principal?.Bairro,
+                Cidade = principal?.Cidade,
+                Uf = principal?.Uf,
+                Cep = principal?.Cep
+            };
         }
 
         public async Task<CardapioPublicoProdutoDto?> ObterProdutoAsync(Guid? idEstabelecimento, string? estabelecimentoSlug, string slug)
