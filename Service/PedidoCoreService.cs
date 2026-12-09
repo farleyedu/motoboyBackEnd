@@ -80,6 +80,8 @@ namespace APIBack.Service
         /// (origem_ref "caixa:{chave}"). Sem autoatribuicao de motoboy e sem mensagem ao cliente. Com <c>Concluir</c> false o pedido fica
         /// pendente e segue o fluxo da loja (cozinha, retirada); a venda so vai para o livro quando o fluxo concluir.
         /// </summary>
+        private const int DefaultPreparoRetiradaMin = 20;
+
         public async Task<CreatedPedidoDto> CreateBalcaoAsync(Guid estabelecimentoId, int actorUserId, PedidoBalcao balcao)
         {
             if (balcao.Itens is not { Count: > 0 } || balcao.Itens.Any(item => item?.ProdutoId is not { } id || id == Guid.Empty))
@@ -110,7 +112,9 @@ namespace APIBack.Service
                 // Forma informada no balcão = o cliente pagou agora: o pedido já nasce pago (quem lê não cobra de novo). Sem forma, nasce
                 // pendente e a venda fica a receber até o Caixa receber.
                 TipoPagamento = balcao.TipoPagamento, StatusPagamento = balcao.TipoPagamento is null ? null : "Pago",
-                Troco = balcao.ValorRecebido, Observacoes = balcao.Observacoes, PrevisaoMinutos = 1,
+                Troco = balcao.ValorRecebido, Observacoes = balcao.Observacoes,
+                // Retirada: o prazo é de preparo (config. da loja), não o minuto fixo que fazia o cartão dizer "entrega até" um minuto depois.
+                PrevisaoMinutos = restaurant.TempoPreparoMin is > 0 ? restaurant.TempoPreparoMin.Value : DefaultPreparoRetiradaMin,
                 // Venda de balcão é sempre retirada: nunca entra na fila de motoboy (o endereço "Balcão" não é de entrega).
                 Origem = PedidoOrigem.Atendente, Modalidade = APIBack.Model.Delivery.PedidoModalidade.Retirada, OrigemRef = CleanRef($"caixa:{balcao.Chave}"),
                 ClienteId = await _clientes.ResolverOuCriarAsync(estabelecimentoId, balcao.TelefoneCliente, nome),
@@ -210,7 +214,12 @@ namespace APIBack.Service
             var delivery = await _queue.GetSettingsAsync(estabelecimentoId);
 
             // Sem previsao informada vale o prazo padrao do estabelecimento (mesma regra do pedido manual).
-            if (!request.PrevisaoMinutos.HasValue && delivery != null)
+            if (!request.PrevisaoMinutos.HasValue && PedidoModalidade.Normalize(request.Modalidade) == PedidoModalidade.Retirada)
+            {
+                // Retirada nao tem deslocamento: vale o tempo de preparo da loja.
+                request.PrevisaoMinutos = restaurant.TempoPreparoMin is > 0 ? restaurant.TempoPreparoMin.Value : DefaultPreparoRetiradaMin;
+            }
+            else if (!request.PrevisaoMinutos.HasValue && delivery != null)
             {
                 request.PrevisaoMinutos = delivery.DefaultDeliveryMinutes;
             }

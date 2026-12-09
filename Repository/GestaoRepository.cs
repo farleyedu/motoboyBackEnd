@@ -84,7 +84,7 @@ SELECT  emp.id                    AS Id,
             await connection.OpenAsync();
             await using var transaction = await connection.BeginTransactionAsync();
 
-            var empresaId = await InserirEmpresaAsync(connection, transaction, request);
+            var empresaId = await EtapaAsync("inserir_empresa", () => InserirEmpresaAsync(connection, transaction, request));
 
             await transaction.CommitAsync();
             return empresaId;
@@ -99,9 +99,9 @@ SELECT  emp.id                    AS Id,
             await connection.OpenAsync();
             await using var transaction = await connection.BeginTransactionAsync();
 
-            var empresaId = await InserirEmpresaAsync(connection, transaction, request);
+            var empresaId = await EtapaAsync("inserir_empresa", () => InserirEmpresaAsync(connection, transaction, request));
             var estabelecimentoId = await InserirEstabelecimentoAsync(connection, transaction, estabelecimentoRequest, empresaId, "initialEstablishment.tipoEstabelecimentoSlug", exigirTipo: true);
-            var acesso = await GarantirGerenteAsync(connection, transaction, empresaId, estabelecimentoId, gerente);
+            var acesso = await EtapaAsync("gerente", () => GarantirGerenteAsync(connection, transaction, empresaId, estabelecimentoId, gerente));
 
             await transaction.CommitAsync();
             InvalidarAcessoDosGerentes(acesso);
@@ -375,7 +375,7 @@ SELECT  e.id                      AS Id,
             await using var transaction = await connection.BeginTransactionAsync();
 
             var id = await InserirEstabelecimentoAsync(connection, transaction, request, null, "tipoEstabelecimentoSlug", exigirTipo: true);
-            var acesso = await GarantirGerenteAsync(connection, transaction, request.EmpresaId!.Value, id, gerente);
+            var acesso = await EtapaAsync("gerente", () => GarantirGerenteAsync(connection, transaction, request.EmpresaId!.Value, id, gerente));
 
             await transaction.CommitAsync();
             InvalidarAcessoDosGerentes(acesso);
@@ -1253,10 +1253,10 @@ RETURNING id;";
             var tipoEstabelecimentoId = await ResolverTipoEstabelecimentoIdAsync(connection, transaction, request, tipoEstabelecimentoField, exigirTipo);
             var tipoEstabelecimentoSlug = await ObterTipoEstabelecimentoSlugAsync(connection, transaction, tipoEstabelecimentoId)
                 ?? NormalizeTypeSlug(request.TipoEstabelecimentoSlug, request.TipoEstabelecimentoNome);
-            var modulosPlano = await ResolverModulosPlanoAsync(connection, transaction, request.PlanoComercial);
-            var slug = await GarantirSlugDisponivelAsync(connection, transaction, request.Slug, request.NomeFantasia, null);
+            var modulosPlano = await EtapaAsync("pacote_comercial", () => ResolverModulosPlanoAsync(connection, transaction, request.PlanoComercial));
+            var slug = await EtapaAsync("slug", () => GarantirSlugDisponivelAsync(connection, transaction, request.Slug, request.NomeFantasia, null));
             var modulos = modulosPlano?.ModulosAtivos ?? EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosAtivos, tipoEstabelecimentoSlug);
-            modulos = await FiltrarModulosConhecidosAsync(connection, transaction, modulos);
+            modulos = await EtapaAsync("modulos", () => FiltrarModulosConhecidosAsync(connection, transaction, modulos));
             var tipoUnidade = NormalizeTipoUnidade(request.TipoUnidade);
 
             const string sql = @"
@@ -1272,7 +1272,7 @@ VALUES (
     @TaxaEntregaFixa, @TaxaEntregaPorKm, @TempoPreparoMin, @ModulosAtivos::modulo_enum[], @PlanoComercial, @MotoboysBase, @TipoEstabelecimentoId, @Slug, 'ativo')
 RETURNING id;";
 
-            var novoId = await connection.ExecuteScalarAsync<Guid>(sql, new
+            var novoId = await EtapaAsync("inserir_loja", () => connection.ExecuteScalarAsync<Guid>(sql, new
             {
                 EmpresaId = empresaId.Value,
                 TipoUnidade = tipoUnidade,
@@ -1305,17 +1305,21 @@ RETURNING id;";
                 MotoboysBase = modulosPlano?.MotoboysBase ?? MotoboyLimites.BaseTeste,
                 TipoEstabelecimentoId = tipoEstabelecimentoId,
                 Slug = slug
-            }, transaction);
+            }, transaction));
 
             var modoTeste = ModosDoTeste.Normalizar(request.PlanoTeste)
-                ?? throw new InvalidOperationException("Opcao de plano de teste invalida.");
+                ?? throw BuildValidationException("planoTeste", "Opcao de plano de teste invalida: use padrao, personalizado ou nenhum.");
             var escolhidos = modoTeste == ModosDoTeste.Personalizado
                 ? EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosTeste, null)
                 : null;
-            var teste = await PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, novoId, modoTeste, escolhidos);
+            var teste = await EtapaAsync("plano_de_teste", () => PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, novoId, modoTeste, escolhidos));
 
             // Os servicos seguem o que a loja pode usar desde ja: o plano e o teste.
-            await LigarServicosPadraoAsync(connection, transaction, novoId, tipoEstabelecimentoId, modulos.Union(teste).ToArray());
+            await EtapaAsync("servicos_padrao", async () =>
+            {
+                await LigarServicosPadraoAsync(connection, transaction, novoId, tipoEstabelecimentoId, modulos.Union(teste).ToArray());
+                return true;
+            });
             return novoId;
         }
 
@@ -1396,7 +1400,7 @@ SELECT DISTINCT uemp.id_usuario
             // A loja que esta nascendo vem primeiro: o primeiro da lista vira o ultimo estabelecimento acessado, e o gerente
             // precisa entrar na loja que o admin acabou de criar, nao na mais antiga da empresa.
             var lojas = (await connection.QueryAsync<Guid>(
-                "SELECT id FROM estabelecimentos WHERE id_empresa = @EmpresaId AND COALESCE(ativo, TRUE) = TRUE ORDER BY (id = @Loja) DESC, created_at, id;",
+                "SELECT id FROM estabelecimentos WHERE id_empresa = @EmpresaId AND COALESCE(ativo, TRUE) = TRUE ORDER BY (id = @Loja) DESC, data_criacao, id;",
                 new { EmpresaId = empresaId, Loja = estabelecimentoId }, transaction)).ToArray();
 
             var criadoId = await SalvarUsuarioAsync(connection, transaction, new GestaoPersistenciaUsuarioCommand
@@ -1431,6 +1435,22 @@ ON CONFLICT (id_usuario, id_estabelecimento) DO NOTHING;",
         private void InvalidarAcessoDosGerentes(AcessoGarantido acesso)
         {
             foreach (var userId in acesso.Vinculados) _authCache?.InvalidateUser(userId);
+        }
+
+        /// <summary>
+        /// Marca a etapa da criacao em que a falha aconteceu (P1 do teste de 07/12: o 500 nao dizia nada). Validacao e "nao
+        /// encontrado" passam direto, porque ja tem resposta propria.
+        /// </summary>
+        private static async Task<T> EtapaAsync<T>(string etapa, Func<Task<T>> acao)
+        {
+            try
+            {
+                return await acao();
+            }
+            catch (Exception ex) when (ex is not RequestValidationException and not KeyNotFoundException and not GestaoCriacaoException)
+            {
+                throw new GestaoCriacaoException(etapa, ex);
+            }
         }
 
         private async Task<Guid> ResolverTipoEstabelecimentoIdAsync(

@@ -583,7 +583,7 @@ VALUES (
                     .Replace("COALESCE(m.criada_por, '') AS UltimaMensagemCriadaPor", "COALESCE(m.criada_por, '') AS UltimaMensagemCriadaPor, m.tipo::text AS UltimaMensagemTipo")
                     .Replace("lm.UltimaMensagemCriadaPor", "lm.UltimaMensagemCriadaPor, lm.UltimaMensagemTipo, c.janela_24h_fim AS Janela24hFim, c.data_ultima_entrada AS DataUltimaEntrada, c.motivo_fechamento AS MotivoFechamento, " +
                         "a.usuarioid AS AgenteUsuarioId, " +
-                        (pronto ? "esp.AguardandoDesde, COALESCE(fal.TemFalha, FALSE) AS TemFalha, cw.status AS CanalStatus"
+                        (pronto ? "CASE WHEN lm.UltimaMensagemData IS NULL THEN NULL ELSE esp.AguardandoDesde END AS AguardandoDesde, COALESCE(fal.TemFalha, FALSE) AS TemFalha, cw.status AS CanalStatus"
                                 : "NULL::timestamptz AS AguardandoDesde, FALSE AS TemFalha, NULL::text AS CanalStatus"))
                     + (pronto ? APIBack.Atendimento.Chat.FilaDoChat.JuntarEspera + APIBack.Atendimento.Chat.FilaDoChat.JuntarFalha + "\n  LEFT JOIN canal_whatsapp cw ON cw.id = c.id_canal" : string.Empty)
                     + (filtros.Count > 0 ? "\n WHERE " + string.Join(" AND ", filtros) : string.Empty);

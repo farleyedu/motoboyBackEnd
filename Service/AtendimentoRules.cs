@@ -324,17 +324,17 @@ namespace APIBack.Service
         /// <summary>Atalhos de mensagem do atendente para o motoboy (e do motoboy para o atendente).</summary>
         public static readonly IReadOnlyList<(string Key, string Text)> OperatorShortcuts = new List<(string, string)>
         {
-            ("cliente_nao_atende", "O cliente nao esta atendendo. Tente ligar ou aguarde alguns minutos."),
-            ("confira_endereco", "Confira o endereco de entrega com o cliente antes de sair."),
+            ("cliente_nao_atende", "O cliente não está atendendo. Tente ligar ou aguarde alguns minutos."),
+            ("confira_endereco", "Confira o endereço de entrega com o cliente antes de sair."),
             ("volte_loja", "Volte para a loja, por favor."),
-            ("pedido_prioridade", "Este pedido e prioridade: entregue primeiro se puder."),
+            ("pedido_prioridade", "Este pedido é prioridade: entregue primeiro se puder."),
         };
 
         public static readonly IReadOnlyList<(string Key, string Text)> MotoboyShortcuts = new List<(string, string)>
         {
-            ("cliente_nao_atende", "O cliente nao atende."),
-            ("portao_trancado", "Portao trancado, aguardando o cliente."),
-            ("endereco_nao_encontrado", "Nao encontrei o endereco."),
+            ("cliente_nao_atende", "O cliente não atende."),
+            ("portao_trancado", "Portão trancado, aguardando o cliente."),
+            ("endereco_nao_encontrado", "Não encontrei o endereço."),
             ("atrasado", "Vou me atrasar um pouco."),
         };
 

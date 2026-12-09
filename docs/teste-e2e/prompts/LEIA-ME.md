@@ -10,7 +10,18 @@ Origem: `docs/teste-e2e/prompt-correcao-v2.md` (investigação de 07/12/2026). C
 | B | `prompt-3-retirada-e-mensagens.md` + `prompt-4-operacao.md` | Retirada, pronto e mensagens · Simulador, Modo Comando e Chat |
 | C | `prompt-5-testes-e-fechamento.md` (sozinho) | Testes de tudo, compilação e o que faltou |
 
-Comece a rodada B só depois que as duas sessões da A terminarem; o 5 só depois da B.
+| D | `prompt-6-criar-loja.md` + `prompt-9-pedidos-e-atendimento.md` | Criar empresa/loja na Gestão (P1–P9, P11) · Pedidos, atendimento e clientes (P24, P27–P29, P31, P34, P35) |
+| E | `prompt-7-prontidao-e-gestao.md` + `prompt-8-cardapio-e-horario.md` | Prontidão e visão da Gestão (P10, P12, P13, P18, P19, P21, P30, P33) · Cardápio, horário e CEP (P14–P17, P22, P32) |
+| F | `prompt-10-testes-e-fechamento-2.md` (sozinho) | Testes e reteste da segunda leva |
+| — | `prompt-11-seguranca-cliente.md` (quando decidir) | P36: dados do cliente só pelo telefone |
+| G | `prompt-12-reteste-final.md` (sozinho, depois do 11) | Reteste no navegador de tudo que não passou; grava no relatório e no painel de testes |
+| — | `prompt-13-painel-testes-na-gestao.md` (a qualquer momento, sem outra sessão na Gestão) | O painel de testes vira a tela `/apps/gestao/testes` |
+
+Decisões já tomadas (09/12): P19 despacha sem remuneração, com aviso de onde configurar; P30 "Saúde da loja" na ficha da Gestão; P32 é de propósito, mas taxa fixa aparece desde o começo.
+
+Comece a rodada B só depois que as duas sessões da A terminarem; o 5 só depois da B. A segunda leva (D, E, F) vem depois do 5, na mesma lógica. O P25 ficou com o prompt 3.
+
+Situação em 09/12/2026: nenhum P foi corrigido ainda (conferido no código: API `628f966`, painel `479e780`).
 
 ## Por que esta divisão
 

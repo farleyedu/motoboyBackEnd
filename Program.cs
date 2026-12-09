@@ -319,6 +319,8 @@ builder.Services.AddScoped<APIBack.Interesse.IInteresseService, APIBack.Interess
 builder.Services.AddScoped<APIBack.Turnos.ITurnoEntregaService, APIBack.Turnos.TurnoEntregaService>();
 builder.Services.AddScoped<APIBack.Turnos.ITurnoEntregaVarredura>(sp => sp.GetRequiredService<APIBack.Turnos.ITurnoEntregaService>());
 builder.Services.AddHostedService<APIBack.Turnos.TurnoEntregaWorker>();
+// Gestão > Testes: resultados dos testes no navegador (o plano fica no repositório do painel).
+builder.Services.AddScoped<APIBack.TestesNavegador.TesteResultadoStore>();
 builder.Services.AddScoped<IEstabelecimentoFaqService, EstabelecimentoFaqService>();
 builder.Services.AddScoped<ICardapioService, CardapioService>();
 builder.Services.AddScoped<ICardapioPedidoWebRepository, CardapioPedidoWebRepository>();

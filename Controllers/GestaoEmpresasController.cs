@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using APIBack.Atendimento;
 using APIBack.DTOs.Common;
 using APIBack.DTOs.Gestao;
 using APIBack.Service;
@@ -86,6 +87,12 @@ namespace APIBack.Controllers
                     request);
                 return StatusCode(StatusCodes.Status201Created, ApiResponse<GestaoEmpresaDto>.Ok(response));
             }
+            catch (WhatsappException ex)
+            {
+                // Bloco whatsapp da loja inicial (zippy/central): codigo estavel + como resolver + campo, como na rota de loja.
+                _logger.LogWarning("Falha de WhatsApp ao criar empresa. UserId={UserId} Codigo={Codigo}", CurrentUserId.Value, ex.Erro.Codigo);
+                return StatusCode(ex.Http, ApiResponse<object>.Fail(ex.Erro.Mensagem, ex.Erro.Codigo, ex.Erro.Detalhes));
+            }
             catch (RequestValidationException ex)
             {
                 _logger.LogWarning(
@@ -99,10 +106,28 @@ namespace APIBack.Controllers
             {
                 return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(ex.Message));
             }
+            catch (GestaoCriacaoException ex) when (ex.Duplicado)
+            {
+                _logger.LogWarning("Empresa duplicada ao criar. UserId={UserId} Etapa={Etapa} Constraint={Constraint}", CurrentUserId.Value, ex.Etapa, ex.Postgres?.ConstraintName);
+                return Conflict(ApiResponse<object>.Fail(ex.MensagemDuplicado(), "EMPRESA_DUPLICADA", ex.Detalhes));
+            }
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == Npgsql.PostgresErrorCodes.UniqueViolation)
+            {
+                _logger.LogWarning("Empresa duplicada ao criar. UserId={UserId} Constraint={Constraint}", CurrentUserId.Value, ex.ConstraintName);
+                return Conflict(ApiResponse<object>.Fail("Ja existe uma empresa com estes dados (CNPJ ou e-mail).", "EMPRESA_DUPLICADA"));
+            }
+            catch (GestaoCriacaoException ex)
+            {
+                // Nada foi gravado (uma transacao so): a etapa e o codigo do banco dizem o que corrigir.
+                _logger.LogError(ex, "Erro ao criar empresa de gestao para UserId={UserId} Etapa={Etapa} SqlState={SqlState}", CurrentUserId.Value, ex.Etapa, ex.Postgres?.SqlState);
+                return StatusCode(500, ApiResponse<object>.Fail(
+                    $"Erro ao criar empresa (etapa {ex.Etapa}). Nada foi gravado.", "EMPRESA_CRIACAO_FALHOU", ex.Detalhes));
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Erro ao criar empresa de gestao para UserId={UserId}", CurrentUserId.Value);
-                return StatusCode(500, ApiResponse<object>.Fail("Erro ao criar empresa."));
+                return StatusCode(500, ApiResponse<object>.Fail("Erro ao criar empresa: " + ex.Message, "EMPRESA_CRIACAO_FALHOU",
+                    new { etapa = "desconhecida", tipo = ex.GetType().Name }));
             }
         }
 

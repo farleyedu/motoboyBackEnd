@@ -472,7 +472,7 @@ SELECT
     COALESCE(dn.at_utc, p.entrega_manual_entregue_utc) AS CompletedAtUtc,
     dn.motoboy_id AS CompletedByMotoboyId,
     dn.motoboy_nome AS CompletedByMotoboyNome,
-    cn.at_utc AS CanceledAtUtc,
+    __CANCEL_AT__ AS CanceledAtUtc,
     __ENC_AT__ AS EncerradoEmUtc,
     COALESCE(pt.pending, FALSE) AS HasPendingTransfer,
     pt.to_nome AS PendingTransferToNome
@@ -520,6 +520,7 @@ LEFT JOIN LATERAL (
      ORDER BY c.canceled_at_utc DESC NULLS LAST
      LIMIT 1
 ) cn ON COALESCE(p.status_pedido, 1) = 4
+__CANCEL_JOIN__
 __ENC_JOIN__
 LEFT JOIN LATERAL (
     SELECT TRUE AS pending,
@@ -540,7 +541,7 @@ LEFT JOIN LATERAL (
    AND (
         COALESCE(p.status_pedido, 1) IN (1, 2, 5, 8)
         OR (COALESCE(p.status_pedido, 1) = 3 AND COALESCE(dn.at_utc, p.entrega_manual_entregue_utc) >= @WindowFromUtc)
-        OR (COALESCE(p.status_pedido, 1) = 4 AND cn.at_utc >= @WindowFromUtc)
+        OR (COALESCE(p.status_pedido, 1) = 4 AND __CANCEL_AT__ >= @WindowFromUtc)
         OR (COALESCE(p.status_pedido, 1) = 7 AND __ENC_AT__ >= @WindowFromUtc)
    )
 ORDER BY p.data_pedido DESC NULLS LAST, p.id DESC;";
@@ -560,7 +561,12 @@ WHERE e.id = @EstabelecimentoId;";
             // Dia operacional no fuso do Brasil (o servidor roda em UTC).
             const string metricsSql = @"
 SELECT
-    COUNT(*) FILTER (WHERE rs.stop_status = 'completed' AND rs.completed_at_utc >= @FromUtc AND rs.completed_at_utc < @ToUtc)::int AS DeliveredToday,
+    COUNT(*) FILTER (WHERE rs.stop_status = 'completed' AND rs.completed_at_utc >= @FromUtc AND rs.completed_at_utc < @ToUtc)::int
+      -- Saida manual da loja (sem motoboy cadastrado) tambem e entrega. Retirada no balcao nao entra: nunca saiu da loja.
+      + (SELECT COUNT(*)::int FROM pedido pm
+          WHERE pm.id_estabelecimento = @EstabelecimentoId AND pm.status_pedido = 3
+            AND pm.entrega_manual_saiu_utc IS NOT NULL
+            AND pm.entrega_manual_entregue_utc >= @FromUtc AND pm.entrega_manual_entregue_utc < @ToUtc) AS DeliveredToday,
     COUNT(*) FILTER (WHERE rs.stop_status = 'failed' AND rs.failed_at_utc >= @FromUtc AND rs.failed_at_utc < @ToUtc)::int AS FailedToday,
     AVG(EXTRACT(EPOCH FROM (rs.completed_at_utc - COALESCE(rs.started_at_utc, rs.assigned_at_utc))) / 60.0)
         FILTER (WHERE rs.stop_status = 'completed' AND rs.completed_at_utc >= @FromUtc AND rs.completed_at_utc < @ToUtc)::double precision AS AvgDeliveryMinutesToday,
@@ -602,6 +608,18 @@ SELECT rs.motoboy_id AS MotoboyId, COUNT(*)::int AS DeliveredToday
             pedidosSql = pedidosSql
                 .Replace("__ENC_AT__", encerramento ? "ec.at_utc" : "NULL::timestamptz")
                 .Replace("__ENC_JOIN__", encerramento ? EncerramentoJoinSql : string.Empty);
+            // Cancelado antes de ter parada de rota (nunca saiu da loja) so deixa rastro em pedido_evento: sem ele o cancelado do dia
+            // sumia do quadro e do contador.
+            var eventoCancelamento = await connection.ExecuteScalarAsync<bool>("SELECT to_regclass('pedido_evento') IS NOT NULL");
+            pedidosSql = pedidosSql
+                .Replace("__CANCEL_AT__", eventoCancelamento ? "COALESCE(cn.at_utc, cnev.at_utc)" : "cn.at_utc")
+                .Replace("__CANCEL_JOIN__", eventoCancelamento ? @"LEFT JOIN LATERAL (
+    SELECT ev.em AS at_utc
+      FROM pedido_evento ev
+     WHERE ev.pedido_id = p.id AND ev.id_estabelecimento = p.id_estabelecimento AND ev.tipo = 'cancelado'
+     ORDER BY ev.em DESC
+     LIMIT 1
+) cnev ON COALESCE(p.status_pedido, 1) = 4" : string.Empty);
             var pedidos = (await connection.QueryAsync<OrderMapRow>(
                     pedidosSql, new { EstabelecimentoId = estabelecimentoId, WindowFromUtc = windowFromUtc }))
                 .Select(ToOrderMapDto)

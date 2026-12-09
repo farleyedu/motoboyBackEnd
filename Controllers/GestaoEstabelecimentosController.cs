@@ -115,10 +115,27 @@ namespace APIBack.Controllers
                 _logger.LogWarning("Estabelecimento duplicado ao criar. UserId={UserId} Constraint={Constraint}", CurrentUserId.Value, ex.ConstraintName);
                 return Conflict(ApiResponse<object>.Fail("Ja existe um estabelecimento com estes dados (CNPJ ou identificador).", "ESTABELECIMENTO_DUPLICADO"));
             }
+            catch (GestaoCriacaoException ex) when (ex.Duplicado)
+            {
+                _logger.LogWarning("Estabelecimento duplicado ao criar. UserId={UserId} Etapa={Etapa} Constraint={Constraint}", CurrentUserId.Value, ex.Etapa, ex.Postgres?.ConstraintName);
+                return Conflict(ApiResponse<object>.Fail(ex.MensagemDuplicado(), "ESTABELECIMENTO_DUPLICADO", ex.Detalhes));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(ApiResponse<object>.Fail(ex.Message, "EMPRESA_NAO_ENCONTRADA"));
+            }
+            catch (GestaoCriacaoException ex)
+            {
+                // Nada foi gravado (uma transacao so): a etapa e o codigo do banco dizem o que corrigir.
+                _logger.LogError(ex, "Erro ao criar estabelecimento de gestao para UserId={UserId} Etapa={Etapa} SqlState={SqlState}", CurrentUserId.Value, ex.Etapa, ex.Postgres?.SqlState);
+                return StatusCode(500, ApiResponse<object>.Fail(
+                    $"Erro ao criar estabelecimento (etapa {ex.Etapa}). Nada foi gravado.", "ESTABELECIMENTO_CRIACAO_FALHOU", ex.Detalhes));
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Erro ao criar estabelecimento de gestao para UserId={UserId}", CurrentUserId.Value);
-                return StatusCode(500, ApiResponse<object>.Fail("Erro ao criar estabelecimento."));
+                return StatusCode(500, ApiResponse<object>.Fail("Erro ao criar estabelecimento: " + ex.Message, "ESTABELECIMENTO_CRIACAO_FALHOU",
+                    new { etapa = "desconhecida", tipo = ex.GetType().Name }));
             }
         }
 

@@ -54,6 +54,9 @@ namespace APIBack.Acompanhamento.Implantacao
         public DateOnly? PausaAte { get; set; }
         public string? PausaMotivo { get; set; }
         public string? DonoNome { get; set; }
+        /// <summary>Contato do lead (quem decide / oportunidade): sugere o usuario do dono (P7).</summary>
+        public string? ContatoNome { get; set; }
+        public string? ContatoWhatsapp { get; set; }
     }
 
     // ---- respostas
@@ -70,7 +73,10 @@ namespace APIBack.Acompanhamento.Implantacao
     public sealed record ImplantacaoDto(
         Guid AcompanhamentoId, Guid? OportunidadeId, Guid? EstabelecimentoId, string Fase, CaminhoDto Caminho, IReadOnlyList<ItemImplantacaoDto> Itens,
         int Feitos, int Obrigatorios, int Pendentes, string? ProximoItem, int? Dias, int MetaDias, int? ParadaHaDias, int FalhasNossas,
-        PausaImplantacaoDto? Pausa);
+        PausaImplantacaoDto? Pausa, ContatoLeadDto? Contato = null);
+
+    /// <summary>Quem fechou com a gente (do lead): sugestao para o usuario do dono. Nulo quando o lead nao tem.</summary>
+    public sealed record ContatoLeadDto(string? Nome, string? Whatsapp);
 
     public sealed record EtapaPedidoTesteDto(string Chave, DateTimeOffset? Em, bool Feita);
 

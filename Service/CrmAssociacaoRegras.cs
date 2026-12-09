@@ -60,12 +60,12 @@ namespace APIBack.Service
             {
                 return mesmoCnpj == null
                     ? null
-                    : $"Ja existe a empresa {mesmoCnpj.Nome} com este CNPJ. Confirme que e ela para ligar o contrato.";
+                    : $"Já existe a empresa {mesmoCnpj.Nome} com este CNPJ. Confirme que é ela para ligar o contrato, ou corrija o CNPJ.";
             }
 
             if (mesmoCnpj != null && mesmoCnpj.EmpresaId != empresaEscolhida.Value)
             {
-                return $"O CNPJ informado pertence a {mesmoCnpj.Nome}. Escolha essa empresa ou corrija o CNPJ.";
+                return $"O CNPJ informado pertence à {mesmoCnpj.Nome}. Escolha essa empresa ou corrija o CNPJ.";
             }
 
             return null;

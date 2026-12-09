@@ -244,7 +244,8 @@ DELETE FROM pedido_notificacao n USING pedido p
 
             var rows = await connection.QueryAsync<CandidateRow>($@"
 SELECT p.id AS PedidoId, p.id_estabelecimento AS EstabelecimentoId,
-       p.nome_cliente::text AS NomeCliente,
+       -- O pedido guarda o texto Cliente quando ninguem informou o nome: nesse caso vale o nome do cadastro.
+       COALESCE(CASE WHEN lower(btrim(p.nome_cliente::text)) NOT IN ('', 'cliente') THEN btrim(p.nome_cliente::text) END, NULLIF(btrim(cl.nome::text), '')) AS NomeCliente,
        CASE WHEN p.latitude::text ~ {Numeric} THEN p.latitude::text::DOUBLE PRECISION END AS DestLat,
        CASE WHEN p.longitude::text ~ {Numeric} THEN p.longitude::text::DOUBLE PRECISION END AS DestLon,
        COALESCE(m.id, 0) AS MotoboyId, COALESCE(m.nome::text, p.entregador_nome) AS MotoboyNome,
@@ -263,6 +264,7 @@ SELECT p.id AS PedidoId, p.id_estabelecimento AS EstabelecimentoId,
   FROM pedido p
   -- Sem motoboy = entrega manual (planos Partida e Rota): so o aviso de saida vale, sem link e sem o aviso de chegada.
   LEFT JOIN motoboy m ON m.id = p.motoboy_responsavel
+  LEFT JOIN clientes cl ON cl.id = p.cliente_id
   JOIN estabelecimentos e ON e.id = p.id_estabelecimento
   LEFT JOIN delivery_settings s ON s.estabelecimento_id = p.id_estabelecimento
   LEFT JOIN LATERAL (

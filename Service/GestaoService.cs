@@ -82,6 +82,11 @@ namespace APIBack.Service
                 ThrowIfValidationErrors(errors);
             }
 
+            // WhatsApp da loja inicial: mesmo bloco e mesmas regras da rota de loja (antes era ignorado aqui). Confere ANTES de criar.
+            var whatsapp = request.InitialEstablishment != null
+                ? await PrepararWhatsappAsync(userId, scope.IsSuperAdmin, request.InitialEstablishment.Whatsapp)
+                : null;
+
             // Toda empresa com loja nasce com gerente: o informado ou, sem ele, o padrao (gerente.<loja>@zippy.com). Tudo na mesma transacao.
             GestaoProvisionamentoResultado? provisionamento = null;
             Guid createdId;
@@ -91,6 +96,10 @@ namespace APIBack.Service
                 gerente = await MontarGerentePadraoAsync(userId, request.NomeFantasia, responsavel, podeCriar: true);
                 provisionamento = await _repository.CriarEmpresaComEstabelecimentoAsync(request, request.InitialEstablishment, gerente);
                 createdId = provisionamento.EmpresaId;
+                if (whatsapp != null)
+                {
+                    await CriarWhatsappDaLojaAsync(whatsapp, provisionamento.EstabelecimentoId, request.InitialEstablishment.NomeFantasia);
+                }
             }
             else
             {
@@ -1442,7 +1451,8 @@ namespace APIBack.Service
             if (bloco == null) return null;
 
             var modo = (bloco.Modo ?? string.Empty).Trim().ToLowerInvariant();
-            if (modo == "proprio_depois") return null;
+            // "proprio" e o valor que o painel mandava ate 09/12/2026 (P2): sinonimo de "proprio_depois".
+            if (modo is "proprio_depois" or "proprio") return null;
 
             if (modo != "zippy" && modo != "central")
             {

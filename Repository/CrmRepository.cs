@@ -1689,6 +1689,25 @@ RETURNING id;";
                 Slug = slug
             }, transaction);
 
+            // Dados do lead que a loja herda (P7/P11): o telefone do contato e o CNPJ informado no fechamento.
+            // A prontidao le estabelecimentos.cnpj_loja; sem isso a loja nascia pedindo um CNPJ que ja foi dado.
+            // So grava CNPJ com 14 digitos e que nenhuma outra loja use (nao briga com indice unico nem com outra loja).
+            var cnpjLoja = NormalizeDigits(command.Cnpj);
+            await connection.ExecuteAsync(@"
+UPDATE estabelecimentos e
+   SET telefone = COALESCE(NULLIF(e.telefone, ''), @Telefone),
+       cnpj_loja = CASE
+           WHEN NULLIF(e.cnpj_loja, '') IS NULL
+            AND @CnpjLoja IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM estabelecimentos o WHERE o.cnpj_loja = @CnpjLoja AND o.id <> e.id)
+           THEN @CnpjLoja ELSE e.cnpj_loja END
+ WHERE e.id = @Id;", new
+            {
+                Id = id,
+                Telefone = NormalizeNullable(command.Telefone),
+                CnpjLoja = cnpjLoja is { Length: 14 } ? cnpjLoja : null
+            }, transaction);
+
             // Loja do fechamento entra com o plano de teste padrao.
             await PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, id, ModosDoTeste.Padrao, null);
             return id;

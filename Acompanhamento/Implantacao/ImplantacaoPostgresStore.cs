@@ -56,6 +56,18 @@ SELECT MIN(em) FROM acompanhamento_historico WHERE acompanhamento_id = @Id AND t
                 fatos.PausaAte = pausa.Ate is { } ate ? DateOnly.FromDateTime(ate) : null;
                 fatos.PausaMotivo = pausa.Motivo;
             });
+            await Tentar(async () =>
+            {
+                // Contato do lead: quem decide (acompanhamento) ou o contato da oportunidade, e o telefone dela.
+                var c = await cx.QuerySingleOrDefaultAsync<(string? Nome, string? Whatsapp)>(Cmd(@"
+SELECT COALESCE(NULLIF(BTRIM(a.quem_decide), ''), NULLIF(BTRIM(o.nome_contato), '')),
+       NULLIF(BTRIM(o.telefone), '')
+  FROM acompanhamento a
+  LEFT JOIN crm_oportunidade o ON o.id = a.oportunidade_id
+ WHERE a.id = @Id;", new { estado.Id }, ct));
+                fatos.ContatoNome = c.Nome;
+                fatos.ContatoWhatsapp = c.Whatsapp;
+            });
 
             if (estado.EstabelecimentoId is not { } loja) return fatos;
             var p = new { Loja = loja, estado.Id, Desde = (fatos.Inicio ?? DateTimeOffset.UnixEpoch).UtcDateTime };

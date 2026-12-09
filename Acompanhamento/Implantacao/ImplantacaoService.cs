@@ -120,7 +120,8 @@ namespace APIBack.Acompanhamento.Implantacao
                 itens.FirstOrDefault(i => i.Obrigatorio && i.Estado == EstadosItem.Livre)?.Chave,
                 ImplantacaoRegras.Dias(fatos.Inicio, fatos.Fim, agora), ImplantacaoRegras.MetaDias, parada, fatos.FalhasNossas,
                 // Nada volta sozinho: a pausa aparece ate alguem retomar, mesmo com a data passada.
-                fatos.PausaAte is { } ate ? new PausaImplantacaoDto(ate, fatos.PausaMotivo, ate < hoje) : null);
+                fatos.PausaAte is { } ate ? new PausaImplantacaoDto(ate, fatos.PausaMotivo, ate < hoje) : null,
+                fatos.ContatoNome is null && fatos.ContatoWhatsapp is null ? null : new ContatoLeadDto(fatos.ContatoNome, fatos.ContatoWhatsapp));
         }
 
         // ---- loja e usuario
