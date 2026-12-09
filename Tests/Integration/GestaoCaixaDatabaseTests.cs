@@ -38,7 +38,8 @@ CREATE TABLE ifood_order_links(merchant_id uuid, external_order_id uuid, estabel
 CREATE TABLE ifood_order_snapshots(merchant_id uuid, external_order_id uuid, estabelecimento_id uuid, order_type text, order_amount numeric, pending_amount numeric);
 INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO usuario VALUES (7, 'Marina'), (8, 'Júlia do caixa');", new { loja });
                 foreach (var m in new[] { "20261105_01_gestao_fundacao.sql", "20261106_01_gestao_documentos.sql", "20261107_01_gestao_vinculos.sql",
-                             "20261110_01_gestao_caixa.sql", "20261118_01_gestao_caixa_correcoes.sql", "20261123_01_gestao_caixa_aprovacao.sql" })
+                             "20261110_01_gestao_caixa.sql", "20261118_01_gestao_caixa_correcoes.sql", "20261123_01_gestao_caixa_aprovacao.sql",
+                             "20261125_01_gestao_caixa_turnos.sql", "20261126_01_gestao_caixa_operacao.sql", "20261225_01_caixa_conferencia_digital.sql", "20261226_01_caixa_trocar_forma.sql" })
                     await c.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", m)));
             }
             var livro = new AcontecimentosService(fonte, Array.Empty<IAcontecimentoAssinante>(), NullLogger<AcontecimentosService>.Instance);
@@ -51,7 +52,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             Assert.Null(await caixa.CarregarDia(loja, hoje.AddDays(1), default));
             Assert.Equal("SEM_CAIXA", (await Assert.ThrowsAsync<GestaoException>(() => caixa.RegistrarMovimento(loja, 8, operador,
                 new MovimentoCaixaRequest("m0", hoje, MovimentoCaixa.Suprimento, 10, null, null), default))).Codigo);
-            Assert.Equal("CAMPO_INVALIDO", (await Assert.ThrowsAsync<GestaoException>(() =>
+            Assert.Equal("DIA_PASSADO", (await Assert.ThrowsAsync<GestaoException>(() =>
                 caixa.Abrir(loja, 8, operador, new AbrirCaixaRequest(hoje.AddDays(-1), 100), default))).Codigo);
 
             // A operadora abre com R$ 100 de fundo (o cofre completa a gaveta vazia).
@@ -126,7 +127,9 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             Assert.Equal((10m, -37m), (saldos["Gaveta do caixa"], saldos["Cofre"]));
             Assert.Equal("FECHADO", (await Assert.ThrowsAsync<GestaoException>(() => caixa.RegistrarMovimento(loja, 8, operador,
                 new MovimentoCaixaRequest("m7", hoje, MovimentoCaixa.Suprimento, 10, null, null), default))).Codigo);
-            Assert.Equal(2, await Scalar<int>(fonte, "SELECT count(*) FROM gestao_caixa_contagens"));
+            // 1 conferencia + o que cada fechar gravou (2 envios ao gerente e a aprovacao); o historico mostra so as conferencias.
+            Assert.Equal((1, 3), (await Scalar<int>(fonte, "SELECT count(*) FROM gestao_caixa_contagens WHERE etapa = 'conferencia'"),
+                await Scalar<int>(fonte, "SELECT count(*) FROM gestao_caixa_contagens WHERE etapa = 'fechamento'")));
 
             // Correção do gerente: os R$ 2 estavam na outra gaveta. Novo registro, o fechamento original fica.
             var corrigido = await caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(25, "Achei R$ 2 na outra gaveta"), default);
@@ -173,7 +176,8 @@ CREATE TABLE ifood_order_links(merchant_id uuid, external_order_id uuid, estabel
 CREATE TABLE ifood_order_snapshots(merchant_id uuid, external_order_id uuid, estabelecimento_id uuid, order_type text, order_amount numeric, pending_amount numeric);
 INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO usuario VALUES (7, 'Marina'), (8, 'Júlia do caixa');", new { loja });
                 foreach (var m in new[] { "20261105_01_gestao_fundacao.sql", "20261106_01_gestao_documentos.sql", "20261107_01_gestao_vinculos.sql",
-                             "20261109_01_gestao_equipe.sql", "20261110_01_gestao_caixa.sql", "20261118_01_gestao_caixa_correcoes.sql", "20261123_01_gestao_caixa_aprovacao.sql" })
+                             "20261109_01_gestao_equipe.sql", "20261110_01_gestao_caixa.sql", "20261118_01_gestao_caixa_correcoes.sql", "20261123_01_gestao_caixa_aprovacao.sql",
+                             "20261125_01_gestao_caixa_turnos.sql", "20261126_01_gestao_caixa_operacao.sql", "20261225_01_caixa_conferencia_digital.sql", "20261226_01_caixa_trocar_forma.sql" })
                     await c.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", m)));
             }
             var livro = new AcontecimentosService(fonte, Array.Empty<IAcontecimentoAssinante>(), NullLogger<AcontecimentosService>.Instance);

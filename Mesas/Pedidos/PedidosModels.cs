@@ -4,7 +4,7 @@ namespace APIBack.Mesas.Pedidos;
 
 /// <summary>Um item do lançamento. <c>Buscar</c>: o cliente escolheu buscar no balcão (vale se a loja deixa escolher).</summary>
 public sealed record ItemNovo(Guid? ProdutoId, decimal? Qtd, string? Obs, string? Alergia, Guid? ComandaId, IReadOnlyList<Guid>? ComandaIds,
-    bool? Buscar, bool? Extra);
+    bool? Buscar, bool? Extra, IReadOnlyList<Guid>? AdicionalIds = null);
 
 /// <summary><c>Origem</c>: só dono/gerente escolhem (<c>cliente</c> simula o pedido do celular; <c>balcao</c>); o resto vem do papel.</summary>
 public sealed record LancarPedidoRequest(Guid? Chave, Guid? MesaId, IReadOnlyList<ItemNovo>? Itens, bool? Rascunho, bool? SegurarPrincipal,
@@ -56,7 +56,7 @@ public sealed record CartaoCozinhaDto(string Id, Guid PedidoId, Guid MesaId, str
     int Esperado, string Cor, bool EsperandoEntrada, bool SegurarPrincipal, DateTime? SoltoEm, Guid? GarcomId, string? GarcomNome,
     int? AvisadoMin, IReadOnlyList<RecadoDto> Recados, bool SemPainel);
 public sealed record EstacaoResumoDto(string EstacaoId, int ParaFazer, int Atrasados, bool Painel, string? Via, int Esperado);
-public sealed record CozinhaDto(IReadOnlyList<CartaoCozinhaDto> Cartoes, IReadOnlyList<EstacaoResumoDto> Estacoes, DateTime Agora);
+public sealed record CozinhaDto(IReadOnlyList<CartaoCozinhaDto> Cartoes, IReadOnlyList<EstacaoResumoDto> Estacoes, DateTime Agora, bool CozinhaMarcaSaida = false);
 public sealed record TotalItemDto(Guid ProdutoId, string Nome, decimal Qtd, IReadOnlyList<Guid> PedidoIds);
 public sealed record ParaLevarDto(Guid ItemId, Guid PedidoId, Guid MesaId, string MesaNumero, string Nome, string? Foto, decimal Qtd,
     Guid? GarcomId, DateTime? Desde, DateTime? PegouEm, string? PegouNome, string Estado);

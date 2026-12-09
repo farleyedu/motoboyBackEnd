@@ -10,7 +10,7 @@ namespace APIBack.Mesas.Garcom;
 
 public sealed record GarcomCategoriaDto(Guid Id, string Nome, string? Emoji, string? Foto, string Tipo, bool Bebida);
 /// <summary><c>Preco</c> maior que zero é adicional pago: o item da mesa ainda não soma adicional, então o app não deixa escolher.</summary>
-public sealed record GarcomOpcaoDto(string Nome, decimal Preco);
+public sealed record GarcomOpcaoDto(Guid Id, string Nome, decimal Preco);
 public sealed record GarcomGrupoDto(Guid Id, string Nome, int Min, int Max, IReadOnlyList<GarcomOpcaoDto> Opcoes);
 public sealed record GarcomProdutoDto(Guid Id, Guid CategoriaId, string Nome, string? Descricao, string? Foto, decimal Preco, bool Acabou,
     decimal PedidosHoje, Guid? Combina, IReadOnlyList<GarcomGrupoDto> Grupos);
@@ -20,7 +20,7 @@ public sealed record GarcomCardapioDto(IReadOnlyList<GarcomCategoriaDto> Categor
 public sealed record GarcomItemDto(Guid Id, Guid PedidoId, Guid ProdutoId, string Nome, string? Foto, decimal Qtd, decimal Preco, string Estado,
     string EstacaoId, string? Obs, string? Alergia, IReadOnlyList<Guid> ComandaIds, string TipoPrato, bool Bebida, int Refazer, string? MotivoVoltou,
     bool EsperandoGerente, bool EsperandoEntrada, bool SemPainel, bool Cortesia, string? QuemLeva, DateTime PedidoEm, DateTime? TPronto,
-    DateTime? PegouEm, string? PegouNome);
+    DateTime? PegouEm, string? PegouNome, IReadOnlyList<Guid> AdicionalIds);
 public sealed record GarcomMesaItensDto(Guid MesaId, Guid? SessaoId, IReadOnlyList<GarcomItemDto> Itens, DateTime Agora);
 
 public static class GarcomCardapioRegras
@@ -66,6 +66,7 @@ public sealed class GarcomCardapioService(NpgsqlDataSource source)
         public string Grupo { get; set; } = "";
         public int Min { get; set; }
         public int Max { get; set; }
+        public Guid Id { get; set; }
         public string Nome { get; set; } = "";
         public decimal Preco { get; set; }
     }
@@ -82,6 +83,7 @@ public sealed class GarcomCardapioService(NpgsqlDataSource source)
         public string EstacaoId { get; set; } = "";
         public string? Obs { get; set; }
         public string? Alergia { get; set; }
+        public string? Adicionais { get; set; }
         public Guid[] ComandaIds { get; set; } = Array.Empty<Guid>();
         public string TipoPrato { get; set; } = "outro";
         public string? Slug { get; set; }
@@ -117,7 +119,7 @@ public sealed class GarcomCardapioService(NpgsqlDataSource source)
              ORDER BY p.ordem, p.nome
             """, args))).ToList();
         var opcoes = (await c.QueryAsync<OpcaoRow>(Sql("""
-            SELECT pg.id_produto AS produto_id, g.id AS grupo_id, g.nome AS grupo, g.min_selecionados AS min, g.max_selecionados AS max, i.nome, i.preco
+            SELECT pg.id_produto AS produto_id, g.id AS grupo_id, g.nome AS grupo, g.min_selecionados AS min, g.max_selecionados AS max, i.id, i.nome, i.preco
               FROM cardapio_produto_grupo pg
               JOIN cardapio_grupo_adicional g ON g.id = pg.id_grupo AND g.ativo AND g.deleted_at IS NULL
               JOIN cardapio_grupo_adicional_item i ON i.id_grupo = g.id AND i.ativo
@@ -146,7 +148,7 @@ public sealed class GarcomCardapioService(NpgsqlDataSource source)
             produtos.Where(p => ids.Contains(p.CategoriaId)).Select(p => new GarcomProdutoDto(p.Id, p.CategoriaId, p.Nome, p.Descricao, p.Foto, p.Preco,
                 !p.Disponivel || esgotados.Contains(p.Id.ToString()), hoje.GetValueOrDefault(p.Id), combina.TryGetValue(p.Id, out var com) ? com : null,
                 opcoes[p.Id].GroupBy(o => o.GrupoId).Select(g => new GarcomGrupoDto(g.Key, g.First().Grupo, g.First().Min, g.First().Max,
-                    g.Select(o => new GarcomOpcaoDto(o.Nome, o.Preco)).ToList())).ToList())).ToList(),
+                    g.Select(o => new GarcomOpcaoDto(o.Id, o.Nome, o.Preco)).ToList())).ToList())).ToList(),
             GarcomCardapioRegras.Autonomia(cfg));
     }
 
@@ -163,7 +165,7 @@ public sealed class GarcomCardapioService(NpgsqlDataSource source)
         if (mesa[0].SessaoId is not Guid sessaoId) return new(mesaId, null, Array.Empty<GarcomItemDto>(), agora);
         var cfg = await Config(c, ctx.Loja, ct);
         var itens = await c.QueryAsync<ItemRow>(Sql("""
-            SELECT i.id, i.pedido_id, i.produto_id, i.nome, i.foto_url AS foto, i.qtd, i.preco, i.estado, i.estacao_id, i.obs, i.alergia,
+            SELECT i.id, i.pedido_id, i.produto_id, i.nome, i.foto_url AS foto, i.qtd, i.preco, i.estado, i.estacao_id, i.obs, i.alergia, i.adicionais::text AS adicionais,
                    ARRAY(SELECT ip.comanda_id FROM mesa_item_parte ip WHERE ip.item_id = i.id ORDER BY ip.percentual DESC, ip.comanda_id) AS comanda_ids,
                    i.tipo_prato, cat.slug, i.refazer::int AS refazer, i.motivo, i.cortesia IS NOT NULL AS cortesia, i.quem_leva,
                    EXISTS (SELECT 1 FROM mesa_solicitacao so WHERE so.item_id = i.id AND so.estado = 'pendente') AS esperando_gerente,
@@ -181,7 +183,7 @@ public sealed class GarcomCardapioService(NpgsqlDataSource source)
         return new(mesaId, sessaoId, itens.Select(i => new GarcomItemDto(i.Id, i.PedidoId, i.ProdutoId, i.Nome, i.Foto, i.Qtd, i.Preco, i.Estado,
             i.EstacaoId, i.Obs, i.Alergia, i.ComandaIds, i.TipoPrato, GarcomCardapioRegras.EhBebida(i.Slug, i.EstacaoId), i.Refazer,
             i.Refazer > 0 ? i.Motivo : null, i.EsperandoGerente, i.EsperandoEntrada, !PedidosRegras.TemPainel(cfg, i.EstacaoId), i.Cortesia,
-            i.QuemLeva, i.PedidoEm, i.TPronto, i.PegouEm, i.PegouNome)).ToList(), agora);
+            i.QuemLeva, i.PedidoEm, i.TPronto, i.PegouEm, i.PegouNome, PedidosAdicionais.Ler(i.Adicionais).Select(a => a.Id).ToList())).ToList(), agora);
     }
 
     private static async Task<JsonObject> Config(NpgsqlConnection c, Guid loja, CancellationToken ct)

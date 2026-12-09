@@ -141,6 +141,25 @@ public static class PedidosRegras
         : j.TryGetValue<string>(out var s) ? s is "cliente" or "balcao" ? "cliente" : s == "garcom" ? "garcom" : null : null
         : null;
 
+    // ---------- saída marcada pela cozinha ----------
+
+    /// <summary>A conta da cozinha só marca que o prato saiu onde o cliente também busca, ou quando não há garçom trabalhando
+    /// (<see cref="SqlGarcomNoSalao"/>). Nos outros casos quem marca é o garçom.</summary>
+    public static bool CozinhaMarcaSaida(JsonObject cfg, bool garcomNoSalao)
+    {
+        if (!garcomNoSalao) return true;
+        var r = MesasConfigRegras.Ler(cfg, "retirada") as JsonObject ?? new JsonObject();
+        return (Texto(r["modo"]) ?? "garcom") != "garcom" || r["clienteEscolhe"] is JsonValue v && v.TryGetValue<bool>(out var escolhe) && escolhe;
+    }
+
+    /// <summary>Garçom com ponto aberto e fora de pausa na loja <c>@loja</c>.</summary>
+    public const string SqlGarcomNoSalao = """
+        SELECT EXISTS (SELECT 1 FROM gestao_ponto po
+          JOIN gestao_pessoas g ON g.id = po.pessoa_id
+         WHERE po.estabelecimento_id = @loja AND po.saida IS NULL AND g.ativo AND g.funcao_codigo IN ('garcom', 'gerente_salao')
+           AND NOT EXISTS (SELECT 1 FROM gestao_ponto_pausa pa WHERE pa.ponto_id = po.id AND pa.fim IS NULL))
+        """;
+
     // ---------- autonomia (chaves do §5) ----------
 
     public static string ChaveEditar(string estado) => AntesDaCozinha.Contains(estado) ? "editarAntes" : "itemDepois";

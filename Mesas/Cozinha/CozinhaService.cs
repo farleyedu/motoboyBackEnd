@@ -171,7 +171,9 @@ public sealed class CozinhaService(NpgsqlDataSource source)
             """, new { pedidos }, cancellationToken: ct)))
             .GroupBy(r => r.PedidoId).ToDictionary(g => g.Key, g => g.Select(r => new RecadoDto(r.Tipo, r.Texto, r.Para, r.Nome, r.Quando)).ToList());
         var cartoes = CozinhaRegras.Cartoes(linhas, estacao, agora, cfg, recados);
-        return new CozinhaDto(cartoes, Estacoes(cfg, linhas, agora), agora);
+        var saida = ctx.Papel == MesasPermissoes.PapelCozinha && PedidosRegras.CozinhaMarcaSaida(cfg,
+            await c.ExecuteScalarAsync<bool>(new CommandDefinition(PedidosRegras.SqlGarcomNoSalao, new { loja = ctx.Loja }, cancellationToken: ct)));
+        return new CozinhaDto(cartoes, Estacoes(cfg, linhas, agora), agora, saida);
     }
 
     public async Task<IReadOnlyList<TotalItemDto>> TotalAsync(MesasContexto ctx, string? estacao, CancellationToken ct)

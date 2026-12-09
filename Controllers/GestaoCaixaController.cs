@@ -124,6 +124,11 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
     public Task<IActionResult> Decisao(Guid id, [FromBody] DecisaoRequest? req, CancellationToken ct) => Run(true, async (loja, usuario, acesso) =>
         await service.Decidir(loja, usuario, acesso, id, req ?? throw Vazio(), ct));
 
+    /// <summary>Linha lançada em Pix, débito ou crédito errado. Gerente troca na hora (200); operador só pede (202).</summary>
+    [HttpPost("dias/{dia}/trocar-forma")]
+    public Task<IActionResult> TrocarForma(DateOnly dia, [FromBody] TrocarFormaRequest? req, CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>
+        await service.TrocarForma(loja, usuario, acesso, dia, req ?? throw Vazio(), ct));
+
     /// <summary>Gerente corrige na hora (200). Operador só cria o pedido (202), sem mexer em dinheiro.</summary>
     [HttpPost("dias/{dia}/corrigir-fundo")]
     public Task<IActionResult> CorrigirFundo(DateOnly dia, [FromBody] CorrigirFundoRequest? req, CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>

@@ -33,8 +33,27 @@ public interface ISessaoService
 /// liberar e chamados. Toda mudança trava <c>mesa_estado</c>, confere a versão onde o contrato pede, sobe a versão de todas as mesas
 /// tocadas e grava uma linha em <c>mesa_evento</c> com quem fez. Dinheiro (saldo ao encerrar) é do P14, pelos ganchos.
 /// </summary>
-public sealed class SessaoService(MesasComandos comandos, IEnumerable<IMesasSessaoGancho> ganchos) : ISessaoService
+public sealed class SessaoService(MesasComandos comandos, IEnumerable<IMesasSessaoGancho> ganchos) : ISessaoService, IMesasAcaoExecutor
 {
+    // ---------------------------------------------------------------- autorização (o gerente aprovou)
+
+    public bool Atende(string comando) => comando is "sentar" or "trocarLugares" or "transferirMesa" or "juntarMesas" or "separarMesas";
+
+    public async Task<object> Executar(MesasContexto ctx, string comando, System.Text.Json.JsonElement corpo, Guid chave, CancellationToken ct)
+    {
+        T Ler<T>() => System.Text.Json.JsonSerializer.Deserialize<T>(corpo.GetRawText(), MesasComandos.Json)
+            ?? throw MesasException.Validacao("Pedido de autorização inválido.");
+        return comando switch
+        {
+            "sentar" => await SentarAsync(ctx, Ler<SentarRequest>() with { Chave = chave }, ct),
+            "trocarLugares" => await TrocarLugaresAsync(ctx, Ler<TrocarLugaresRequest>() with { Chave = chave }, ct),
+            "transferirMesa" => await TransferirMesaAsync(ctx, Ler<TransferirMesaRequest>() with { Chave = chave }, ct),
+            "juntarMesas" => await JuntarMesasAsync(ctx, Ler<JuntarMesasRequest>() with { Chave = chave }, ct),
+            "separarMesas" => await SepararMesasAsync(ctx, Ler<MesaRequest>() with { Chave = chave }, ct),
+            _ => throw MesasException.Validacao("Comando desconhecido.")
+        };
+    }
+
     private sealed class SessaoRow
     {
         public Guid Id { get; set; }

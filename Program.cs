@@ -238,6 +238,9 @@ builder.Services.AddHostedService<APIBack.Mesas.Sessao.MesaComandoLimpezaWorker>
 builder.Services.AddSingleton<APIBack.Mesas.Pedidos.ICozinhaTempoReal, APIBack.Mesas.Pedidos.CozinhaTempoReal>();
 builder.Services.AddScoped<APIBack.Mesas.Pedidos.PedidosService>();
 builder.Services.AddScoped<APIBack.Mesas.Nucleo.IMesasAcaoExecutor>(sp => sp.GetRequiredService<APIBack.Mesas.Pedidos.PedidosService>());
+// Mesas: o gerente responde o que o garcom pediu (/api/v2/mesas/sessoes/autorizacoes e /responder-autorizacao).
+builder.Services.AddScoped<APIBack.Mesas.Nucleo.IMesasAcaoExecutor>(sp => (APIBack.Mesas.Sessao.SessaoService)sp.GetRequiredService<APIBack.Mesas.Sessao.ISessaoService>());
+builder.Services.AddScoped<APIBack.Mesas.Sessao.AutorizacaoService>();
 builder.Services.AddScoped<APIBack.Mesas.Pedidos.CozinhaService>();
 builder.Services.AddScoped<APIBack.Mesas.Pedidos.PedidosSistema>();
 builder.Services.AddScoped<APIBack.Mesas.Sessao.IMesasSessaoGancho, APIBack.Mesas.Pedidos.PedidosSessaoGancho>();

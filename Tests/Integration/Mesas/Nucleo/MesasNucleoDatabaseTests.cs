@@ -35,6 +35,15 @@ public sealed class MesasNucleoDatabaseTests
         Assert.NotNull(bruno.PessoaId);
 
         Assert.Empty(await service.MinhasFuncoesAsync(99, default));
+
+        await db.Execute("""
+            INSERT INTO usuario_empresas VALUES (30, 1, 'dono', TRUE);
+            INSERT INTO usuario_estabelecimentos VALUES (40, @A, 'gerente_estabelecimento', TRUE, 'ativo');
+            """, new { db.A });
+        var dono = await service.MinhasFuncoesAsync(30, default);
+        Assert.Equal(2, dono.Count);
+        Assert.All(dono, l => Assert.Equal(new[] { "dono" }, l.Funcoes));
+        Assert.Equal(new[] { "gerente" }, Assert.Single(await service.MinhasFuncoesAsync(40, default)).Funcoes);
     }
 
     [DeliveryDatabaseFact]
@@ -124,7 +133,9 @@ public sealed class MesasNucleoDatabaseTests
             // Só o que a migração e o serviço tocam; gestao_pessoas no formato de 20261109_01 (colunas usadas aqui).
             await db.Execute("""
                 CREATE TYPE modulo_enum AS ENUM ('GERAL','PEDIDOS','MESAS');
-                CREATE TABLE estabelecimentos (id uuid PRIMARY KEY, nome_fantasia text, situacao_comercial text, modulos_ativos modulo_enum[]);
+                CREATE TABLE estabelecimentos (id uuid PRIMARY KEY, nome_fantasia text, situacao_comercial text, modulos_ativos modulo_enum[], id_empresa int);
+                CREATE TABLE usuario_empresas (id_usuario int, id_empresa int, tipo_acesso text, ativo bool);
+                CREATE TABLE usuario_estabelecimentos (id_usuario int, id_estabelecimento uuid, tipo_acesso text, ativo bool, status text);
                 CREATE TABLE usuario (id integer PRIMARY KEY, nome text);
                 CREATE TABLE motoboy (id int PRIMARY KEY, id_usuario int, canonical_motoboy_id int);
                 CREATE TABLE motoboy_estabelecimento (motoboy_id int, estabelecimento_id uuid, ativo bool);
@@ -135,7 +146,7 @@ public sealed class MesasNucleoDatabaseTests
                   atualizado_por integer, atualizado_em timestamptz NOT NULL DEFAULT now());
                 CREATE FUNCTION gestao_bloqueia_alteracao() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN RAISE EXCEPTION 'imutavel'; END $$;
-                INSERT INTO estabelecimentos VALUES (@A, 'Loja A', 'ativo', '{PEDIDOS,MESAS}'), (@B, 'Loja B', 'ativo', '{PEDIDOS}');
+                INSERT INTO estabelecimentos VALUES (@A, 'Loja A', 'ativo', '{PEDIDOS,MESAS}', 1), (@B, 'Loja B', 'ativo', '{PEDIDOS}', 1);
                 INSERT INTO usuario VALUES (10, 'Ana'), (20, 'Bruno');
                 """, new { db.A, db.B });
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261203_03_mesas_nucleo.sql")));

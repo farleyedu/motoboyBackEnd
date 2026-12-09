@@ -150,7 +150,7 @@ public static class SessaoRegras
 
     private static readonly IReadOnlyDictionary<string, string> Rotulos = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["abrirMesa"] = "Abriu a mesa", ["incluirPessoa"] = "Incluiu cliente", ["sentar"] = "Escolheu cadeira",
+        ["abrirMesa"] = "Abriu a mesa", ["autorizar"] = "Autorizou", ["negarAutorizacao"] = "Negou o pedido", ["incluirPessoa"] = "Incluiu cliente", ["sentar"] = "Escolheu cadeira",
         ["trocarAssento"] = "Trocou de cadeira", ["trocarLugares"] = "Trocou lugares", ["marcarAlergia"] = "Anotou alergia",
         ["anotarMesa"] = "Anotou na mesa", ["chamarGarcom"] = "Chamou o garçom", ["caminhoChamado"] = "Foi atender chamado",
         ["passarChamado"] = "Passou chamado", ["atenderChamado"] = "Atendeu chamado", ["pedirConta"] = "Pediu a conta",

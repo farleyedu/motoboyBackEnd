@@ -47,7 +47,8 @@ CREATE TABLE ifood_order_links(merchant_id uuid, external_order_id uuid, estabel
 CREATE TABLE ifood_order_snapshots(merchant_id uuid, external_order_id uuid, estabelecimento_id uuid, order_type text, order_amount numeric, pending_amount numeric);
 INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO usuario VALUES (7, 'Marina'), (8, 'Júlia do caixa');", new { loja });
                 foreach (var m in new[] { "20261105_01_gestao_fundacao.sql", "20261106_01_gestao_documentos.sql", "20261107_01_gestao_vinculos.sql",
-                             "20261110_01_gestao_caixa.sql", "20261118_01_gestao_caixa_correcoes.sql", "20261123_01_gestao_caixa_aprovacao.sql" })
+                             "20261110_01_gestao_caixa.sql", "20261118_01_gestao_caixa_correcoes.sql", "20261123_01_gestao_caixa_aprovacao.sql",
+                             "20261125_01_gestao_caixa_turnos.sql", "20261126_01_gestao_caixa_operacao.sql", "20261225_01_caixa_conferencia_digital.sql", "20261226_01_caixa_trocar_forma.sql" })
                     await c.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", m)));
             }
             var livro = new AcontecimentosService(fonte, Array.Empty<IAcontecimentoAssinante>(), NullLogger<AcontecimentosService>.Instance);
@@ -231,7 +232,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         await using var a = await Ambiente.Criar();
         await a.Abrir(100);
         await a.Mover("m1", MovimentoCaixa.Sangria, 70);
-        Assert.Equal((30m, -100m), (await a.SaldoGaveta(), await a.SaldoCofre()));
+        Assert.Equal((30m, -30m), (await a.SaldoGaveta(), await a.SaldoCofre()));
 
         // Operador pede 100 → 120; o dinheiro não se move.
         var resposta = await a.Caixa.CorrigirFundo(a.Loja, 8, a.Operador, a.Hoje, new("f1", 100, 120, "Contei errado na abertura"), default);
@@ -251,7 +252,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         Assert.Equal(120m, dia.Fita.First(l => l.Tipo == "abre").Valor);
         Assert.Equal(new[] { "abre", "sang" }, dia.Fita.Select(l => l.Tipo)); // não vira sangria/suprimento
         // Gaveta = fundo efetivo − movimentos; o cofre cobriu a diferença. O fundo original no banco não mudou.
-        Assert.Equal((50m, -120m), (await a.SaldoGaveta(), await a.SaldoCofre()));
+        Assert.Equal((50m, -50m), (await a.SaldoGaveta(), await a.SaldoCofre()));
         Assert.Equal(dia.Fundo - 70m, await a.SaldoGaveta());
         Assert.Equal(100m, await a.Scalar<decimal>("SELECT fundo FROM gestao_caixa_dias"));
         Assert.Equal(1, await a.Scalar<int>($"SELECT count(*) FROM gestao_acontecimentos WHERE tipo = '{CaixaService.TipoCorrecaoFundo}'"));
@@ -260,7 +261,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         var f5 = await a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f5", 120, 90, "Era 90"), default);
         Assert.True(f5.Efetivada);
         await a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f5", 120, 90, "Era 90"), default);
-        Assert.Equal((20m, -90m, 90m), (await a.SaldoGaveta(), await a.SaldoCofre(), f5.Dia!.Fundo));
+        Assert.Equal((20m, -20m, 90m), (await a.SaldoGaveta(), await a.SaldoCofre(), f5.Dia!.Fundo));
         Assert.Equal(2, f5.Dia.CorrecoesFundo!.Count);
         Assert.Equal("CONFLITO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f6", 120, 100, "tela velha"), default)));
         Assert.Equal("CAMPO_INVALIDO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f7", 90, 90, "igual"), default)));
