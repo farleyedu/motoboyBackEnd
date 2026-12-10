@@ -96,35 +96,58 @@ SELECT pl.ref, pl.id AS loja, k, pr.id AS produto, pr.nome, pr.preco, 1 + (pl.h 
   FROM plano pl CROSS JOIN LATERAL generate_series(1, 1 + pl.h % 3) k
   JOIN prod pr ON pr.loja = pl.id AND pr.n = 1 + (pl.h / k + k * 5) % pr.total;
 
-INSERT INTO pedido (id_estabelecimento, status_pedido, motoboy_responsavel, nome_cliente, telefone_cliente, endereco_entrega, entrega_rua,
-  entrega_numero, entrega_bairro, region, entrega_cidade, entrega_estado, entrega_cep, latitude, longitude, value, subtotal, taxa_entrega, desconto,
-  tipo_pagamento, status_pagamento, observacoes, codigo_entrega, data_pedido, horario_pedido, previsao_entrega, horario_saida, horario_entrega,
-  origem, origem_ref, cliente_id, modalidade, dia_operacional, created_at, updated_at)
-SELECT pl.id, pl.status,
-       CASE WHEN pl.delivery AND pl.status IN (2,3,5) THEN (SELECT mb.id FROM mb WHERE mb.loja = pl.id AND mb.n = 1 + pl.h % mb.total) END,
-       c.nome, c.tel,
-       CASE WHEN pl.delivery THEN 'Rua das Palmeiras, ' || (10 + pl.h % 900) || ' - Centro, Uberlândia' END,
-       CASE WHEN pl.delivery THEN 'Rua das Palmeiras' END, CASE WHEN pl.delivery THEN (10 + pl.h % 900)::text END,
-       CASE WHEN pl.delivery THEN 'Centro' END, CASE WHEN pl.delivery THEN 'Centro' END,
-       CASE WHEN pl.delivery THEN 'Uberlândia' END, CASE WHEN pl.delivery THEN 'MG' END, CASE WHEN pl.delivery THEN '38400000' END,
-       CASE WHEN pl.delivery THEN (pl.latitude + (pl.h % 41 - 20) * 0.001)::numeric(10,6)::text END,
-       CASE WHEN pl.delivery THEN (pl.longitude + (pl.h / 41 % 41 - 20) * 0.001)::numeric(10,6)::text END,
-       (s.sub + CASE WHEN pl.delivery THEN 6 ELSE 0 END)::numeric(12,2)::text, s.sub, CASE WHEN pl.delivery THEN 6 ELSE 0 END, 0,
-       (ARRAY['Dinheiro','Pix','Cartão de débito','Cartão de crédito'])[1 + pl.h % 4],
-       CASE WHEN pl.status = 3 THEN 'pago' ELSE 'pendente' END,
-       CASE WHEN pl.h % 13 = 0 THEN 'Sem cebola, por favor.' END,
-       lpad((pl.h % 10000)::text, 4, '0'),
-       to_char(pl.quando, 'YYYY-MM-DD HH24:MI:SS'), to_char(pl.quando, 'YYYY-MM-DD HH24:MI:SS'),
-       to_char(pl.quando + interval '45 min', 'YYYY-MM-DD HH24:MI:SS'),
-       CASE WHEN pl.status IN (2,3) AND pl.delivery THEN to_char(pl.quando + interval '20 min', 'YYYY-MM-DD HH24:MI:SS') END,
-       CASE WHEN pl.status = 3 THEN to_char(pl.quando + make_interval(mins => 30 + pl.h % 40), 'YYYY-MM-DD HH24:MI:SS') END,
-       CASE WHEN pl.h % 4 = 0 THEN 'cardapio_web' ELSE 'atendente' END, pl.ref, c.id,
-       CASE WHEN pl.delivery THEN 'delivery' ELSE 'retirada' END,
-       CASE WHEN pl.h % 240 < 75 AND pl.d = 0 THEN pl.quando::date ELSE pl.dia END,
-       pl.quando AT TIME ZONE 'America/Sao_Paulo', now()
+-- A tabela pedido é anterior às migrations e o tipo das colunas de horário, valor e coordenada varia de banco para banco:
+-- jsonb_populate_record converte cada valor para o tipo real da coluna.
+INSERT INTO pedido (id_estabelecimento, status_pedido, motoboy_responsavel, nome_cliente, telefone_cliente, endereco_entrega, entrega_rua, entrega_numero,
+  entrega_bairro, region, entrega_cidade, entrega_estado, entrega_cep, latitude, longitude, value,
+  subtotal, taxa_entrega, desconto, tipo_pagamento, status_pagamento, observacoes, codigo_entrega, data_pedido,
+  horario_pedido, previsao_entrega, horario_saida, horario_entrega, origem, origem_ref, cliente_id, modalidade,
+  dia_operacional)
+SELECT r.id_estabelecimento, r.status_pedido, r.motoboy_responsavel, r.nome_cliente, r.telefone_cliente, r.endereco_entrega, r.entrega_rua, r.entrega_numero,
+  r.entrega_bairro, r.region, r.entrega_cidade, r.entrega_estado, r.entrega_cep, r.latitude, r.longitude, r.value,
+  r.subtotal, r.taxa_entrega, r.desconto, r.tipo_pagamento, r.status_pagamento, r.observacoes, r.codigo_entrega, r.data_pedido,
+  r.horario_pedido, r.previsao_entrega, r.horario_saida, r.horario_entrega, r.origem, r.origem_ref, r.cliente_id, r.modalidade,
+  r.dia_operacional
   FROM plano pl
   JOIN (SELECT ref, sum(preco * qtd) AS sub FROM item GROUP BY ref) s ON s.ref = pl.ref
-  JOIN cli c ON c.loja = pl.id AND c.n = 1 + (pl.h / 3) % c.total;
+  JOIN cli c ON c.loja = pl.id AND c.n = 1 + (pl.h / 3) % c.total
+  CROSS JOIN LATERAL jsonb_populate_record(NULL::pedido,
+    jsonb_build_object(
+      'id_estabelecimento', pl.id,
+      'status_pedido', pl.status,
+      'motoboy_responsavel', CASE WHEN pl.delivery AND pl.status IN (2,3,5) THEN (SELECT mb.id FROM mb WHERE mb.loja = pl.id AND mb.n = 1 + pl.h % mb.total) END,
+      'nome_cliente', c.nome,
+      'telefone_cliente', c.tel,
+      'endereco_entrega', CASE WHEN pl.delivery THEN 'Rua das Palmeiras, ' || (10 + pl.h % 900) || ' - Centro, Uberlândia' END,
+      'entrega_rua', CASE WHEN pl.delivery THEN 'Rua das Palmeiras' END,
+      'entrega_numero', CASE WHEN pl.delivery THEN (10 + pl.h % 900)::text END,
+      'entrega_bairro', CASE WHEN pl.delivery THEN 'Centro' END,
+      'region', CASE WHEN pl.delivery THEN 'Centro' END,
+      'entrega_cidade', CASE WHEN pl.delivery THEN 'Uberlândia' END,
+      'entrega_estado', CASE WHEN pl.delivery THEN 'MG' END) ||
+    jsonb_build_object(
+      'entrega_cep', CASE WHEN pl.delivery THEN '38400000' END,
+      'latitude', CASE WHEN pl.delivery THEN (pl.latitude + (pl.h % 41 - 20) * 0.001)::numeric(10,6)::text END,
+      'longitude', CASE WHEN pl.delivery THEN (pl.longitude + (pl.h / 41 % 41 - 20) * 0.001)::numeric(10,6)::text END,
+      'value', (s.sub + CASE WHEN pl.delivery THEN 6 ELSE 0 END)::numeric(12,2)::text,
+      'subtotal', s.sub,
+      'taxa_entrega', CASE WHEN pl.delivery THEN 6 ELSE 0 END,
+      'desconto', 0,
+      'tipo_pagamento', (ARRAY['Dinheiro','Pix','Cartão de débito','Cartão de crédito'])[1 + pl.h % 4],
+      'status_pagamento', CASE WHEN pl.status = 3 THEN 'pago' ELSE 'pendente' END,
+      'observacoes', CASE WHEN pl.h % 13 = 0 THEN 'Sem cebola, por favor.' END,
+      'codigo_entrega', lpad((pl.h % 10000)::text, 4, '0'),
+      'data_pedido', to_char(pl.quando, 'YYYY-MM-DD HH24:MI:SS')) ||
+    jsonb_build_object(
+      'horario_pedido', to_char(pl.quando, 'YYYY-MM-DD HH24:MI:SS'),
+      'previsao_entrega', to_char(pl.quando + interval '45 min', 'YYYY-MM-DD HH24:MI:SS'),
+      'horario_saida', CASE WHEN pl.status IN (2,3) AND pl.delivery THEN to_char(pl.quando + interval '20 min', 'YYYY-MM-DD HH24:MI:SS') END,
+      'horario_entrega', CASE WHEN pl.status = 3 THEN to_char(pl.quando + make_interval(mins => 30 + pl.h % 40), 'YYYY-MM-DD HH24:MI:SS') END,
+      'origem', CASE WHEN pl.h % 4 = 0 THEN 'cardapio_web' ELSE 'atendente' END,
+      'origem_ref', pl.ref,
+      'cliente_id', c.id,
+      'modalidade', CASE WHEN pl.delivery THEN 'delivery' ELSE 'retirada' END,
+      'dia_operacional', CASE WHEN pl.h % 240 < 75 AND pl.d = 0 THEN pl.quando::date ELSE pl.dia END)) r;
 
 INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade, preco_unitario, adicionais, ordem)
 SELECT p.id, i.produto, i.nome, i.qtd, i.preco, '[]'::jsonb, i.k
@@ -134,11 +157,11 @@ INSERT INTO delivery_route_stops (estabelecimento_id, motoboy_id, pedido_id, pos
                                   picked_up_at_utc, arrived_at_utc, completed_at_utc, completed_by, updated_at_utc)
 SELECT p.id_estabelecimento, p.motoboy_responsavel, p.id, row_number() OVER (PARTITION BY p.motoboy_responsavel, p.status_pedido <> 3 ORDER BY p.id),
        CASE p.status_pedido WHEN 3 THEN 'completed' WHEN 2 THEN 'en_route' ELSE 'assigned' END,
-       p.created_at + interval '5 min',
-       CASE WHEN p.status_pedido IN (2,3) THEN p.created_at + interval '20 min' END,
-       CASE WHEN p.status_pedido IN (2,3) THEN p.created_at + interval '20 min' END,
-       CASE WHEN p.status_pedido = 3 THEN p.created_at + interval '38 min' END,
-       CASE WHEN p.status_pedido = 3 THEN p.created_at + interval '40 min' END,
+       (pl.quando AT TIME ZONE 'America/Sao_Paulo') + interval '5 min',
+       CASE WHEN p.status_pedido IN (2,3) THEN (pl.quando AT TIME ZONE 'America/Sao_Paulo') + interval '20 min' END,
+       CASE WHEN p.status_pedido IN (2,3) THEN (pl.quando AT TIME ZONE 'America/Sao_Paulo') + interval '20 min' END,
+       CASE WHEN p.status_pedido = 3 THEN (pl.quando AT TIME ZONE 'America/Sao_Paulo') + interval '38 min' END,
+       CASE WHEN p.status_pedido = 3 THEN (pl.quando AT TIME ZONE 'America/Sao_Paulo') + interval '40 min' END,
        CASE WHEN p.status_pedido = 3 THEN 'motoboy' END, now()
   FROM pedido p JOIN plano pl ON pl.id = p.id_estabelecimento AND pl.ref = p.origem_ref
  WHERE p.motoboy_responsavel IS NOT NULL AND p.status_pedido IN (2,3,5);

@@ -98,3 +98,4 @@ Massa de teste **não insere pendentes** nessas tabelas. Se precisar de históri
 - `'public.tabela'::regclass` com literal falha mesmo com `WHERE to_regclass(...) IS NOT NULL` (o cast é resolvido no planejamento). Use `to_regclass('public.tabela')`.
 - `delivery_route_stops`: só uma parada `en_route` por motoboy (`ux_delivery_route_stop_en_route_per_motoboy`).
 - `motoboy`: a placa é `placa_moto`; não existe `placa`. A coluna é anterior às migrations, então um banco local montado só com elas não a tem: confira com `docs/teste-e2e/massa/rodar/0_conferir_colunas.sql`.
+- `pedido`: não existe `created_at`/`updated_at`, e o tipo das colunas de horário, valor e coordenada varia entre bancos. Grave com `jsonb_populate_record(NULL::pedido, ...)`.

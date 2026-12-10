@@ -23,7 +23,7 @@ WITH usa(script, tabela, colunas) AS (VALUES
 ('3','clientes','{id,id_estabelecimento,telefone_e164,nome,data_criacao,data_atualizacao}'),
 ('4','motoboy','{nome,telefone,placa_moto,status,is_simulated,id_estabelecimento}'),
 ('4','motoboy_estabelecimento','{motoboy_id,estabelecimento_id,ativo}'),
-('4','pedido','{id_estabelecimento,status_pedido,motoboy_responsavel,nome_cliente,telefone_cliente,endereco_entrega,entrega_rua,entrega_numero,entrega_bairro,region,entrega_cidade,entrega_estado,entrega_cep,latitude,longitude,value,subtotal,taxa_entrega,desconto,tipo_pagamento,status_pagamento,observacoes,codigo_entrega,data_pedido,horario_pedido,previsao_entrega,horario_saida,horario_entrega,origem,origem_ref,cliente_id,modalidade,dia_operacional,created_at,updated_at}'),
+('4','pedido','{id_estabelecimento,status_pedido,motoboy_responsavel,nome_cliente,telefone_cliente,endereco_entrega,entrega_rua,entrega_numero,entrega_bairro,region,entrega_cidade,entrega_estado,entrega_cep,latitude,longitude,value,subtotal,taxa_entrega,desconto,tipo_pagamento,status_pagamento,observacoes,codigo_entrega,data_pedido,horario_pedido,previsao_entrega,horario_saida,horario_entrega,origem,origem_ref,cliente_id,modalidade,dia_operacional}'),
 ('4','pedido_item','{pedido_id,produto_id,nome,quantidade,preco_unitario,adicionais,ordem}'),
 ('4','delivery_route_stops','{estabelecimento_id,motoboy_id,pedido_id,position,stop_status,assigned_at_utc,started_at_utc,picked_up_at_utc,arrived_at_utc,completed_at_utc,completed_by,updated_at_utc}'),
 ('5','gestao_contas','{id,estabelecimento_id,tipo,subtipo,nome,chave_idempotencia,criado_por}'),
