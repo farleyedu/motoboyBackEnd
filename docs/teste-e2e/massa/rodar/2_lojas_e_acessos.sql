@@ -1,16 +1,58 @@
 -- =============================================================================
--- MASSA DE LOJAS — 20_lojas.sql
--- Lojas do Grupo Triângulo, usuários e assinaturas (com situações variadas para a Gestão).
--- Rode DEPOIS do 05_apagar.sql (gravado) e do 10_empresas.sql (gravado).
+-- 2) EMPRESA, LOJAS, USUÁRIOS, ASSINATURAS E FUNCIONAMENTO.
+-- Rode depois do 1 gravado. Termina em ROLLBACK; para gravar, troque por COMMIT.
 --   * NÃO cria nem altera plano: só lê pacotes_comerciais.
+--   * A empresa atual vira "Zippy Teste" e nasce a "Grupo Triângulo", dona das 23 lojas.
 --   * Nenhuma loja tem telefone ou WhatsApp (nada é enviado). E-mails @grupotriangulo.test.
---   * Idempotente (ids determinísticos). Por padrão termina em ROLLBACK; para gravar, troque por COMMIT.
 -- Senha de teste (opcional): preencha massa.senha abaixo. Vazia = usuários ficam com senha pendente e
 -- você gera o link de acesso pela Gestão. Não salve o arquivo com a senha preenchida.
 -- =============================================================================
 ROLLBACK;
 BEGIN;
 SET LOCAL massa.senha = '';
+
+-- empresas
+-- Empresa que vira "Zippy Teste": a dona da ZippyGo Centro, achada pelo id da loja (não pelo nome).
+CREATE TEMP TABLE massa_empresa_teste ON COMMIT DROP AS
+SELECT e.id_empresa AS id
+  FROM estabelecimentos e
+ WHERE e.id = 'c8e5e622-ae35-43af-b196-653d48b3bc05';   -- ZippyGo Centro
+
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM massa_empresa_teste) <> 1 THEN
+    RAISE EXCEPTION 'ZippyGo Centro (c8e5e622...) não encontrada ou sem empresa';
+  END IF;
+  IF (SELECT e.id_empresa FROM estabelecimentos e WHERE e.id = '97c5d396-a42c-47de-8f21-a38c3f79d118')
+     IS DISTINCT FROM (SELECT id FROM massa_empresa_teste) THEN
+    RAISE EXCEPTION 'ZippyGo Restaurante não está na mesma empresa da ZippyGo Centro: pare e confira';
+  END IF;
+END $$;
+
+-- 1) Renomeia a empresa de teste (só nome; lojas, usuários e integrações não são tocados)
+UPDATE empresas emp
+   SET nome_fantasia    = 'Zippy Teste',
+       razao_social     = 'Zippy Teste (ambiente de testes)',
+       data_atualizacao = now()
+ WHERE emp.id = (SELECT id FROM massa_empresa_teste)
+   AND emp.nome_fantasia IS DISTINCT FROM 'Zippy Teste';
+
+-- 2) Cria a empresa "real e operando"
+INSERT INTO empresas (nome_fantasia, razao_social, cnpj, telefone, email, site, timezone_iana)
+SELECT 'Grupo Triângulo',
+       'Triângulo Gastronomia e Serviços Ltda',
+       '47158326000105',
+       NULL,                                   -- telefone: sem número para não haver envio
+       'contato@grupotriangulo.test',
+       NULL,
+       'America/Sao_Paulo'
+ WHERE NOT EXISTS (SELECT 1 FROM empresas WHERE regexp_replace(coalesce(cnpj, ''), '\D', '', 'g') = '47158326000105');
+
+-- Existe desde março de 2023 (a Zippy "já opera há anos")
+UPDATE empresas
+   SET data_criacao = timestamp '2023-03-14 10:20:00'
+ WHERE regexp_replace(coalesce(cnpj, ''), '\D', '', 'g') = '47158326000105'
+   AND data_criacao > timestamp '2023-03-14 10:20:00';
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -33,7 +75,7 @@ INSERT INTO massa_loja VALUES
  (10,'cantina2',    'Cantina Nonna Lúcia — Santa Mônica','Santa Mônica',      '2025-10-06','turbo',  'ativo',      'em_dia',   'mensal', 0,'{MESAS}',                           '{FINANCEIRO}'),
  (11,'emporio',     'Empório Vila Nova',              'Jardim Karaíba',       current_date - 2,  NULL,     'implantacao','nenhuma',  NULL,     0,'{}',                          '{}'),
  (12,'pastelaria',  'Pastel da Feira',                'Brasil',               current_date - 13, NULL,     'teste',      'nenhuma',  NULL,     0,'{MESAS}',                     '{}'),
- (13,'espetinho',   'Espetinho do Gaúcho',            'Roosevelt',            '2023-08-14','turbo',  'ativo',      'em_atraso','mensal',12,'{MESAS}',                           '{}'),
+ (13,'espetinho',   'Espetinho do Gaúcho',            'Roosevelt',            '2023-08-14','turbo',  'ativo',      'em_atraso','mensal',12,'{MESAS}',                           '{FINANCEIRO}'),
  (14,'tapiocaria',  'Tapiocaria Mandacaru',           'Presidente Roosevelt', '2023-10-09','turbo',  'bloqueado',  'em_atraso','mensal',47,'{}',                                '{}'),
  (15,'churrascaria','Pampa Grill',                    'Tubalina',             '2023-02-06','turbo',  'ativo',      'encerrada','mensal', 0,'{}',                                '{}'),
  (16,'fornomineiro','Forno Mineiro Pizzaria',         'Tabajaras',            current_date - 400,'turbo',  'ativo',      'em_dia',   'mensal', 0,'{IFOOD,MESAS}',               '{}'),
@@ -202,6 +244,74 @@ SELECT a.id, ts.servico_codigo
   JOIN tipo_servico ts ON ts.id_tipo_estabelecimento = e.id_tipo_estabelecimento AND ts.padrao
   JOIN servico_catalogo sc ON sc.codigo = ts.servico_codigo AND sc.ativo
  WHERE NOT EXISTS (SELECT 1 FROM unnest(sc.modulos_exigidos) m(nome) WHERE upper(m.nome) <> ALL (a.modulos))
+ON CONFLICT DO NOTHING;
+
+-- 5) usuários com permissões limitadas (quem não é dono nem gerente só pode o que está aqui)
+CREATE TEMP TABLE massa_perm (email text, nome text, lojas text[], perm jsonb) ON COMMIT DROP;
+INSERT INTO massa_perm VALUES
+ ('atendente.pizzaria','Bia Nunes','{pizzaria}','{"Delivery":["visualizar","criar_pedido","editar_pedido","atribuir_motoboy"],"Cardapio":["visualizar"],"WhatsApp":["visualizar","enviar_mensagem","assumir_conversa"]}'),
+ ('atendente.burger','Rafa Lima','{burger}','{"Delivery":["visualizar","criar_pedido","editar_pedido","atribuir_motoboy"],"Cardapio":["visualizar"],"WhatsApp":["visualizar","enviar_mensagem","assumir_conversa"]}'),
+ ('sover.pizzaria','Só Visualiza','{pizzaria}','{"Delivery":["visualizar"],"Cardapio":["visualizar"],"WhatsApp":["visualizar"]}'),
+ ('caixa.pizzaria','Operador de Caixa','{pizzaria}','{"Caixa":["visualizar","lancar"],"Delivery":["visualizar"]}'),
+ ('caixaver.pizzaria','Caixa Só Vê','{pizzaria}','{"Caixa":["visualizar"]}'),
+ ('semmotoboy.pizzaria','Sem Atribuir Motoboy','{pizzaria}','{"Delivery":["visualizar","criar_pedido","editar_pedido","gestao_motoboy"]}'),
+ ('semifood.pizzaria','Sem iFood','{pizzaria}','{"Delivery":["visualizar","criar_pedido","editar_pedido","atribuir_motoboy","gestao_motoboy","configurar"]}'),
+ ('semwhatsapp.pizzaria','Sem WhatsApp','{pizzaria}','{"Delivery":["visualizar","criar_pedido"],"Cardapio":["visualizar"]}'),
+ ('semdelivery.pizzaria','Sem Delivery','{pizzaria}','{"Cardapio":["visualizar"],"WhatsApp":["visualizar"]}'),
+ ('financeiro.cantina','Financeiro Só Vê','{cantina1,cantina2}','{"Financeiro":["visualizar"]}'),
+ ('lanca.cantina','Lança Sem Corrigir','{cantina1,cantina2}','{"Financeiro":["visualizar","criar"]}'),
+ ('garcom.bistro','João Garçom','{bistro}','{"Mesas":["visualizar","operar","caixa","reservas"]}'),
+ ('cozinha.bistro','Clara Cozinha','{bistro}','{"Mesas":["visualizar","cozinha"]}'),
+ ('bar.bistro','Téo Bar','{bistro}','{"Mesas":["visualizar","cozinha"]}'),
+ ('semmesas.bistro','Sem Mesas','{bistro}','{"Cardapio":["visualizar"]}');
+
+INSERT INTO usuario (nome, email, senha, senha_pendente, is_super_admin, ultimo_estabelecimento_acessado, provider, created_at, updated_at)
+SELECT p.nome, p.email || '@grupotriangulo.test',
+       CASE WHEN current_setting('massa.senha') <> '' THEN crypt(current_setting('massa.senha'), gen_salt('bf', 11)) END,
+       current_setting('massa.senha') = '', FALSE, md5('zippy-massa:loja:' || p.lojas[1])::uuid, 'local', now(), now()
+  FROM massa_perm p
+ WHERE NOT EXISTS (SELECT 1 FROM usuario x WHERE lower(x.email) = p.email || '@grupotriangulo.test');
+
+INSERT INTO usuario_empresas (id, id_usuario, id_empresa, tipo_acesso, status, data_convite, data_aprovacao, ativo, created_at, updated_at)
+SELECT md5('zippy-massa:ue:' || p.email)::uuid, x.id, (SELECT empresa FROM massa_alvo LIMIT 1), 'colaborador', 'ativo', now(), now(), TRUE, now(), now()
+  FROM massa_perm p JOIN usuario x ON lower(x.email) = p.email || '@grupotriangulo.test'
+ON CONFLICT DO NOTHING;
+
+INSERT INTO usuario_estabelecimentos (id, id_usuario, id_estabelecimento, tipo_acesso, status, data_convite, data_aprovacao, permissoes_customizadas, ativo, created_at, updated_at)
+SELECT md5('zippy-massa:ul:' || p.email || ':' || c)::uuid, x.id, md5('zippy-massa:loja:' || c)::uuid, 'atendente', 'ativo', now(), now(), p.perm, TRUE, now(), now()
+  FROM massa_perm p JOIN usuario x ON lower(x.email) = p.email || '@grupotriangulo.test' CROSS JOIN LATERAL unnest(p.lojas) c
+ON CONFLICT DO NOTHING;
+-- os dois atendentes criados no passo 2 recebem as permissões aqui
+UPDATE usuario_estabelecimentos ue SET permissoes_customizadas = p.perm, updated_at = now()
+  FROM massa_perm p JOIN usuario x ON lower(x.email) = p.email || '@grupotriangulo.test'
+ WHERE ue.id_usuario = x.id AND ue.permissoes_customizadas IS NULL AND ue.tipo_acesso = 'atendente';
+
+-- 6) funcionamento de cada loja: horários, zonas de entrega, regras e cardápio web
+INSERT INTO estabelecimento_horario (estabelecimento_id, dia_semana, fechado, abre_as, fecha_as)
+SELECT a.id, d,
+       (a.codigo IN ('marmitaria','padaria') AND d = 0) OR (a.codigo = 'bistro' AND d = 1),
+       CASE a.codigo WHEN 'marmitaria' THEN time '10:30' WHEN 'vovo' THEN time '10:30' WHEN 'padaria' THEN time '06:00'
+                     WHEN 'acai' THEN time '11:00' WHEN 'tropical' THEN time '11:00' ELSE time '18:00' END,
+       CASE a.codigo WHEN 'marmitaria' THEN time '14:30' WHEN 'vovo' THEN time '14:30' WHEN 'padaria' THEN time '19:00'
+                     WHEN 'acai' THEN time '22:00' WHEN 'tropical' THEN time '22:00' WHEN 'adega' THEN time '03:00' ELSE time '23:30' END
+  FROM massa_alvo a CROSS JOIN generate_series(0, 6) d
+ WHERE a.codigo <> 'emporio'
+   AND NOT EXISTS (SELECT 1 FROM estabelecimento_horario h WHERE h.estabelecimento_id = a.id AND h.dia_semana = d);
+
+INSERT INTO delivery_settings (estabelecimento_id)
+SELECT a.id FROM massa_alvo a WHERE a.codigo <> 'emporio' AND 'PEDIDOS' = ANY (a.modulos)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO delivery_zona (id, estabelecimento_id, nome, raio_ate_km, taxa, cor, ordem, ativo, criado_em, atualizado_em)
+SELECT md5('zippy-massa:zona:' || a.codigo || ':' || z.ordem)::uuid, a.id, z.nome, z.raio, z.taxa, z.cor, z.ordem, TRUE, now(), now()
+  FROM massa_alvo a
+ CROSS JOIN (VALUES (1,'Perto',2.0,5.00,'#16a34a'), (2,'Médio',4.0,8.00,'#f59e0b'), (3,'Longe',7.0,12.00,'#dc2626')) z(ordem, nome, raio, taxa, cor)
+ WHERE a.codigo <> 'emporio' AND 'DELIVERY' = ANY (a.modulos)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO cardapio_web_config (id_estabelecimento, nome_publico, publicado, aceita_entrega, aceita_retirada, delivery_time_label, created_at, updated_at)
+SELECT a.id, a.nome, a.codigo NOT IN ('doceria','tapiocaria','churrascaria'), 'DELIVERY' = ANY (a.modulos), TRUE, '30 a 50 min', now(), now()
+  FROM massa_alvo a WHERE a.codigo <> 'emporio' AND 'CARDAPIOWEB' = ANY (a.modulos)
 ON CONFLICT DO NOTHING;
 
 -- Relatório
