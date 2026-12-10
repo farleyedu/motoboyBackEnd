@@ -28,14 +28,13 @@ public sealed class GestaoConsoleSqlController : GestaoControllerBase
     private readonly ExecutorSql _executor;
     private readonly ConsoleSqlHistorico _historico;
     private readonly EsquemaSql _esquema;
-    private readonly PapelDeLeitura _leitura;
     private readonly IConsoleSqlWhatsapp _whatsapp;
     private readonly IConfiguration _configuration;
     private readonly NpgsqlDataSource _banco;
     private readonly ILogger<GestaoConsoleSqlController> _logger;
 
     public GestaoConsoleSqlController(IOptions<ConsoleSqlOptions> opcoes, ConsoleSqlSeguranca seguranca, ExecutorSql executor,
-        ConsoleSqlHistorico historico, EsquemaSql esquema, PapelDeLeitura leitura, IConsoleSqlWhatsapp whatsapp,
+        ConsoleSqlHistorico historico, EsquemaSql esquema, IConsoleSqlWhatsapp whatsapp,
         IConfiguration configuration, NpgsqlDataSource banco, ILogger<GestaoConsoleSqlController> logger)
     {
         _opcoes = opcoes;
@@ -43,7 +42,6 @@ public sealed class GestaoConsoleSqlController : GestaoControllerBase
         _executor = executor;
         _historico = historico;
         _esquema = esquema;
-        _leitura = leitura;
         _whatsapp = whatsapp;
         _configuration = configuration;
         _banco = banco;
@@ -59,9 +57,6 @@ public sealed class GestaoConsoleSqlController : GestaoControllerBase
         var o = _opcoes.Value;
         if (!o.Habilitado) return new { habilitado = false };
         var numero = await _seguranca.NumeroAsync(Abortado);
-        string? leituraErro = null;
-        try { await _leitura.ConexaoAsync(Abortado); }
-        catch (ConsoleSqlException ex) { leituraErro = ex.Message; }
         var central = await _whatsapp.CentralAsync();
         return new
         {
@@ -73,7 +68,6 @@ public sealed class GestaoConsoleSqlController : GestaoControllerBase
             numeroIntegro = numero?.Integro ?? false,
             numero = numero == null ? null : ConsoleSqlRegras.Mascarar(numero.Telefone),
             autorizadoAte = await _seguranca.AutorizadoAteAsync(usuario, Autorizacao, Abortado),
-            leituraErro,
             agora = DateTime.UtcNow,
         };
     }, exigeLigado: false);

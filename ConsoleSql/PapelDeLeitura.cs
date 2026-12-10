@@ -28,7 +28,14 @@ public sealed class PapelDeLeitura(IConfiguration configuration, ILogger<PapelDe
         var senha = ConsoleSqlRegras.Hmac(principal.Password ?? "", "zippy-console-leitura", papel);
 
         await Um.WaitAsync(ct);
-        try { await GarantirAsync(dono, papel, senha, ct); }
+        try
+        {
+            // Sem o token do pedido: se quem pediu desistir, o preparo termina e o próximo já encontra pronto.
+            var relogio = System.Diagnostics.Stopwatch.StartNew();
+            await GarantirAsync(dono, papel, senha, CancellationToken.None);
+            if (relogio.ElapsedMilliseconds > 2000)
+                logger.LogWarning("[console-sql] ev=papel_leitura_preparado ms={Ms}", relogio.ElapsedMilliseconds);
+        }
         finally { Um.Release(); }
 
         return new NpgsqlConnectionStringBuilder(Principal)
@@ -85,9 +92,11 @@ UNION ALL SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WH
                 throw new ConsoleSqlException("LEITURA_INDISPONIVEL",
                     $"O modo de leitura está bloqueado: o usuário {papel} do banco ganhou poderes extras (superusuário ou membro de outro grupo).", 503);
 
-            await Rodar($"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {id};");
-            await Rodar($"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {id};");
-            await Rodar($"GRANT USAGE ON SCHEMA public TO {id};");
+            // Tudo num comando só: com o banco longe da API, uma ida e volta por tabela passa de um minuto.
+            var concessoes = new System.Text.StringBuilder()
+                .AppendLine($"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {id};")
+                .AppendLine($"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {id};")
+                .AppendLine($"GRANT USAGE ON SCHEMA public TO {id};");
 
             var colunas = await Ler<(string Tabela, bool Visao, string Coluna, bool Concedida)>(@"
 SELECT format('%I.%I', n.nspname, c.relname), c.relkind IN ('v','m'), a.attname::text, false
@@ -111,9 +120,10 @@ SELECT format('%I.%I', n.nspname, v.relname), a.attname::text
             {
                 if (tabela.First().Visao && visoesSecretas.Contains(tabela.Key)) continue;
                 var livres = tabela.Where(c => !ConsoleSqlRegras.ColunaSensivel(c.Coluna)).Select(c => "\"" + c.Coluna.Replace("\"", "\"\"") + "\"").ToList();
-                if (livres.Count == tabela.Count()) await Rodar($"GRANT SELECT ON {tabela.Key} TO {id};");
-                else if (livres.Count > 0) await Rodar($"GRANT SELECT ({string.Join(',', livres)}) ON {tabela.Key} TO {id};");
+                if (livres.Count == tabela.Count()) concessoes.AppendLine($"GRANT SELECT ON {tabela.Key} TO {id};");
+                else if (livres.Count > 0) concessoes.AppendLine($"GRANT SELECT ({string.Join(',', livres)}) ON {tabela.Key} TO {id};");
             }
+            await Rodar(concessoes.ToString());
 
             // Permissão dada a PUBLIC valeria para este usuário: se alcançar uma coluna secreta, não roda.
             var vazando = (await Ler<(string Tabela, string Coluna)>(@"
