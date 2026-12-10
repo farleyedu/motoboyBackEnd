@@ -321,6 +321,15 @@ builder.Services.AddScoped<APIBack.Interesse.IInteresseService, APIBack.Interess
 builder.Services.AddScoped<APIBack.Turnos.ITurnoEntregaService, APIBack.Turnos.TurnoEntregaService>();
 builder.Services.AddScoped<APIBack.Turnos.ITurnoEntregaVarredura>(sp => sp.GetRequiredService<APIBack.Turnos.ITurnoEntregaService>());
 builder.Services.AddHostedService<APIBack.Turnos.TurnoEntregaWorker>();
+// Gestão > Banco: SQL direto no banco (desligado por padrão; ConsoleSql__Habilitado e ConsoleSql__ChaveSeguranca).
+builder.Services.Configure<APIBack.ConsoleSql.ConsoleSqlOptions>(builder.Configuration.GetSection(APIBack.ConsoleSql.ConsoleSqlOptions.Secao));
+builder.Services.AddSingleton<APIBack.ConsoleSql.PapelDeLeitura>();
+builder.Services.AddScoped<APIBack.ConsoleSql.ExecutorSql>();
+builder.Services.AddScoped<APIBack.ConsoleSql.EsquemaSql>();
+builder.Services.AddScoped<APIBack.ConsoleSql.ConsoleSqlHistorico>();
+builder.Services.AddScoped<APIBack.ConsoleSql.ConsoleSqlSeguranca>();
+builder.Services.AddScoped<APIBack.ConsoleSql.IConsoleSqlWhatsapp, APIBack.ConsoleSql.ConsoleSqlWhatsapp>();
+builder.Services.AddScoped<APIBack.ConsoleSql.ConsoleSqlConfirmacao>();
 // Gestão > Testes: resultados dos testes no navegador (o plano fica no repositório do painel).
 builder.Services.AddScoped<APIBack.TestesNavegador.TesteResultadoStore>();
 builder.Services.AddScoped<IEstabelecimentoFaqService, EstabelecimentoFaqService>();

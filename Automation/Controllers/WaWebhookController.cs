@@ -25,14 +25,17 @@ namespace APIBack.Automation.Controllers
         private readonly ILogger<WaWebhookController> _logger;
         private readonly WebhookValidatorService _validator;
         private readonly IWaWebhookIngestor _ingestor;
+        private readonly APIBack.ConsoleSql.ConsoleSqlConfirmacao? _confirmacaoSql;
         private readonly IOptions<AutomationOptions> _opcoes;
 
         public WaWebhookController(
             ILogger<WaWebhookController> logger,
             WebhookValidatorService validator,
             IWaWebhookIngestor ingestor,
-            IOptions<AutomationOptions> opcoes)
+            IOptions<AutomationOptions> opcoes,
+            APIBack.ConsoleSql.ConsoleSqlConfirmacao? confirmacaoSql = null)
         {
+            _confirmacaoSql = confirmacaoSql;
             _logger = logger;
             _validator = validator;
             _ingestor = ingestor;
@@ -102,6 +105,8 @@ namespace APIBack.Automation.Controllers
                 int novos = 0, repetidos = 0;
                 try
                 {
+                    if (_confirmacaoSql != null)
+                        await _confirmacaoSql.ProcessarAsync(documento.RootElement, Request.Headers["X-Hub-Signature-256"].ToString(), corpo, HttpContext.RequestAborted);
                     var gravados = await _ingestor.IngerirAsync(documento.RootElement, canal: null);
                     novos = gravados.Novos;
                     repetidos = gravados.Repetidos;

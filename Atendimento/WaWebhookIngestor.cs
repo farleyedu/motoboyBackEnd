@@ -26,13 +26,16 @@ namespace APIBack.Atendimento
         private readonly IWaEventoRepository _eventos;
         private readonly ILogger<WaWebhookIngestor> _logger;
         private readonly ICanalRepository? _canais;
+        private readonly APIBack.ConsoleSql.ConsoleSqlConfirmacao? _confirmacaoSql;
 
         /// <param name="canais">
         /// Resolve o destino (canal + loja) NO INGRESSO, gravado junto com a mensagem. Sem ele (testes antigos) o evento fica sem
         /// destino capturado e o processador usa o caminho legado.
         /// </param>
-        public WaWebhookIngestor(IWaEventoRepository eventos, ILogger<WaWebhookIngestor> logger, ICanalRepository? canais = null)
+        public WaWebhookIngestor(IWaEventoRepository eventos, ILogger<WaWebhookIngestor> logger, ICanalRepository? canais = null,
+            APIBack.ConsoleSql.ConsoleSqlConfirmacao? confirmacaoSql = null)
         {
+            _confirmacaoSql = confirmacaoSql;
             _eventos = eventos;
             _logger = logger;
             _canais = canais;
@@ -137,6 +140,9 @@ namespace APIBack.Atendimento
                         _logger.LogWarning("[wa.in] ev=ignorada motivo=mensagem_sem_id phone_number_id={PhoneNumberId}", phoneNumberId);
                         continue;
                     }
+
+                    // Confirmação de Gestão > Banco, já tratada no webhook: não vira conversa.
+                    if (_confirmacaoSql?.Consumida(id) == true) continue;
 
                     // waba_id (id da entrada) deixa o processador conferir que o numero autorizado e mesmo daquela WABA.
                     var payload = JsonSerializer.Serialize(new

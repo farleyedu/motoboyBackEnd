@@ -22,11 +22,14 @@ namespace APIBack.Automation.Controllers
         private readonly ICanalWebhookService _webhook;
         private readonly WebhookValidatorService _validator;
         private readonly IWaWebhookIngestor _ingestor;
+        private readonly APIBack.ConsoleSql.ConsoleSqlConfirmacao? _confirmacaoSql;
         private readonly ILogger<WaCanalWebhookController> _logger;
 
         public WaCanalWebhookController(
-            ICanalWebhookService webhook, WebhookValidatorService validator, IWaWebhookIngestor ingestor, ILogger<WaCanalWebhookController> logger)
+            ICanalWebhookService webhook, WebhookValidatorService validator, IWaWebhookIngestor ingestor, ILogger<WaCanalWebhookController> logger,
+            APIBack.ConsoleSql.ConsoleSqlConfirmacao? confirmacaoSql = null)
         {
+            _confirmacaoSql = confirmacaoSql;
             _webhook = webhook;
             _validator = validator;
             _ingestor = ingestor;
@@ -100,6 +103,8 @@ namespace APIBack.Automation.Controllers
                 ResultadoIngestao gravados;
                 try
                 {
+                    if (_confirmacaoSql != null)
+                        await _confirmacaoSql.ProcessarAsync(documento.RootElement, Request.Headers["X-Hub-Signature-256"].ToString(), corpo, HttpContext.RequestAborted);
                     gravados = await _ingestor.IngerirAsync(documento.RootElement, canal);
                 }
                 catch (Exception ex)
