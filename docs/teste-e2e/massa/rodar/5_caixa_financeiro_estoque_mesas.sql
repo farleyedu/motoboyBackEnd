@@ -48,7 +48,7 @@ CREATE TEMP TABLE la (chave text, loja uuid, linha int, conta text, natureza tex
 
 -- dias com pedido concluído nos últimos 30 dias
 CREATE TEMP TABLE venda ON COMMIT DROP AS
-SELECT l.codigo, l.id AS loja, l.resp, p.id AS pedido, p.dia_operacional AS dia, p.data_pedido::text::timestamp AT TIME ZONE 'America/Sao_Paulo' AS quando, p.value::numeric(15,2) AS total,
+SELECT l.codigo, l.id AS loja, l.resp, p.id AS pedido, p.dia_operacional AS dia, (p.dia_operacional + coalesce(substring(p.horario_pedido::text from '\d\d:\d\d'), '12:00')::time) AT TIME ZONE 'America/Sao_Paulo' AS quando, p.value::numeric(15,2) AS total,
        p.modalidade, p.origem, p.motoboy_responsavel AS motoboy,
        CASE p.tipo_pagamento WHEN 'Dinheiro' THEN 'din' WHEN 'Pix' THEN 'pix' WHEN 'Cartão de débito' THEN 'deb' ELSE 'cre' END AS forma
   FROM loja l JOIN pedido p ON p.id_estabelecimento = l.id

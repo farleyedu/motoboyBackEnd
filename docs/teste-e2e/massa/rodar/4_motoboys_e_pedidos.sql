@@ -96,6 +96,15 @@ SELECT pl.ref, pl.id AS loja, k, pr.id AS produto, pr.nome, pr.preco, 1 + (pl.h 
   FROM plano pl CROSS JOIN LATERAL generate_series(1, 1 + pl.h % 3) k
   JOIN prod pr ON pr.loja = pl.id AND pr.n = 1 + (pl.h / k + k * 5) % pr.total;
 
+-- Colunas curtas do pedido: uma varchar(5) de horário só guarda "HH:MI"; nas demais o texto é cortado no limite.
+CREATE OR REPLACE FUNCTION pg_temp.massa_cabe(p jsonb) RETURNS jsonb LANGUAGE sql AS $f$
+  SELECT p || coalesce(jsonb_object_agg(c.column_name,
+           CASE WHEN c.character_maximum_length <= 5 AND p->>c.column_name ~ '^\d{4}-\d\d-\d\d ' THEN substr(p->>c.column_name, 12, 5)
+                ELSE left(p->>c.column_name, c.character_maximum_length) END), '{}'::jsonb)
+    FROM information_schema.columns c
+   WHERE c.table_schema = 'public' AND c.table_name = 'pedido' AND c.character_maximum_length IS NOT NULL AND p->>c.column_name IS NOT NULL
+$f$;
+
 -- A tabela pedido é anterior às migrations e o tipo das colunas de horário, valor e coordenada varia de banco para banco:
 -- jsonb_populate_record converte cada valor para o tipo real da coluna.
 INSERT INTO pedido (id_estabelecimento, status_pedido, motoboy_responsavel, nome_cliente, telefone_cliente, endereco_entrega, entrega_rua, entrega_numero,
@@ -111,7 +120,7 @@ SELECT r.id_estabelecimento, r.status_pedido, r.motoboy_responsavel, r.nome_clie
   FROM plano pl
   JOIN (SELECT ref, sum(preco * qtd) AS sub FROM item GROUP BY ref) s ON s.ref = pl.ref
   JOIN cli c ON c.loja = pl.id AND c.n = 1 + (pl.h / 3) % c.total
-  CROSS JOIN LATERAL jsonb_populate_record(NULL::pedido,
+  CROSS JOIN LATERAL jsonb_populate_record(NULL::pedido, pg_temp.massa_cabe(
     jsonb_build_object(
       'id_estabelecimento', pl.id,
       'status_pedido', pl.status,
@@ -147,7 +156,7 @@ SELECT r.id_estabelecimento, r.status_pedido, r.motoboy_responsavel, r.nome_clie
       'origem_ref', pl.ref,
       'cliente_id', c.id,
       'modalidade', CASE WHEN pl.delivery THEN 'delivery' ELSE 'retirada' END,
-      'dia_operacional', CASE WHEN pl.h % 240 < 75 AND pl.d = 0 THEN pl.quando::date ELSE pl.dia END)) r;
+      'dia_operacional', CASE WHEN pl.h % 240 < 75 AND pl.d = 0 THEN pl.quando::date ELSE pl.dia END))) r;
 
 INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade, preco_unitario, adicionais, ordem)
 SELECT p.id, i.produto, i.nome, i.qtd, i.preco, '[]'::jsonb, i.k
