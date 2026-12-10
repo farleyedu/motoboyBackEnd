@@ -23,9 +23,13 @@ INSERT INTO l VALUES
  ('trevo',1,9,16,1), ('frango',6,0,45,5), ('pastelaria',2,0,13,0), ('espetinho',4,0,45,1), ('tapiocaria',4,32,15,1),
  ('doceria',0,0,0,0);
 
+-- horário em que cada loja recebe pedido: abre (minutos depois da meia-noite) e quanto tempo fica aberta
+CREATE TEMP TABLE hor (codigo text, abre int, dura int) ON COMMIT DROP;
+INSERT INTO hor VALUES ('marmitaria',630,240), ('vovo',630,240), ('padaria',360,780), ('acai',660,660), ('tropical',660,660), ('adega',1080,540);
+
 CREATE TEMP TABLE loja ON COMMIT DROP AS
-SELECT l.*, e.id, e.latitude, e.longitude, ('DELIVERY' = ANY (e.modulos_ativos::text[])) AS entrega
-  FROM l JOIN estabelecimentos e ON e.id = md5('zippy-massa:loja:' || l.codigo)::uuid
+SELECT l.*, coalesce(h.abre, 1080) AS abre, coalesce(h.dura, 330) AS dura, e.id, e.latitude, e.longitude, ('DELIVERY' = ANY (e.modulos_ativos::text[])) AS entrega
+  FROM l LEFT JOIN hor h ON h.codigo = l.codigo JOIN estabelecimentos e ON e.id = md5('zippy-massa:loja:' || l.codigo)::uuid
  WHERE NOT EXISTS (SELECT 1 FROM pedido p WHERE p.id_estabelecimento = e.id AND p.origem_ref LIKE 'massa:%');
 
 -- motoboys
@@ -63,11 +67,14 @@ WITH base AS (
    CROSS JOIN LATERAL generate_series(l.parou, l.parou + l.dias - 1) d
    CROSS JOIN LATERAL generate_series(1, greatest(0, l.por_dia + (abs(hashtext(l.codigo || d)) % 5) - 2)) i
 )
-SELECT b.*,
-       CASE WHEN d = 0 THEN agora - make_interval(mins => 3 + h % 240)
-            ELSE date_trunc('day', agora) - make_interval(days => d) + make_interval(hours => 11 + h % 12, mins => h % 60) END AS quando,
+SELECT b.*, current_date - d AS dia,
+       -- dentro do horário da loja (a Adega passa da meia-noite e o pedido continua no dia em que ela abriu)
+       date_trunc('day', agora) - make_interval(days => d) + make_interval(mins => abre + h % dura) AS quando,
        (entrega AND h % 10 < 7) AS delivery
   FROM base b;
+-- hoje: parte vira pedido em andamento agora (mesmo fora do horário, para ter o que testar); o que ainda não aconteceu sai
+UPDATE plano SET quando = agora - make_interval(mins => 3 + h % 90) WHERE d = 0 AND h % 240 < 75;
+DELETE FROM plano WHERE quando > agora;
 
 ALTER TABLE plano ADD COLUMN status int, ADD COLUMN ref text;
 UPDATE plano SET ref = 'massa:' || codigo || ':' || d || ':' || i;
@@ -112,7 +119,8 @@ SELECT pl.id, pl.status,
        CASE WHEN pl.status IN (2,3) AND pl.delivery THEN to_char(pl.quando + interval '20 min', 'YYYY-MM-DD HH24:MI:SS') END,
        CASE WHEN pl.status = 3 THEN to_char(pl.quando + make_interval(mins => 30 + pl.h % 40), 'YYYY-MM-DD HH24:MI:SS') END,
        CASE WHEN pl.h % 4 = 0 THEN 'cardapio_web' ELSE 'atendente' END, pl.ref, c.id,
-       CASE WHEN pl.delivery THEN 'delivery' ELSE 'retirada' END, pl.quando::date,
+       CASE WHEN pl.delivery THEN 'delivery' ELSE 'retirada' END,
+       CASE WHEN pl.h % 240 < 75 AND pl.d = 0 THEN pl.quando::date ELSE pl.dia END,
        pl.quando AT TIME ZONE 'America/Sao_Paulo', now()
   FROM plano pl
   JOIN (SELECT ref, sum(preco * qtd) AS sub FROM item GROUP BY ref) s ON s.ref = pl.ref

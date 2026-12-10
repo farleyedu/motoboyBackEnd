@@ -10,6 +10,7 @@ Se um der erro, nada dele é gravado: me mande a mensagem antes de passar para o
 | 3 | `3_cardapios_e_clientes.sql` | Cardápio e clientes das lojas (Empório fica vazio, é loja nova) |
 | 4 | `4_motoboys_e_pedidos.sql` | Motoboys, 45 dias de pedidos e entregas, pedidos de hoje em andamento |
 | 5 | `5_caixa_financeiro_estoque_mesas.sql` | Caixa, contas, estoque, equipe e mesas do Bistrô |
+| 6 | `6_conversas_compras_equipe.sql` | Conversas, compras, fichas técnicas, turnos e regra de pagamento do motoboy |
 
 Os pedidos "de hoje" usam a hora em que o 4 for gravado. Grave o 4 e o 5 no mesmo dia.
 
