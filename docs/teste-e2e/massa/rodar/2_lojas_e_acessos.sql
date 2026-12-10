@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 2) EMPRESA, LOJAS, USUÁRIOS, ASSINATURAS E FUNCIONAMENTO.
--- Rode depois do 1 gravado. Termina em ROLLBACK; para gravar, troque por COMMIT.
+-- Rode depois do 1 gravado. Grava direto (termina em COMMIT).
 --   * NÃO cria nem altera plano: só lê pacotes_comerciais.
 --   * A empresa atual vira "Zippy Teste" e nasce a "Grupo Triângulo", dona das 23 lojas.
 --   * Nenhuma loja tem telefone ou WhatsApp (nada é enviado). E-mails @grupotriangulo.test.
@@ -322,4 +322,4 @@ SELECT a.ord, a.nome, coalesce(a.plano_chave, '(sem plano)') AS plano, a.situaca
        array_to_string(a.modulos, ' ') AS modulos
   FROM massa_alvo a ORDER BY a.ord;
 
-ROLLBACK;   -- troque por COMMIT para gravar
+COMMIT;

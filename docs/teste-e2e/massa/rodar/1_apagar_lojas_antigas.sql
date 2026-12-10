@@ -1,17 +1,11 @@
 -- =============================================================================
--- MASSA DE LOJAS — 05_apagar.sql
+-- MASSA DE LOJAS — 1_apagar_lojas_antigas.sql
 -- Apaga todas as lojas MENOS as duas que ficam (pelo id), e o que só servia a elas:
 -- empresas sem loja, usuários e motoboys sem vínculo com as lojas que ficam.
 --
--- POR PADRÃO É SIMULAÇÃO: faz tudo dentro da transação, mostra o resultado e termina em ROLLBACK.
--- Rode com Alt+X (executar script). O resultado é UMA tabela (secao | item | valor).
---
--- Para apagar de verdade (só depois do ok sobre os números da simulação):
---   1) troque  'nao'  por  'sim'  na linha  SET LOCAL massa.gravar  logo abaixo;
---   2) troque o ROLLBACK do fim por COMMIT.
---   Com gravar = 'sim' o script RECUSA rodar se ainda houver conta de integração de teste
---   (WhatsApp de teste, iFood autorizado, Mercado Pago, InfinitePay) numa loja que vai sair:
---   mova as contas antes (40_integracao_mover.sql / Gestão), para não perder credencial.
+-- GRAVA DIRETO (são só empresas de teste). Rode com Alt+X (executar script); o resultado é UMA tabela.
+-- O script RECUSA rodar se ainda houver conta de integração de teste (WhatsApp, iFood, Mercado Pago,
+-- InfinitePay) numa loja que vai sair: mova as contas antes, para não perder credencial.
 --
 -- Atenção: o script desliga, dentro da transação, os gatilhos que impedem apagar lançamento/auditoria.
 -- Enquanto ele roda essas tabelas ficam travadas para a API (segundos). Rode fora de teste em andamento.
@@ -28,7 +22,7 @@
 ROLLBACK;  -- limpa transação abortada de execução anterior (aviso "no transaction" é normal)
 BEGIN;
 
-SET LOCAL massa.gravar = 'nao';   -- 'nao' = simulação | 'sim' = apagar de verdade
+SET LOCAL massa.gravar = 'sim';   -- grava de verdade ('nao' + ROLLBACK no fim = só simular)
 
 CREATE TEMP TABLE massa_fica(id uuid PRIMARY KEY) ON COMMIT DROP;
 INSERT INTO massa_fica VALUES
@@ -336,7 +330,7 @@ END $$;
 -- RESULTADO (uma tabela só)
 -- ---------------------------------------------------------------------------
 SELECT secao, item, valor FROM (
-  SELECT 0 AS g, 'MODO' AS secao, CASE current_setting('massa.gravar') WHEN 'sim' THEN 'APAGAR (troque ROLLBACK por COMMIT)' ELSE 'SIMULAÇÃO (termina em ROLLBACK)' END AS item, NULL::bigint AS valor, 0 AS o
+  SELECT 0 AS g, 'MODO' AS secao, CASE current_setting('massa.gravar') WHEN 'sim' THEN 'APAGADO' ELSE 'SIMULAÇÃO (termina em ROLLBACK)' END AS item, NULL::bigint AS valor, 0 AS o
   UNION ALL SELECT 1, secao, item, valor, ordem FROM massa_log WHERE secao LIKE 'PENDENTE%'
   UNION ALL SELECT 2, 'apagado (total por tabela)', item, sum(valor), min(ordem) FROM massa_log WHERE secao = 'apagado' GROUP BY item
   UNION ALL SELECT 3, 'anulado (total por coluna)', item, sum(valor), min(ordem) FROM massa_log WHERE secao = 'anulado' GROUP BY item
@@ -361,4 +355,4 @@ SELECT secao, item, valor FROM (
 ) z
 ORDER BY g, o, item;
 
-ROLLBACK;   -- troque por COMMIT só com massa.gravar = 'sim' e depois do ok
+COMMIT;

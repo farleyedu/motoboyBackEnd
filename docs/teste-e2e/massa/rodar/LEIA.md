@@ -1,12 +1,11 @@
 # Massa de teste: rodar nesta ordem
 
-Faça um backup no Railway antes. No DBeaver, abra o arquivo, execute como script (Alt+X) e confira o resultado.
-Todos vêm em modo de simulação (terminam em `ROLLBACK`). Gostou do resultado: troque o `ROLLBACK` do final por
-`COMMIT` e rode de novo. Só passe para o próximo depois de gravar o anterior.
+No DBeaver, abra o arquivo e execute como script (Alt+X). Cada um grava direto (são só empresas de teste).
+Se um der erro, nada dele é gravado: me mande a mensagem antes de passar para o próximo.
 
 | Ordem | Arquivo | O que resolve |
 |---|---|---|
-| 1 | `1_apagar_lojas_antigas.sql` | Apaga as lojas antigas; ficam ZippyGo Centro e ZippyGo Restaurante. Para gravar, troque também `massa.gravar` para `'sim'` |
+| 1 | `1_apagar_lojas_antigas.sql` | Apaga as lojas antigas; ficam ZippyGo Centro e ZippyGo Restaurante. |
 | 2 | `2_lojas_e_acessos.sql` | Empresa Grupo Triângulo, 23 lojas, usuários e permissões, assinaturas, horários, zonas, cardápio web |
 | 3 | `3_cardapios_e_clientes.sql` | Cardápio e clientes das lojas (Empório fica vazio, é loja nova) |
 | 4 | `4_motoboys_e_pedidos.sql` | Motoboys, 45 dias de pedidos e entregas, pedidos de hoje em andamento |

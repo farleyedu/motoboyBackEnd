@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 3) CARDÁPIOS E CLIENTES de todas as lojas da massa.
--- Rode depois do 2 gravado. Termina em ROLLBACK; para gravar, troque por COMMIT.
+-- Rode depois do 2 gravado. Grava direto (termina em COMMIT).
 -- Empório fica sem cardápio de propósito (loja recém-criada). Telefones +55 34 90000-xxxx (sem uso).
 -- =============================================================================
 ROLLBACK;
@@ -133,4 +133,4 @@ SELECT l.codigo AS loja,
        (SELECT count(*) FROM clientes x WHERE x.id_estabelecimento = md5('zippy-massa:loja:' || l.codigo)::uuid) AS clientes
   FROM l ORDER BY 1;
 
-ROLLBACK;   -- troque por COMMIT para gravar
+COMMIT;

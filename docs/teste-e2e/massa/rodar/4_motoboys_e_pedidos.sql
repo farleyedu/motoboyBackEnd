@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 4) MOTOBOYS, PEDIDOS E ENTREGAS: 45 dias de histórico + pedidos de hoje em andamento.
--- Rode depois do 3 gravado. Termina em ROLLBACK; para gravar, troque por COMMIT.
+-- Rode depois do 3 gravado. Grava direto (termina em COMMIT).
 -- Loja que já tem pedido da massa é pulada (rodar de novo não duplica).
 -- Pedidos de iFood não são criados: a conta de teste do iFood é quem gera esses.
 -- =============================================================================
@@ -141,4 +141,4 @@ SELECT l.codigo AS loja, count(p.id) AS pedidos, count(*) FILTER (WHERE p.status
   FROM loja l LEFT JOIN pedido p ON p.id_estabelecimento = l.id AND p.origem_ref LIKE 'massa:%'
  GROUP BY l.codigo, l.id ORDER BY 1;
 
-ROLLBACK;   -- troque por COMMIT para gravar
+COMMIT;

@@ -1,10 +1,10 @@
 -- =============================================================================
 -- 5) CAIXA, FINANCEIRO, ESTOQUE, EQUIPE E MESAS.
--- Rode depois do 4 gravado. Termina em ROLLBACK; para gravar, troque por COMMIT.
+-- Rode depois do 4 gravado. Grava direto (termina em COMMIT).
 -- Caixa e financeiro entram nas lojas com o módulo Financeiro; mesas no Bistrô.
 -- Situações de propósito: Espetinho com o caixa de anteontem aberto; Adega com diferença de R$ 12,50 ontem;
 -- contas vencidas; estoque abaixo do mínimo; mês retrasado fechado nas cantinas (se já houver lançamento nele).
--- Loja que já tem caixa é pulada. O livro não permite apagar depois: confira a simulação antes.
+-- Loja que já tem caixa é pulada. O livro não permite apagar depois.
 -- =============================================================================
 ROLLBACK;
 BEGIN;
@@ -257,4 +257,4 @@ SELECT l.codigo AS loja,
        (SELECT count(*) FROM mesa x WHERE x.estabelecimento_id = l.id) AS mesas
   FROM loja l ORDER BY 1;
 
-ROLLBACK;   -- troque por COMMIT para gravar
+COMMIT;
