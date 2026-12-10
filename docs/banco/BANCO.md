@@ -100,3 +100,4 @@ Massa de teste **não insere pendentes** nessas tabelas. Se precisar de históri
 - `motoboy`: a placa é `placa_moto`; não existe `placa`. A coluna é anterior às migrations, então um banco local montado só com elas não a tem: confira com `docs/teste-e2e/massa/rodar/0_conferir_colunas.sql`.
 - `pedido`: não existe `created_at`/`updated_at`, e o tipo das colunas de horário, valor e coordenada varia entre bancos. Grave com `jsonb_populate_record(NULL::pedido, ...)`.
 - `pedido`: colunas de horário podem ser `varchar(5)` (só `HH:MI`). Corte o valor no limite da coluna antes de gravar.
+- Enums de conversa: `estado_conversa_enum` é aberto, em_atendimento, fechado_agente, fechado_automaticamente, arquivada. `mensagens.autor_tipo` é cliente, humano, robo, sistema ou motoboy.

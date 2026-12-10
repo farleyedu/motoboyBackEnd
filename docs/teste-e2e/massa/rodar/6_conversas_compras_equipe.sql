@@ -36,7 +36,7 @@ INSERT INTO conversas (id, id_conversa_grupo, id_estabelecimento, id_cliente, ca
   data_primeira_mensagem, data_ultima_mensagem, data_ultima_entrada, data_ultima_saida, janela_24h_inicio, janela_24h_fim, data_fechamento, data_criacao, data_atualizacao)
 SELECT id, id, loja, cliente, 'whatsapp'::canal_chat_enum,
        (CASE sit WHEN 'com_bot' THEN 'aberto' WHEN 'em_andamento' THEN 'em_atendimento' WHEN 'aguardando_interno' THEN 'em_atendimento'
-                 WHEN 'aguardando_cliente' THEN 'aguardando' WHEN 'arquivada' THEN 'arquivado' ELSE 'fechado_agente' END)::estado_conversa_enum,
+                 WHEN 'aguardando_cliente' THEN 'em_atendimento' WHEN 'arquivada' THEN 'arquivada' ELSE 'fechado_agente' END)::estado_conversa_enum,
        sit, CASE WHEN sit IN ('em_andamento','aguardando_cliente') THEN resp END,
        CASE WHEN sit = 'aguardando_interno' THEN 2 ELSE 0 END,
        fim - interval '8 min', fim, fim - interval '1 min', fim, fim - interval '8 min', fim + interval '24 hours',
@@ -49,8 +49,8 @@ SELECT pg_temp.mid(c.codigo || ':msg:' || c.n || ':' || m.k), c.id, m.dir::direc
        (CASE WHEN m.dir = 'entrada' THEN 'lida' ELSE 'entregue' END)::status_mensagem_enum, m.texto, m.autor, m.autor,
        c.fim - make_interval(mins => 5 - m.k), c.fim - make_interval(mins => 5 - m.k)
   FROM conv c CROSS JOIN (VALUES
-    (1,'entrada','cliente','Oi, boa noite! Vocês estão entregando?'), (2,'saida','bot','Olá! Estamos sim. Quer ver o cardápio?'),
-    (3,'entrada','cliente','Quero. Quanto fica a entrega para o Centro?'), (4,'saida','atendente','Fica R$ 6,00 e chega em uns 40 minutos.'),
+    (1,'entrada','cliente','Oi, boa noite! Vocês estão entregando?'), (2,'saida','robo','Olá! Estamos sim. Quer ver o cardápio?'),
+    (3,'entrada','cliente','Quero. Quanto fica a entrega para o Centro?'), (4,'saida','humano','Fica R$ 6,00 e chega em uns 40 minutos.'),
     (5,'entrada','cliente','Fechado, pode anotar.')) m(k, dir, autor, texto)
 ON CONFLICT DO NOTHING;
 
