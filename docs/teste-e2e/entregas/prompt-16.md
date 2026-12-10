@@ -31,7 +31,7 @@ Balcão, Atendente e iFood não foram tocados.
 
 - API: `dotnet test` filtrado (LojaSemWhatsapp, WabaPhoneAdaptador, Prontidao, ClienteAcesso, CardapioPublicPedido, CardapioPedidoWebService, ErrosOperacionais): **213 aprovados, 5 ignorados (sem banco), 0 falhas**. `dotnet build`: 0 erros.
 - Painel: `npm run typecheck` ok; eslint das pastas tocadas: 0 erros (13 avisos); vitest das pastas tocadas: **283 aprovados**.
-- `npm run build`: ver abaixo.
+- `npm run build`: ok (rodado em cópia isolada do painel, para não mexer na `.next` do servidor da porta 3001).
 
 ## Falhas que não são minhas
 

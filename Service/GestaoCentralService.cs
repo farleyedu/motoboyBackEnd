@@ -1,4 +1,8 @@
-﻿using APIBack.Acompanhamento.Saude;
+﻿using System.Text.Json.Serialization;
+using APIBack.Acompanhamento.Saude;
+using APIBack.DTOs.Configuracoes;
+using APIBack.Model.Enum;
+using APIBack.Repository;
 using APIBack.Payments.Assinaturas;
 using Dapper;
 using Npgsql;
@@ -43,6 +47,23 @@ namespace APIBack.Service
         public int NotasAbertas { get; set; }
         /// <summary>Decisao unica de saude (mesmo calculo do Quadro). Nulo = o calculo nao rodou (migracao pendente); a tela cai no calculo local.</summary>
         public SaudeAvaliacao? Saude { get; set; }
+        /// <summary>Aberta ou fechada agora. Nulo = nao deu para ler o horario.</summary>
+        public FuncionamentoDto? Funcionamento { get; set; }
+    }
+
+    /// <summary>Um pedido recente na ficha da loja. O cliente aparece para a Gestao por decisao do dono (09/12/2026).</summary>
+    public sealed class PedidoDaLojaDto
+    {
+        public int Id { get; set; }
+        /// <summary>Mesmas chaves do painel (StatusPedidoExtensions.ToApiKey).</summary>
+        public string Status { get; set; } = "pendente";
+        public int StatusCodigo { get; set; }
+        public decimal? Valor { get; set; }
+        public string? Cliente { get; set; }
+        public string? Telefone { get; set; }
+        public DateTime? FeitoEm { get; set; }
+        [JsonIgnore]
+        public string? FeitoEmBruto { get; set; }
     }
 
     public sealed class DinheiroTipoDto
@@ -185,6 +206,7 @@ namespace APIBack.Service
         Task<IReadOnlyList<LembreteDto>> LembretesAsync(CancellationToken ct = default);
         Task<IReadOnlyList<MotoboyDaLojaDto>> MotoboysDaLojaAsync(Guid estabelecimentoId, CancellationToken ct = default);
         Task RegistrarEntradaAsync(Guid estabelecimentoId, int usuarioId, CancellationToken ct = default);
+        Task<IReadOnlyList<PedidoDaLojaDto>> PedidosDaLojaAsync(Guid estabelecimentoId, CancellationToken ct = default);
     }
 
     /// <summary>
@@ -234,7 +256,41 @@ SELECT e.id, e.nome_fantasia AS Nome, e.id_empresa AS EmpresaId, emp.nome_fantas
             var lista = rows.Select(r => { r.Modulos = APIBack.Model.Gestao.EstabelecimentoModuleMapper.ToUiModules(string.Empty, r.Modulos).ToArray(); return r; }).ToList();
             await AnexarAssinaturaAsync(connection, lista, ct);
             await AnexarSaudeAsync(connection, lista, ct);
+            await AnexarFuncionamentoAsync(connection, lista, ct);
             return lista;
+        }
+
+        private async Task AnexarFuncionamentoAsync(NpgsqlConnection connection, List<CarteiraLojaDto> lista, CancellationToken ct)
+        {
+            try
+            {
+                var porLoja = await HorarioOperacaoRepository.FuncionamentoDasLojasAsync(connection, lista.Select(l => l.Id).ToArray(), _clock.GetUtcNow(), ct);
+                foreach (var loja in lista) loja.Funcionamento = porLoja.GetValueOrDefault(loja.Id);
+            }
+            catch (PostgresException)
+            {
+                // Migracao de horario pendente: a carteira sai sem aberta/fechada.
+            }
+        }
+
+        public async Task<IReadOnlyList<PedidoDaLojaDto>> PedidosDaLojaAsync(Guid estabelecimentoId, CancellationToken ct = default)
+        {
+            // Mesmo recorte das contagens (sem simulador nem rascunho), mas o cancelado aparece com a situacao dele.
+            await using var connection = await dataSource.OpenConnectionAsync(ct);
+            var pedidos = (await connection.QueryAsync<PedidoDaLojaDto>(new CommandDefinition(@"
+SELECT p.id AS Id, COALESCE(p.status_pedido, 1) AS StatusCodigo,
+       CASE WHEN p.value::text ~ '^-?[0-9]+(\.[0-9]+)?$' THEN p.value::text::numeric END AS Valor,
+       p.nome_cliente::text AS Cliente, p.telefone_cliente::text AS Telefone, p.data_pedido::text AS FeitoEmBruto
+  FROM pedido p
+ WHERE p.id_estabelecimento = @Loja AND COALESCE(p.origem, '') <> 'simulador' AND COALESCE(p.status_pedido, 1) <> 6
+ ORDER BY p.id DESC
+ LIMIT 10;", new { Loja = estabelecimentoId }, cancellationToken: ct))).ToList();
+            foreach (var pedido in pedidos)
+            {
+                pedido.Status = StatusPedidoExtensions.ToApiKey(pedido.StatusCodigo);
+                pedido.FeitoEm = DeliveryRules.ParseStoredDateTime(pedido.FeitoEmBruto);
+            }
+            return pedidos;
         }
 
         /// <summary>Plano, valor, mes vigente e divida: so da assinatura, com a mesma regra do painel da loja.</summary>

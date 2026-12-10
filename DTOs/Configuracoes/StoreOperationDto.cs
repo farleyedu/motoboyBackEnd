@@ -28,6 +28,9 @@ public sealed class StoreOperationDto
     public ExpedienteEfetivoDto? Expediente { get; set; }
 }
 
+/// <summary>Aberta ou fechada, para a Gestao. <paramref name="Motivo"/> como em <see cref="StoreOperationDto.MotivoFechada"/>.</summary>
+public sealed record FuncionamentoDto(bool Aberta, string? FechaAs, string? Motivo, string? ProximaAbertura);
+
 public sealed class OpenStoreTodayRequest
 {
     // Confere a loja exibida no modal com a loja do token, inclusive durante uma troca de unidade.

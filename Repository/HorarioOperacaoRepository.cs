@@ -123,12 +123,7 @@ namespace APIBack.Repository
             if (await TabelasExistemAsync(connection, transaction, cancellationToken))
                 semana = await LerSemanaAsync(connection, id, DateOnly.FromDateTime(local), transaction, cancellationToken);
 
-            var data = DateOnly.FromDateTime(local);
-            var hoje = HorarioRegras.DiaEfetivo(semana, data);
-            var ontem = HorarioRegras.DiaEfetivo(semana, data.AddDays(-1));
-            var madrugadaDeOntem = ontem is { Aberto: true } && ontem.Fecha < ontem.Abre && local.TimeOfDay < ontem.Fecha;
-            var exibido = madrugadaDeOntem ? ontem : hoje;
-            var dataExibida = madrugadaDeOntem ? data.AddDays(-1) : data;
+            var (exibido, dataExibida) = DiaExibido(semana, local);
             state.Origem = exibido == null ? "sem_horario" : semana!.Especiais.ContainsKey(dataExibida) ? "especial" : "semanal";
             state.AbreAs = exibido?.Abre?.ToString(@"hh\:mm");
             state.FechaAs = exibido?.Fecha?.ToString(@"hh\:mm");
@@ -156,6 +151,59 @@ namespace APIBack.Repository
             var prorrogadoAte = await LerProrrogacaoAsync(connection, id, now, fuso, transaction, cancellationToken);
             state.Expediente = MontarExpediente(semana, local, fuso, virada, personalizada, prorrogadoAte, state.Origem);
             return state;
+        }
+
+        /// <summary>O dia cujo horario vale agora: o de ontem enquanto ele atravessa a meia-noite, senao o de hoje.</summary>
+        private static (HorarioDia? Dia, DateOnly Data) DiaExibido(HorarioSemana? semana, DateTime local)
+        {
+            var data = DateOnly.FromDateTime(local);
+            var ontem = HorarioRegras.DiaEfetivo(semana, data.AddDays(-1));
+            return ontem is { Aberto: true } && ontem.Fecha < ontem.Abre && local.TimeOfDay < ontem.Fecha
+                ? (ontem, data.AddDays(-1))
+                : (HorarioRegras.DiaEfetivo(semana, data), data);
+        }
+
+        /// <summary>
+        /// Aberta ou fechada de varias lojas numa leitura so (lista da Gestao), com a mesma regra de <see cref="LerEstadoAsync(NpgsqlConnection, Guid, DateTimeOffset, NpgsqlTransaction?, CancellationToken)"/>.
+        /// </summary>
+        public static async Task<IReadOnlyDictionary<Guid, FuncionamentoDto>> FuncionamentoDasLojasAsync(NpgsqlConnection connection, Guid[] ids,
+            DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            // to_jsonb: ambiente anterior as colunas de fuso ou de "aceita pedidos" cai no padrao em vez de quebrar a lista.
+            var lojas = (await connection.QueryAsync<(Guid Id, bool Aceita, string? Fuso)>(new CommandDefinition(@"
+SELECT e.id, COALESCE((to_jsonb(e)->>'aceita_pedidos')::boolean, TRUE), to_jsonb(e)->>'timezone_iana'
+  FROM estabelecimentos e WHERE e.id = ANY(@Ids);", new { Ids = ids }, cancellationToken: cancellationToken))).ToList();
+            var semanal = new List<(Guid Loja, int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>();
+            var especiais = new List<(Guid Loja, DateOnly Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>();
+            if (await TabelasExistemAsync(connection, null, cancellationToken))
+            {
+                semanal.AddRange(await connection.QueryAsync<(Guid, int, bool, TimeSpan?, TimeSpan?)>(new CommandDefinition(
+                    "SELECT estabelecimento_id, dia_semana, fechado, abre_as, fecha_as FROM estabelecimento_horario WHERE estabelecimento_id = ANY(@Ids);",
+                    new { Ids = ids }, cancellationToken: cancellationToken)));
+                var hoje = DateOnly.FromDateTime(now.UtcDateTime);
+                // Folga de um dia para cada lado por causa do fuso de cada loja.
+                especiais.AddRange(await connection.QueryAsync<(Guid, DateOnly, bool, TimeSpan?, TimeSpan?)>(new CommandDefinition(
+                    @"SELECT estabelecimento_id, data, fechado, abre_as, fecha_as FROM estabelecimento_horario_especial
+ WHERE estabelecimento_id = ANY(@Ids) AND data BETWEEN @De AND @Ate;",
+                    new { Ids = ids, De = hoje.AddDays(-2), Ate = hoje.AddDays(9) }, cancellationToken: cancellationToken)));
+            }
+            var porSemana = semanal.ToLookup(r => r.Loja);
+            var porData = especiais.ToLookup(r => r.Loja);
+            return lojas.ToDictionary(l => l.Id, l =>
+            {
+                var semana = new HorarioSemana
+                {
+                    TemSemanal = porSemana[l.Id].Any(),
+                    // Nosso indice 0 = segunda; DayOfWeek 0 = domingo.
+                    Semanal = porSemana[l.Id].ToDictionary(r => (DayOfWeek)((r.Dia + 1) % 7), r => new HorarioDia(r.Fechado, r.Abre, r.Fecha)),
+                    Especiais = porData[l.Id].ToDictionary(r => r.Data, r => new HorarioDia(r.Fechado, r.Abre, r.Fecha))
+                };
+                var local = HorarioRegras.ParaHorarioLocal(now.UtcDateTime, string.IsNullOrWhiteSpace(l.Fuso) ? "America/Sao_Paulo" : l.Fuso.Trim());
+                var abertura = HorarioRegras.Avaliar(semana, local);
+                var aberta = l.Aceita && abertura.Dentro;
+                return new FuncionamentoDto(aberta, aberta ? DiaExibido(semana, local).Dia?.Fecha?.ToString(@"hh\:mm") : null,
+                    aberta ? null : !abertura.Dentro ? abertura.Motivo : HorarioRegras.Pausada, aberta ? null : abertura.ProximaAberturaTexto);
+            });
         }
 
         /// <summary>Virada do dia operacional (gestao_caixa_config.virada_do_dia). Sem a tabela ou sem linha: o padrao de 05:00.</summary>

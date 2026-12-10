@@ -74,6 +74,9 @@ namespace APIBack.Controllers
         [HttpGet("lojas/{id:guid}/motoboys")]
         public Task<IActionResult> Motoboys(Guid id) => Run((_, ct) => service.MotoboysDaLojaAsync(id, ct));
 
+        [HttpGet("lojas/{id:guid}/pedidos")]
+        public Task<IActionResult> Pedidos(Guid id) => Run((_, ct) => service.PedidosDaLojaAsync(id, ct));
+
         [HttpGet("lembretes")]
         public Task<IActionResult> Lembretes() => Run((_, ct) => service.LembretesAsync(ct));
 
