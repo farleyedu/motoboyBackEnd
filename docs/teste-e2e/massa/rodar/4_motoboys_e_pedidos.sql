@@ -33,7 +33,7 @@ SELECT l.*, coalesce(h.abre, 1080) AS abre, coalesce(h.dura, 330) AS dura, e.id,
  WHERE NOT EXISTS (SELECT 1 FROM pedido p WHERE p.id_estabelecimento = e.id AND p.origem_ref LIKE 'massa:%');
 
 -- motoboys
-INSERT INTO motoboy (nome, telefone, placa, status, is_simulated, id_estabelecimento)
+INSERT INTO motoboy (nome, telefone, placa_moto, status, is_simulated, id_estabelecimento)
 SELECT (ARRAY['Carlos','Diego','Rafael','Wesley','Jonas','Tiago','Marcelo','Bruno'])[1 + (n + abs(hashtext(l.codigo))) % 8] || ' ' ||
        (ARRAY['Souza','Lima','Prado','Reis','Moura'])[1 + (n * 2 + abs(hashtext(l.codigo))) % 5],
        '+5534900' || lpad((abs(hashtext(l.codigo)) % 90 + 10)::text, 2, '0') || (9000 + n)::text,

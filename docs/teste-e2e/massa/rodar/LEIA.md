@@ -35,3 +35,5 @@ E-mails terminam em `@grupotriangulo.test` (ex.: `dono@`, `gerente.pizzaria@`, `
 
 - Contas de teste de WhatsApp, iFood e Mercado Pago se ligam pelo painel.
 - Pedidos de iFood não são gerados.
+
+Deu erro de coluna que não existe? Rode `0_conferir_colunas.sql` (só leitura): ele lista tudo que os scripts 2 a 6 gravam e o banco não tem. Resultado vazio = estrutura certa.
