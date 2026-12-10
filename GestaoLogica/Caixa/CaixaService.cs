@@ -286,11 +286,24 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
     private async Task GravarMovimento(Guid loja, int usuario, GestaoPapeis.Acesso acesso, MovimentoCaixaRequest req, DateOnly hoje,
         Contas contas, object horario, CancellationToken ct)
     {
-        var gaveta = await Saldo(loja, contas.Gaveta, ct);
-        // Reenvio de um movimento já gravado não é recusado por saldo: ele não tira nada de novo.
-        var jaGravado = await ChaveUsada(loja, req.ChaveIdempotencia!.Trim());
-        CaixaRegras.ValidarMovimento(req.Tipo, req.Valor, jaGravado ? Math.Max(gaveta, req.Valor) : gaveta);
         var motivo = string.IsNullOrWhiteSpace(req.Motivo) ? null : req.Motivo.Trim();
+        var chave = req.ChaveIdempotencia!.Trim();
+        // Diária e compra pela gaveta tratam o próprio reenvio (podem precisar terminar o que ficou pela metade).
+        var quita = req.Tipo == MovimentoCaixa.Pagamento && (req.PessoaId is not null || req.LancamentoId is not null);
+        var jaGravado = await ChaveUsada(loja, chave);
+        // Reenvio do que já gravou: responde como gravado, sem publicar de novo (o livro veria outro horário e recusaria a chave).
+        if (jaGravado && !quita)
+        {
+            if (!await MesmoMovimento(loja, chave, req, motivo))
+                throw new GestaoException("IDEMPOTENCIA_CONFLITO", "Esta chave já foi usada com outro conteúdo.", 409);
+            return;
+        }
+        // De novo com a gaveta travada: o fechamento pode ter terminado enquanto este movimento esperava a vez.
+        if (!jaGravado)
+            await using (var c = await dataSource.OpenConnectionAsync(ct))
+                await DiaAberto(c, loja, hoje);
+        var gaveta = await Saldo(loja, contas.Gaveta, ct);
+        CaixaRegras.ValidarMovimento(req.Tipo, req.Valor, jaGravado ? Math.Max(gaveta, req.Valor) : gaveta);
         var agora = _relogio.GetUtcNow();
         var dados = JsonSerializer.SerializeToElement(new { movimento = req.Tipo, motivo, referencia = req.Referencia, dia = hoje, auditoria = horario }, Json);
 
@@ -345,6 +358,19 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
         }
         GestaoPapeis.ValidarPublicacao(acesso, pedido, hoje, hoje);
         await livro.Publicar(loja, usuario, pedido, ct);
+    }
+
+    private async Task<bool> MesmoMovimento(Guid loja, string chave, MovimentoCaixaRequest req, string? motivo)
+    {
+        await using var c = await dataSource.OpenConnectionAsync();
+        return await c.ExecuteScalarAsync<bool>(@"
+SELECT EXISTS (SELECT 1 FROM gestao_acontecimentos a
+ WHERE a.estabelecimento_id = @loja AND a.chave_idempotencia = @chave
+   AND (SELECT max(abs(l.valor)) FROM gestao_lancamentos l WHERE l.estabelecimento_id = a.estabelecimento_id AND l.acontecimento_id = a.id) = @valor
+   AND ((a.correcao = 'estorno' AND @tipo = @devolucao)
+        OR (a.dados->>'movimento' = @tipo AND a.dados->>'motivo' IS NOT DISTINCT FROM CAST(@motivo AS text)
+            AND a.dados->>'referencia' IS NOT DISTINCT FROM CAST(@referencia AS text))))",
+            new { loja, chave, valor = req.Valor, tipo = req.Tipo, devolucao = MovimentoCaixa.Devolucao, motivo, referencia = req.Referencia });
     }
 
     private static string ChaveDaGaveta(Guid loja) => $"caixa-gaveta:{loja}";
@@ -438,6 +464,8 @@ SELECT s.id, a.id, coalesce(s.descricao, a.descricao),
         var hoje = await SoHoje(loja, req.Dia, ct);
         var contado = CaixaRegras.TotalContado(req.Contagem);
         await using var c = await dataSource.OpenConnectionAsync(ct);
+        // O fechamento também lê o saldo da gaveta e grava: nenhuma saída entra no meio.
+        await using var trava = await TravarGaveta(loja, ct);
         await DiaAberto(c, loja, hoje);
         var row = (await Dia(c, loja, hoje))!;
         // Mesma função da contagem: gaveta pelo livro, digital pela fita da janela real do caixa.
