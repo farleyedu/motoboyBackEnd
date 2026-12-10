@@ -30,6 +30,7 @@ public sealed partial class CaixaService
             await ExigirLojaAberta(loja, ct);
             await SemPendencia(c, loja);
             var contas = await ContasDoCaixa(c, loja, null, ct);
+            await using var trava = await TravarGaveta(loja, ct);
             var gaveta = await Saldo(loja, contas.Gaveta, ct);
             var acerto = CaixaRegras.R2(req.Fundo - gaveta);
             var turno = row.Turno + 1;

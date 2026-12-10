@@ -203,10 +203,10 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         await service.ExigirNaoAtrasado(loja, ct);
         var hoje = await service.Hoje(loja, ct);
         if (r.Dia != hoje) throw new GestaoException("CAMPO_INVALIDO", "O caixa registra só o dia de hoje.", 422);
-        var diaAtual = await service.CarregarDia(loja, hoje, ct);
-        if (diaAtual?.Aguardando is not null)
+        var caixa = await service.SituacaoDoDia(loja, hoje, ct);
+        if (caixa.Aguardando)
             throw new GestaoException("AGUARDANDO_APROVACAO", "O fechamento do caixa espera a aprovação do gerente: não dá para vender agora.", 409);
-        if (diaAtual is not { Aberto: true })
+        if (!caixa.Aberto)
             throw new GestaoException("SEM_CAIXA", "Abra o caixa antes de vender no balcão.", 409);
         CreatedPedidoDto pedido;
         try

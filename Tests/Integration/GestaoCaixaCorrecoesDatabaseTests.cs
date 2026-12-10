@@ -331,4 +331,27 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         Assert.Equal(110m, await a.SaldoGaveta()); // 120 − 10
         Assert.Equal(1, (await a.Caixa.CarregarDia(a.Loja, a.Hoje, default))!.CorrecoesFundo!.Count);
     }
+
+    [DeliveryDatabaseFact]
+    public async Task Duas_sangrias_ao_mesmo_tempo_nao_deixam_a_gaveta_negativa()
+    {
+        await using var a = await Ambiente.Criar();
+        await a.Abrir(200);
+
+        var tentativas = new[] { "c1", "c2" }.Select(chave => Task.Run(async () =>
+        {
+            try { await a.Mover(chave, MovimentoCaixa.Sangria, 150); return (chave, codigo: (string?)null); }
+            catch (GestaoException ex) { return (chave, codigo: ex.Codigo); }
+        }));
+        var r = await Task.WhenAll(tentativas);
+
+        var gravada = Assert.Single(r, x => x.codigo is null);
+        Assert.Equal("SEM_SALDO", Assert.Single(r, x => x.codigo is not null).codigo);
+        Assert.Equal(50m, await a.SaldoGaveta());
+
+        // Reenviar a que gravou não duplica nem é recusado por saldo.
+        await a.Mover(gravada.chave, MovimentoCaixa.Sangria, 150);
+        Assert.Equal(50m, await a.SaldoGaveta());
+        Assert.Equal(1, await a.Scalar<int>("SELECT count(*) FROM gestao_acontecimentos WHERE tipo = 'sangria'"));
+    }
 }

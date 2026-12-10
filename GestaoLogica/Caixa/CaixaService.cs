@@ -18,6 +18,8 @@ namespace APIBack.GestaoLogica.Caixa;
 public interface ICaixaService
 {
     Task<CaixaDoDia?> CarregarDia(Guid loja, DateOnly dia, CancellationToken ct);
+    /// <summary>Só o estado do caixa do dia, sem montar a fita: é o que a venda precisa conferir antes de gravar.</summary>
+    Task<(bool Aberto, bool Aguardando)> SituacaoDoDia(Guid loja, DateOnly dia, CancellationToken ct);
     Task<CaixaDoDia> Abrir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, AbrirCaixaRequest req, CancellationToken ct);
     Task<CaixaDoDia> RegistrarMovimento(Guid loja, int usuario, GestaoPapeis.Acesso acesso, MovimentoCaixaRequest req, CancellationToken ct);
     Task<ConferenciaDaContagem> ConferirContagem(Guid loja, int usuario, DateOnly dia, ContagemCaixa contagem, CancellationToken ct);
@@ -198,6 +200,15 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
             ContaMaquininha: contaMaquininha, Avisos: avisos);
     }
 
+    public async Task<(bool Aberto, bool Aguardando)> SituacaoDoDia(Guid loja, DateOnly dia, CancellationToken ct)
+    {
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var row = await Dia(c, loja, dia);
+        if (row is null || row.FechadoEm is not null) return (false, false);
+        var aguardando = EnvioDe(row) is not null;
+        return (!aguardando && row.EnvioEm is null, aguardando);
+    }
+
     public async Task<CaixaDoDia> Abrir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, AbrirCaixaRequest req, CancellationToken ct)
     {
         if (req.Fundo < 0 || decimal.Round(req.Fundo, 2) != req.Fundo) throw Invalido("Fundo de troco: zero ou mais, até 2 casas.");
@@ -266,8 +277,19 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
             contas = await ContasDoCaixa(c, loja, null, ct);
             horario = await AuditoriaDoHorario(c, loja, hoje, ct);
         }
+        // Uma saída por vez: conferir o saldo e gravar acontecem com a gaveta travada. A resposta é montada já sem a trava.
+        await using (await TravarGaveta(loja, ct))
+            await GravarMovimento(loja, usuario, acesso, req, hoje, contas, horario, ct);
+        return (await CarregarDia(loja, hoje, ct))!;
+    }
+
+    private async Task GravarMovimento(Guid loja, int usuario, GestaoPapeis.Acesso acesso, MovimentoCaixaRequest req, DateOnly hoje,
+        Contas contas, object horario, CancellationToken ct)
+    {
         var gaveta = await Saldo(loja, contas.Gaveta, ct);
-        CaixaRegras.ValidarMovimento(req.Tipo, req.Valor, gaveta);
+        // Reenvio de um movimento já gravado não é recusado por saldo: ele não tira nada de novo.
+        var jaGravado = await ChaveUsada(loja, req.ChaveIdempotencia!.Trim());
+        CaixaRegras.ValidarMovimento(req.Tipo, req.Valor, jaGravado ? Math.Max(gaveta, req.Valor) : gaveta);
         var motivo = string.IsNullOrWhiteSpace(req.Motivo) ? null : req.Motivo.Trim();
         var agora = _relogio.GetUtcNow();
         var dados = JsonSerializer.SerializeToElement(new { movimento = req.Tipo, motivo, referencia = req.Referencia, dia = hoje, auditoria = horario }, Json);
@@ -281,7 +303,7 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
                 ChaveIdempotencia = req.ChaveIdempotencia.Trim(), Motivo = Cortar($"Devolução: {motivo ?? "pedido devolvido"}", 300),
                 ConfirmacaoHumana = true,
             }, ct);
-            return (await CarregarDia(loja, hoje, ct))!;
+            return;
         }
 
         if (req.Tipo == MovimentoCaixa.Pagamento && (req.PessoaId is not null || req.LancamentoId is not null))
@@ -289,7 +311,7 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
             // Diária ou compra paga pela gaveta: quita o que já está a pagar (não cria outra despesa) e o dinheiro sai da gaveta.
             if (!acesso.PodeLancar) throw new GestaoException("SEM_PERMISSAO", "Você não pode registrar no caixa.", 403);
             await PagarPelaGaveta(loja, usuario, req, hoje, contas.Gaveta, motivo, ct);
-            return (await CarregarDia(loja, hoje, ct))!;
+            return;
         }
 
         var pedido = new PublicarAcontecimentoRequest
@@ -323,7 +345,25 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
         }
         GestaoPapeis.ValidarPublicacao(acesso, pedido, hoje, hoje);
         await livro.Publicar(loja, usuario, pedido, ct);
-        return (await CarregarDia(loja, hoje, ct))!;
+    }
+
+    private static string ChaveDaGaveta(Guid loja) => $"caixa-gaveta:{loja}";
+
+    /// <summary>
+    /// Trava a gaveta da loja até o retorno ser descartado. Usa chave e conexão próprias porque o livro grava em outras conexões:
+    /// com a chave do caixa ("caixa:{loja}") uma delas poderia esperar por esta para sempre.
+    /// </summary>
+    private async Task<NpgsqlConnection> TravarGaveta(Guid loja, CancellationToken ct)
+    {
+        var c = await dataSource.OpenConnectionAsync(ct);
+        try
+        {
+            // Descartar a conexão desfaz a transação e solta a trava.
+            await c.BeginTransactionAsync(ct);
+            await c.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@chave, 0))", new { chave = ChaveDaGaveta(loja) });
+            return c;
+        }
+        catch { await c.DisposeAsync(); throw; }
     }
 
     public async Task<APagarNaGaveta> APagar(Guid loja, CancellationToken ct) =>

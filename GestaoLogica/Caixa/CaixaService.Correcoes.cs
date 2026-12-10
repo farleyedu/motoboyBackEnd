@@ -290,6 +290,8 @@ UPDATE gestao_caixa_solicitacoes SET status = 'aprovada', decidido_por = @usuari
         if (fundoNovo == efetivo) throw Invalido("O fundo novo é igual ao atual.");
         var diferenca = CaixaRegras.R2(fundoNovo - efetivo);
         var contas = await ContasDoCaixa(c, loja, null, ct);
+        // Na transação de quem chama: a gaveta fica travada até a transferência ser confirmada.
+        await Travar(c, tx, ChaveDaGaveta(loja));
         if (diferenca < 0 && await Saldo(loja, contas.Gaveta, ct) < -diferenca)
             throw new GestaoException("SALDO_INSUFICIENTE", "A gaveta não tem esse valor para voltar ao cofre.", 422);
         var ajusteId = Guid.NewGuid();
