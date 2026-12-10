@@ -360,6 +360,12 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy(APIBack.Controllers.SocialWorkerController.LimitePareamento, context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    // Recado do teste no navegador (sem login): 30 por minuto por cliente. Atrás do proxy da hospedagem vale o primeiro
+    // endereço do X-Forwarded-For (só quando a conexão vem da rede privada, como no cardápio público).
+    options.AddPolicy(APIBack.TestesNavegador.TesteRecadoController.Limite, context => RateLimitPartition.GetFixedWindowLimiter(
+        APIBack.Controllers.LimitePublicoDoCardapio.EnderecoEncaminhado(context, context.Connection.RemoteIpAddress)
+            ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.ContentType = "application/json";

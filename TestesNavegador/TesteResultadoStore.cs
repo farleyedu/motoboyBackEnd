@@ -72,18 +72,53 @@ atualizado_em AS AtualizadoEm, atualizado_por AS AtualizadoPor
         var salvos = new List<TesteResultadoDto>();
         foreach (var (caminho, req, passos) in validos)
         {
-            var antes = await connection.QuerySingleOrDefaultAsync<Linha>(new CommandDefinition(
-                $"SELECT {Colunas} FROM teste_resultado WHERE modulo = @Modulo AND caminho = @Caminho FOR UPDATE",
-                new { Modulo = modulo, Caminho = caminho }, tx, cancellationToken: ct));
+            var antes = await TravarAsync(connection, tx, modulo, caminho, ct);
+            salvos.Add((await GravarAsync(connection, tx, modulo, caminho, req, passos, antes, usuario, ct)).Dto());
+        }
+        await tx.CommitAsync(ct);
+        return salvos;
+    }
 
-            var (manterVersao, versao) = TesteResultadoRegras.Texto(req.Versao);
-            var (manterLoja, loja) = TesteResultadoRegras.Texto(req.Loja);
-            var (manterDefeito, defeito) = TesteResultadoRegras.Texto(req.Defeito);
-            var (manterObs, observacao) = TesteResultadoRegras.Texto(req.Observacao);
-            var versaoNova = manterVersao ? antes?.Versao : versao;
-            var manterOk = antes is not null && antes.OkDoDonoEm is not null && TesteResultadoRegras.MantemOk(antes.Situacao, antes.Versao, req.Situacao!, versaoNova);
+    /// <summary>
+    /// Recado sem login (POST api/testes/recado): grava o que <see cref="TesteRecadoRegras.Decidir"/> deixa. Caminho com
+    /// o ok do dono fica como está e volta como recusado; os outros entram juntos, numa transação.
+    /// </summary>
+    public async Task<(List<string> Gravados, List<TesteRecadoRecusa> Recusados)> GravarRecadoAsync(IReadOnlyList<TesteRecadoItem> itens, CancellationToken ct)
+    {
+        var gravados = new List<string>();
+        var recusados = new List<TesteRecadoRecusa>();
+        if (itens.Count == 0) return (gravados, recusados);
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        foreach (var item in itens)
+        {
+            var antes = await TravarAsync(connection, tx, item.Modulo, item.Caminho, ct);
+            var (req, recusa) = TesteRecadoRegras.Decidir(item, Utc(antes?.OkDoDonoEm), antes?.Observacao, DateTimeOffset.UtcNow);
+            if (recusa is not null) { recusados.Add(recusa); continue; }
+            await GravarAsync(connection, tx, item.Modulo, item.Caminho, req!, item.Passos, antes, null, ct);
+            gravados.Add($"{item.Modulo}/{item.Caminho}");
+        }
+        await tx.CommitAsync(ct);
+        return (gravados, recusados);
+    }
 
-            var linha = await connection.QuerySingleAsync<Linha>(new CommandDefinition($"""
+    private static Task<Linha?> TravarAsync(NpgsqlConnection connection, NpgsqlTransaction tx, string modulo, string caminho, CancellationToken ct) =>
+        connection.QuerySingleOrDefaultAsync<Linha>(new CommandDefinition(
+            $"SELECT {Colunas} FROM teste_resultado WHERE modulo = @Modulo AND caminho = @Caminho FOR UPDATE",
+            new { Modulo = modulo, Caminho = caminho }, tx, cancellationToken: ct));
+
+    /// <summary>Campo nulo mantém o que já estava (<paramref name="antes"/>); o ok só fica se o teste visto continua o mesmo.</summary>
+    private static Task<Linha> GravarAsync(NpgsqlConnection connection, NpgsqlTransaction tx, string modulo, string caminho,
+        SalvarTesteResultadoRequest req, string? passos, Linha? antes, int? usuario, CancellationToken ct)
+    {
+        var (manterVersao, versao) = TesteResultadoRegras.Texto(req.Versao);
+        var (manterLoja, loja) = TesteResultadoRegras.Texto(req.Loja);
+        var (manterDefeito, defeito) = TesteResultadoRegras.Texto(req.Defeito);
+        var (manterObs, observacao) = TesteResultadoRegras.Texto(req.Observacao);
+        var versaoNova = manterVersao ? antes?.Versao : versao;
+        var manterOk = antes is not null && antes.OkDoDonoEm is not null && TesteResultadoRegras.MantemOk(antes.Situacao, antes.Versao, req.Situacao!, versaoNova);
+
+        return connection.QuerySingleAsync<Linha>(new CommandDefinition($"""
 INSERT INTO teste_resultado AS t (modulo, caminho, situacao, quando, versao, loja, passos, defeito, observacao, ok_do_dono_em, ok_do_dono_por, origem, atualizado_em, atualizado_por)
 VALUES (@Modulo, @Caminho, @Situacao, @Quando, @Versao, @Loja, CAST(@Passos AS jsonb), @Defeito, @Observacao, @OkEm, @OkPor, @Origem, NOW(), @Usuario)
 ON CONFLICT (modulo, caminho) DO UPDATE SET
@@ -92,25 +127,21 @@ ON CONFLICT (modulo, caminho) DO UPDATE SET
     origem = EXCLUDED.origem, atualizado_em = NOW(), atualizado_por = EXCLUDED.atualizado_por
 RETURNING {Colunas}
 """, new
-            {
-                Modulo = modulo,
-                Caminho = caminho,
-                req.Situacao,
-                Quando = (req.Quando ?? Utc(antes?.Quando))?.UtcDateTime,
-                Versao = versaoNova,
-                Loja = manterLoja ? antes?.Loja : loja,
-                Passos = passos ?? antes?.PassosJson ?? "[]",
-                Defeito = manterDefeito ? antes?.Defeito : defeito,
-                Observacao = manterObs ? antes?.Observacao : observacao,
-                OkEm = manterOk ? antes!.OkDoDonoEm : null,
-                OkPor = manterOk ? antes!.OkDoDonoPor : null,
-                Origem = req.Origem ?? "dono",
-                Usuario = usuario,
-            }, tx, cancellationToken: ct));
-            salvos.Add(linha.Dto());
-        }
-        await tx.CommitAsync(ct);
-        return salvos;
+        {
+            Modulo = modulo,
+            Caminho = caminho,
+            req.Situacao,
+            Quando = (req.Quando ?? Utc(antes?.Quando))?.UtcDateTime,
+            Versao = versaoNova,
+            Loja = manterLoja ? antes?.Loja : loja,
+            Passos = passos ?? antes?.PassosJson ?? "[]",
+            Defeito = manterDefeito ? antes?.Defeito : defeito,
+            Observacao = manterObs ? antes?.Observacao : observacao,
+            OkEm = manterOk ? antes!.OkDoDonoEm : null,
+            OkPor = manterOk ? antes!.OkDoDonoPor : null,
+            Origem = req.Origem ?? "dono",
+            Usuario = usuario,
+        }, tx, cancellationToken: ct));
     }
 
     public async Task<TesteResultadoDto> DarOkAsync(string modulo, string caminho, bool ok, int? usuario, CancellationToken ct)

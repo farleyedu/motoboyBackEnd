@@ -37,7 +37,10 @@ public sealed class SalvarTesteResultadoRequest
     public JsonElement? Passos { get; set; }
     public string? Defeito { get; set; }
     public string? Observacao { get; set; }
-    /// <summary>"ia" quando vem do teste no navegador; "dono" quando é edição na tela.</summary>
+    /// <summary>
+    /// "ia" quando vem do teste no navegador; "dono" quando é edição na tela. "recado" (envio sem login) só é gravado pelo
+    /// POST api/testes/recado: aqui é recusado.
+    /// </summary>
     public string? Origem { get; set; }
 }
 

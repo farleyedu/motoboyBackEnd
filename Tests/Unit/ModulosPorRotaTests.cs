@@ -82,7 +82,9 @@ public class ModulosPorRotaTests
         // ponto da equipe (Mesas P02): vale para garcom, cozinha, caixa e motoboy, com ou sem o modulo Mesas
         "api/v2/equipe/ponto",
         // assistente da Zippy: qualquer loja logada conversa; cada acao confere a permissao e o modulo dela no confirmar
-        "api/v2/assistente"
+        "api/v2/assistente",
+        // recado do teste no navegador (sem login, so grava resultado de teste da Gestao > Testes): nao e da loja
+        "api/testes/recado"
     };
 
     [Fact]
