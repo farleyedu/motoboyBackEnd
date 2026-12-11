@@ -1,0 +1,9 @@
+<Project>
+  <!-- Os pacotes do SkiaSharp trazem os símbolos nativos de Windows (libSkiaSharp.pdb, ~90 MB por arquitetura), copiados para o bin de cada projeto. -->
+  <Target Name="SemSimbolosNativos" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)" Condition="'%(Extension)' == '.pdb'" />
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+</Project>
