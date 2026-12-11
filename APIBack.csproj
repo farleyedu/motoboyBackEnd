@@ -4,6 +4,8 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Os testes tem projeto proprio (Tests/APIBack.Tests.csproj); a copia de publicacao nao entra no build. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**;TestResults\**;.codex-publish-check\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,11 +21,6 @@
     <!-- ================= ZIPPYGO AUTOMATION SECTION (BEGIN) ================= -->
     <PackageReference Include="Serilog.AspNetCore" Version="8.0.1" />
     <PackageReference Include="Serilog.Sinks.Console" Version="5.0.1" />
-    <!-- Test dependencies -->
-    <PackageReference Include="xunit" Version="2.4.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="2.4.5" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
-    <PackageReference Include="Moq" Version="4.20.69" />
     <!-- ================= ZIPPYGO AUTOMATION SECTION (END) =================== -->
   </ItemGroup>
 
@@ -42,6 +39,10 @@
     <!-- Lida no boot (AdditionalMigrationsPaths) e pelos testes de banco. -->
     <Content Include="Migrations\Inteligencia\*.sql" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="OpenAI" Version="2.15.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="APIBack.Tests" />
   </ItemGroup>
 
 </Project>

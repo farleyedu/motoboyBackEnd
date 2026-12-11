@@ -114,6 +114,20 @@ dotnet run
 
 O arquivo `appsettings.Local.json` é carregado automaticamente fora do ambiente Render e sobrescreve os valores de `appsettings.json`. No Render, os segredos são fornecidos via `appsettings.secrets.json` montado em `/etc/secrets/`.
 
+#### Testes
+
+Os testes ficam em `Tests/APIBack.Tests.csproj`, separado da API. Rode sempre pela solução (`dotnet test APIBack.csproj` não acha testes):
+
+```powershell
+dotnet test APIBack.sln
+```
+
+Sem banco, os testes de integração (`Tests/Integration` e os marcados com `[DeliveryDatabaseFact]`) aparecem como ignorados. Para rodá-los, aponte a variável `TEST_DELIVERY_DATABASE` para um PostgreSQL **local** (`Host` `localhost` ou `127.0.0.1`) com um usuário que possa criar esquemas e bancos. Nunca use o banco de produção. Os testes abrem muitas conexões: suba o servidor de teste com `max_connections` alto (por exemplo 1500), senão há falhas `53300`.
+
+```powershell
+$env:TEST_DELIVERY_DATABASE = "Host=127.0.0.1;Port=5432;Database=zippy_testes;Username=postgres;Password=SUA_SENHA_LOCAL"
+```
+
 **Variáveis obrigatórias para funcionamento completo:**
 
 | Chave | Descrição |
