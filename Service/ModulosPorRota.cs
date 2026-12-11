@@ -62,6 +62,7 @@ public static class ModulosPorRota
             if (s.Contains("faqs") || s.Contains("faq")) return "FAQ";
             if (s.Contains("disponibilidade")) return "Disponibilidade";
         }
+        // api/endereco/* tambem cai aqui de proposito: ver a lista de rotas abertas em ModulosPorRotaTests.
         return null;
     }
 

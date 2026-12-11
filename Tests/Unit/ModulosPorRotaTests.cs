@@ -55,6 +55,7 @@ public class ModulosPorRotaTests
     [InlineData("/api/v2/delivery/horarios-especiais/7")]
     [InlineData("/api/cardapio/9f1c4c5e-8a42-4a76-9a39-111111111111/atencao-motoboy")]
     [InlineData("/api/configuracoes/estabelecimento")]
+    [InlineData("/api/endereco/resolver")]
     [InlineData("/wa/webhook")]
     [InlineData("/hubs/delivery")]
     [InlineData("")]
@@ -83,6 +84,10 @@ public class ModulosPorRotaTests
         "api/v2/equipe/ponto",
         // assistente da Zippy: qualquer loja logada conversa; cada acao confere a permissao e o modulo dela no confirmar
         "api/v2/assistente",
+        // endereco (CEP, ponto, cobertura): basico e usado por telas de varios modulos (loja, motoboys, clientes, pedidos, caixa, chat),
+        // inclusive a configuracao da loja sem modulo nenhum. Exige login; o unico dado de cliente e o ponto ja salvo, devolvido so a quem
+        // envia o mesmo endereco, e so dentro da loja do login. Um modulo so (Clientes ou Pedidos) quebraria as outras telas.
+        "api/endereco",
         // recado do teste no navegador (sem login, so grava resultado de teste da Gestao > Testes): nao e da loja
         "api/testes/recado"
     };
