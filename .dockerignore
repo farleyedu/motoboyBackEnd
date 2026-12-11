@@ -1,0 +1,11 @@
+# Nao entra na imagem: saidas de build, testes e arquivos soltos da maquina de desenvolvimento.
+**/bin
+**/obj
+Tests
+TestResults
+.vs
+.codex-publish-check
+appsettings.Local.json
+npp.*.exe
+tmp1.txt
+replacements.txt

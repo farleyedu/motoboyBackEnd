@@ -8,8 +8,9 @@ EXPOSE 80
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 COPY . .
-RUN dotnet restore APIBack.csproj
-RUN dotnet publish APIBack.csproj -c Release -o /app/publish --no-restore
+# So linux-x64: sem o RID a publicacao leva as bibliotecas nativas (e simbolos) de Windows, macOS e ARM, uns 470 MB.
+RUN dotnet restore APIBack.csproj -r linux-x64
+RUN dotnet publish APIBack.csproj -c Release -r linux-x64 --self-contained false -o /app/publish --no-restore
 
 # Etapa final
 FROM base AS final
