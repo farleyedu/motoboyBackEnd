@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -98,15 +99,20 @@ namespace APIBack.Services
                 new { LockId = MigrationAdvisoryLock });
             try
             {
+                // Uma leitura so para todos os arquivos (antes eram duas idas ao banco por arquivo, em todo boot). So e
+                // refeita depois de executar um SQL, porque ele pode registrar outras versoes.
+                HashSet<string>? applied = null;
                 foreach (var path in files)
                 {
                     var version = Path.GetFileNameWithoutExtension(path);
-                    if (await IsAppliedAsync(connection, version))
+                    applied ??= await LoadAppliedAsync(connection);
+                    if (applied.Contains(version))
                     {
                         continue;
                     }
 
                     _logger.LogInformation("Aplicando migration do delivery {Version}.", version);
+                    applied = null;
                     try
                     {
                         var sql = await File.ReadAllTextAsync(path, cancellationToken);
@@ -143,21 +149,15 @@ namespace APIBack.Services
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        private static async Task<bool> IsAppliedAsync(NpgsqlConnection connection, string version)
+        private static async Task<HashSet<string>> LoadAppliedAsync(NpgsqlConnection connection)
         {
             var tableExists = await connection.ExecuteScalarAsync<bool>(
                 "SELECT to_regclass('public.delivery_tracking_schema_versions') IS NOT NULL;");
-            if (!tableExists)
-            {
-                return false;
-            }
-
-            return await connection.ExecuteScalarAsync<bool>(@"
-SELECT EXISTS (
-    SELECT 1
-      FROM delivery_tracking_schema_versions
-     WHERE version = @Version
-);", new { Version = version });
+            return tableExists
+                ? new HashSet<string>(
+                    await connection.QueryAsync<string>("SELECT version FROM delivery_tracking_schema_versions;"),
+                    StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
         }
     }
 }
