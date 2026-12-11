@@ -62,3 +62,76 @@ Ordem de publicação, a ser executada separadamente:
 3. Confirmar presença/configuração e cache na instância única. O intervalo é entregue pela API; o app antigo ainda limita seu batimento a 60 s.
 4. Publicar a versão web e gerar/instalar o APK contendo os novos tetos de intervalo e a paginação, junto com as mudanças visuais anteriores que devam entrar na versão.
 5. Validar no Android/iPhone: voltar de Maps/bloqueio de tela; doze minutos sem sinal; encerramento explícito; troca de aparelho; conta sem vínculo; rolagem/busca; mensagens e anexos em tempo real.
+
+---
+
+# Compilação, testes, subida e imagem — 11/12/2026
+
+Medido na máquina do dono (Windows 11, 8 núcleos, SDK 10.0.404), em cópias do repositório numa pasta temporária. Banco: PostgreSQL 18 local, descartável. Nada foi lido nem gravado no banco de produção.
+
+## Antes e depois
+
+| Medida | Antes | Depois |
+| --- | --- | --- |
+| Build frio, solução (2 rodadas) | 138,5 s / 89,2 s | 107,9 s / 87,7 s |
+| Build frio, só a API | 89 a 139 s | 63,2 s |
+| Incremental da API (mudando `Program.cs`) | 52,1 s / 36,5 s | 31,4 s / 25,9 s |
+| Incremental mudando só um teste | 36 a 52 s (mesmo projeto) | 13,1 s |
+| Build sem mudança | 3,6 s | 5,0 s (agora são 2 projetos) |
+| `dotnet test --no-build`, sem banco | 24,3 s | 20,9 s |
+| `dotnet test` depois de mudar um arquivo | 46,3 s | 43,3 s |
+| `bin` (Debug) | 539 MB | 253 MB da API + 266 MB dos testes |
+| `dotnet publish` sem RID | 549 MB | 261 MB |
+| Publicação do `Dockerfile` (linux-x64) | 549 MB (era sem RID) | 72 MB |
+| Subida local, banco sem atraso | 4,04 s | 3,28 s |
+| Subida local, ~30 ms por consulta | 15,66 s | 2,76 s |
+| Subida local, ~65 ms por consulta | 29,72 s | 3,73 s |
+| Linhas de log por requisição | 8,7 | 1,5 a 1,7 |
+
+Como ler:
+
+- Os tempos de build variam muito entre rodadas (o frio foi de 138 a 89 s sem mudar nada). Ganho claro: build só da API, incremental e mudança só em teste. Build da solução inteira e `dotnet test` completo ficaram praticamente iguais.
+- "Subida" é do `dotnet APIBack.dll` até a primeira resposta HTTP, mediana de 5 vezes, com as 215 migrations já registradas como aplicadas (um boot normal). O atraso até o banco foi simulado por um proxy local; o valor por consulta é o observado (diferença de tempo dividida pelas 430 consultas).
+- Tamanho da imagem Docker não foi medido (não há Docker na máquina). A tabela traz o tamanho da publicação, que é a camada que muda; a base `aspnet:8.0` com `ffmpeg` continua igual.
+- Rotas: só `GET /api/auth/me` sem token foi chamada (para contar log). Não há no repositório o esquema base do banco (`pedido`, `estabelecimentos` etc.), então **nenhuma rota com dados nem `EXPLAIN ANALYZE` foi medida**. A vazão dessa rota oscilou de 1.350 a 2.120 req/s sem relação com as mudanças: sem conclusão.
+
+## O que mudou
+
+1. Testes em `Tests/APIBack.Tests.csproj` (rodar com `dotnet test APIBack.sln`). Mesma contagem de antes, mais 1 caso de rota e 1 teste de migrations.
+2. `Dockerfile` publica só `linux-x64`; `.dockerignore` novo.
+3. Boot: as migrations aplicadas são lidas uma vez, não com 2 consultas por arquivo.
+4. Log: uma linha por requisição.
+5. `Directory.Build.targets`: não copia os `.pdb` nativos do SkiaSharp.
+
+## Testes
+
+- Sem banco: 4.172 passam, 606 ignorados, 1 falha que já existia (`ChamadosHttpTests.StoreAndManagementCanReplyWithImagesOnlyOrTextOnly`, 403 em vez de 200).
+- Com `TEST_DELIVERY_DATABASE` num banco vazio: antes 172 a 176 falhas em 4.800; depois da separação 166 em 4.802. A lista muda um pouco entre rodadas (testes instáveis; os 4 que só apareceram no "depois" passam isolados). A maior parte é `IfoodIntegrationException` ("Não foi possível obter acesso ao iFood") e tabelas ou colunas ausentes no banco de teste. Isso já acontecia e não foi corrigido.
+
+## Investigado e deixado como está
+
+- O compilador (`Csc`) é quase todo o build: 129 de 138 s. Sem analisadores o frio cai uns 10 a 20 s e o incremental uns 5 s; ficaram ligados porque são os avisos do dia a dia.
+- Arquivos soltos (`npp...exe`, `tmp1.txt`, `replacements.txt`) não entram no build, mas estão no Git, assim como `.codex-publish-check/` (572 arquivos de uma publicação antiga).
+- Compressão: o Cloudflare na frente do Render já entrega `br`.
+- Para olhar depois, sem medição: o repositório tem 31 usos de `SELECT *`; `PedidoRepository` (linhas 169 a 178) bloqueia `async` com `GetAwaiter().GetResult()`; há `new NpgsqlConnection(...)` fora do `NpgsqlDataSource` (um segundo pool).
+- Em produção `/swagger/v1/swagger.json` responde 500. Localmente a causa é rota duplicada `POST api/v2/chamados` (`Abrir` e `AbrirComImagens`).
+
+## Próximos passos, em ordem de ganho
+
+| # | O que | Ganho esperado | Risco |
+| --- | --- | --- | --- |
+| 1 | Publicar no Render | Boot menor (proporcional à distância até o banco) e imagem uns 480 MB menor | Baixo; conferir no log do primeiro deploy |
+| 2 | Rodar `docs/banco/diagnostico-desempenho.sql` no DBeaver e criar índices em cima do resultado | Desconhecido até medir; é onde estão as rotas lentas | Índice bloqueia escrita enquanto é criado |
+| 3 | Excluir `bin`, `obj` e o cache do NuGet da verificação do Defender | Não medido | Reduz a proteção dessas pastas |
+| 4 | Testar `PublishReadyToRun` no Render | Local: 4,3 s para 3,8 s (com ruído) | Publicação passa de 72 para 141 MB |
+| 5 | Tirar `.codex-publish-check/` e os arquivos soltos do Git | Clone e contexto de build menores | Baixo |
+| 6 | Desligar analisadores no build local | 10 a 20 s no build frio | Perde avisos no terminal |
+| 7 | Montar um esquema base de teste e corrigir as falhas de integração | Testes de banco voltam a valer | Trabalho grande |
+
+## Defender: como medir (nada foi alterado)
+
+Num PowerShell, na pasta `motoboyBackEnd`, meça antes e depois de adicionar as exclusões em Segurança do Windows (pastas `bin`, `obj`, `Tests\bin`, `Tests\obj` e `%USERPROFILE%\.nuget\packages`):
+
+```powershell
+dotnet build-server shutdown; Remove-Item -Recurse -Force bin, obj, Tests\bin, Tests\obj -ErrorAction SilentlyContinue; dotnet restore APIBack.sln; (Measure-Command { dotnet build APIBack.sln --no-restore }).TotalSeconds
+```
