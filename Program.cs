@@ -53,6 +53,9 @@ Log.Logger = new LoggerConfiguration()
     .Enrich.FromLogContext()
     // Mascara access_token (JWT do SignalR) e afins antes de qualquer log sair.
     .Enrich.With(new APIBack.Infrastructure.Logging.SensitiveQueryStringEnricher())
+    // O Serilog nao le "Logging:LogLevel": sem isto cada requisicao gera varias linhas do ASP.NET. Fica uma so (UseSerilogRequestLogging).
+    .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+    .MinimumLevel.Override("System.Net.Http.HttpClient", Serilog.Events.LogEventLevel.Warning)
     .WriteTo.Console()
     .CreateLogger();
 builder.Host.UseSerilog();
@@ -630,6 +633,7 @@ if (app.Environment.IsDevelopment() || app.Environment.IsProduction())
 // Do not force HTTPS redirection; webhook expects HTTP on port 7137
 
 // Usar o middleware de CORS
+app.UseSerilogRequestLogging();
 app.UseRouting();
 app.UseRequestDecompression();
 app.UseCors("AllowAll");
