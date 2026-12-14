@@ -43,10 +43,14 @@ public sealed partial class CaixaService
         var vendasSemConta = inicio is null ? 0 : await c.ExecuteScalarAsync<int>(@"
 SELECT count(*)::int FROM gestao_acontecimentos a
  WHERE a.estabelecimento_id = @loja AND a.tipo = 'venda' AND a.corrige_id IS NULL AND a.data_fato >= @inicio AND a.data_fato <= @fim
-   AND to_jsonb(a.dados) @> CAST('{""pendencias"":[""sem_conta_maquininha""]}' AS jsonb)",
+   AND to_jsonb(a.dados) @> CAST('{""pendencias"":[""sem_conta_maquininha""]}' AS jsonb)
+   -- A pendência também marca a venda que caiu em ""Maquininha a conciliar"" (essa está no esperado): só conta a que ficou sem conta.
+   AND EXISTS (SELECT 1 FROM gestao_lancamentos l WHERE l.estabelecimento_id = a.estabelecimento_id AND l.acontecimento_id = a.id
+                  AND l.natureza = 'receita' AND l.conta_id IS NULL AND l.descricao IN ('Pagamento: pix', 'Pagamento: deb', 'Pagamento: cre'))",
             new { loja, inicio, fim = fim ?? _relogio.GetUtcNow() });
         if (vendasSemConta > 0)
-            avisos.Add($"{vendasSemConta} venda(s) em Pix/cartão ficaram sem conta de maquininha e não estão no esperado.");
+            avisos.Add(vendasSemConta == 1 ? "1 venda em Pix/cartão ficou sem conta de maquininha e não está no esperado."
+                : $"{vendasSemConta} vendas em Pix/cartão ficaram sem conta de maquininha e não estão no esperado.");
         var semForma = fita.Count(l => l.Pendencia is not null);
         if (semForma > 0)
             avisos.Add($"{semForma} linha(s) digital(is) sem forma conhecida ficaram fora da conferência.");

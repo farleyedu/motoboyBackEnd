@@ -20,6 +20,10 @@ public static class PagamentoDoPedido
 /// <summary>Regras puras do caixa (as mesmas do caixaModelo.ts do Painel): contagem, diferença, troco que fica e movimentos.</summary>
 public static class CaixaRegras
 {
+    /// <summary>Id estável a partir de uma chave de idempotência: o reenvio da mesma tentativa acha o mesmo registro.</summary>
+    public static Guid IdDaChave(string chave) =>
+        new(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(chave)));
+
     /// <summary>
     /// Situação financeira de um pedido que ainda não foi concluído (não existe venda no livro): só o que o pedido afirma. A forma
     /// combinada nunca prova recebimento; ausência de informação vira "a receber", nunca "pago". iFood: o que o app cobrou é recebível

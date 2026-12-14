@@ -66,6 +66,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
 
             // Gerente fecha contando R$ 140 (faltou R$ 10), deixa R$ 100 de troco: R$ 40 vão para o cofre.
             var contagem = new ContagemCaixa(new Dictionary<int, int> { [100] = 1, [20] = 2 }, 0);
+            await caixa.ConferirContagem(loja, 7, hoje, contagem, default);
             var dia = await caixa.Fechar(loja, 7, gerente, new FecharCaixaRequest(hoje, contagem, maq, "Troco errado", 100), default);
             Assert.False(dia.Aberto);
             Assert.Equal(100m, await Saldo(livro, loja, gaveta));
@@ -91,6 +92,12 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             dia = await caixa.Fechar(loja, 7, gerente, new FecharCaixaRequest(hoje, new ContagemCaixa(new Dictionary<int, int> { [100] = 1, [50] = 1 }, 0), maq, null, 100), default);
             Assert.Equal(150m, dia.Fechamento!.Contado);
             Assert.Empty(dia.Fechamento.Ajustes);
+            // Teste de 11/12 (desfazer-fechamento): o fechamento novo mostra o que foi desfeito, por quem, por quê, e a contagem de antes.
+            var desfeito = Assert.Single(dia.Fechamento.Desfeitos!);
+            Assert.Equal(("Chegou mais pedido", 150m, 140m, "Troco errado"), (desfeito.Motivo, desfeito.Esperado, desfeito.Contado, desfeito.Justificativa));
+            Assert.NotNull(desfeito.PorNome);
+            Assert.Equal(140m, Assert.Single(desfeito.Contagens).Contado);
+            Assert.Single((await caixa.Fechamentos(loja, new DateOnly(hoje.Year, hoje.Month, 1), default)).Single().Desfeitos!);
             dia = await caixa.NovoTurno(loja, 8, operador, new NovoTurnoRequest(hoje, 80), default);
             Assert.True(dia.Aberto);
             Assert.Equal((2, 80m), (dia.Turno, dia.Fundo));

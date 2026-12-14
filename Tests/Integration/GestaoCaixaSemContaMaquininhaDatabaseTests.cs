@@ -55,6 +55,36 @@ public partial class DeliverySyncDatabaseTests
         Assert.DoesNotContain(await caixa.AReceberNoCaixa(db.StoreId, default), v => v.PedidoId == 24);
     }
 
+    /// <summary>
+    /// Teste de 11/12 (fechar-maquininha-fisica): venda em Pix sem maquininha cadastrada vai para "Maquininha a conciliar", leva a
+    /// pendência sem_conta_maquininha e ESTÁ no esperado digital. O aviso "ficaram sem conta e não estão no esperado" não pode contá-la.
+    /// </summary>
+    [DeliveryDatabaseFact]
+    public async Task SemContaMaquininha_venda_a_conciliar_nao_gera_aviso_de_fora_do_esperado()
+    {
+        await using var db = await SemMaquininha();
+        var livro = Livro(db.Source);
+        var caixa = new CaixaService(db.Source, livro);
+        var operador = GestaoPapeis.Resolver((m, _) => m is "Caixa", false);
+        var hoje = await caixa.Hoje(db.StoreId, default);
+        if (!(await caixa.CarregarDia(db.StoreId, hoje, default))!.Aberto)
+            await caixa.Abrir(db.StoreId, 7, operador, new AbrirCaixaRequest(hoje, 50), default);
+        await db.Execute("UPDATE pedido SET tipo_pagamento = 'Pix', status_pagamento = 'Pago', motoboy_responsavel = NULL WHERE id = 24", null);
+        await using (var c = await db.Source.OpenConnectionAsync())
+        {
+            await using var tx = await c.BeginTransactionAsync();
+            await VendaDoPedido.PublicarAsync(livro, c, tx, db.StoreId, 24, 7, ModalidadeVenda.Delivery);
+            await tx.CommitAsync();
+        }
+        Assert.Equal(1, await db.Scalar<int>(@"SELECT count(*)::int FROM gestao_acontecimentos WHERE tipo = 'venda'
+   AND to_jsonb(dados) @> CAST('{""pendencias"":[""sem_conta_maquininha""]}' AS jsonb)"));
+
+        var conferencia = await caixa.ConferirContagem(db.StoreId, 7, hoje, new ContagemCaixa(new Dictionary<int, int>(), 0), default);
+
+        Assert.Equal(64m, conferencia.Digital!["pix"].Esperado);
+        Assert.DoesNotContain(conferencia.Avisos ?? Array.Empty<string>(), a => a.Contains("sem conta de maquininha"));
+    }
+
     private static async Task Recebimento(string forma, string texto)
     {
         await using var db = await SemMaquininha();

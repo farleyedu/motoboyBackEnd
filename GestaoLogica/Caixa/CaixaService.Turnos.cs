@@ -197,6 +197,31 @@ SELECT @id, estabelecimento_id, dia, versao, turno, @destino, @por, @em, @motivo
         .Select(t => new FechamentoAnterior(t.Destino, t.Turno, Utc(t.Em), t.PorNome, t.Motivo, Utc(t.AbertoEm), Utc(t.FechadoEm), t.FechadoPorNome,
             t.Esperado, t.Contado, t.Cofre ?? 0, t.Fica ?? 0)).ToList();
 
+    /// <summary>Fechamentos desfeitos (reabertos) do dia e turno, do mais antigo ao mais novo, cada um com as contagens do seu ciclo.</summary>
+    private static async Task<IReadOnlyList<FechamentoDesfeito>> Desfeitos(NpgsqlConnection c, Guid loja, DateTime dia, int turno)
+    {
+        var turnos = (await c.QueryAsync<(DateTime Em, string? PorNome, string? Motivo, DateTime FechadoEm, string? FechadoPorNome, decimal Esperado,
+            decimal Contado, string? Justificativa, DateTime Desde)>(@"
+SELECT t.em, (SELECT u.nome::text FROM usuario u WHERE u.id = t.por), t.motivo, t.fechado_em,
+       (SELECT u.nome::text FROM usuario u WHERE u.id = t.fechado_por), t.esperado, t.contado, t.justificativa,
+       greatest(t.aberto_em, coalesce(t.ciclo_desde, t.aberto_em))
+  FROM gestao_caixa_turnos t
+ WHERE t.estabelecimento_id = @loja AND t.dia = @dia AND t.turno = @turno AND t.destino = @destino ORDER BY t.versao",
+            new { loja, dia, turno, destino = DestinoReaberto })).ToList();
+        var lista = new List<FechamentoDesfeito>();
+        foreach (var t in turnos)
+        {
+            var contagens = (await c.QueryAsync<(int Sequencia, bool Cega, int Por, string? PorNome, DateTime Em, decimal Contado, decimal Esperado)>(@"
+SELECT k.sequencia, k.cega, k.por, u.nome::text, k.em, k.contado, k.esperado
+  FROM gestao_caixa_contagens k LEFT JOIN usuario u ON u.id = k.por
+ WHERE k.estabelecimento_id = @loja AND k.dia = @dia AND k.etapa = 'conferencia' AND k.em >= @desde AND k.em <= @ate
+ ORDER BY k.em, k.id", new { loja, dia, desde = t.Desde, ate = t.Em }))
+                .Select(k => new ContagemResumo(k.Sequencia, k.Cega, k.Por, k.PorNome, Utc(k.Em), k.Contado, k.Esperado)).ToList();
+            lista.Add(new FechamentoDesfeito(Utc(t.Em), t.PorNome, t.Motivo, Utc(t.FechadoEm), t.FechadoPorNome, t.Esperado, t.Contado, t.Justificativa, contagens));
+        }
+        return lista;
+    }
+
     /// <summary>Turnos encerrados do mês (o dia abriu outro turno depois): fechamentos de verdade, só sem ajuste.</summary>
     private static async Task<IReadOnlyList<FechamentoDto>> TurnosEncerrados(NpgsqlConnection c, Guid loja, DateOnly mes)
     {

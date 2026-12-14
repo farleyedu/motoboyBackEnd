@@ -132,9 +132,20 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
                 await Scalar<int>(fonte, "SELECT count(*) FROM gestao_caixa_contagens WHERE etapa = 'fechamento'")));
 
             // Correção do gerente: os R$ 2 estavam na outra gaveta. Novo registro, o fechamento original fica.
-            var corrigido = await caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(25, "Achei R$ 2 na outra gaveta"), default);
+            // Clique duplo (dois envios juntos, mesma chave): um ajuste só, e a sobra entra uma vez.
+            var duplo = await Task.WhenAll(
+                caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(25, "Achei R$ 2 na outra gaveta", "aj-1"), default),
+                caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(25, "Achei R$ 2 na outra gaveta", "aj-1"), default));
+            var corrigido = duplo[1];
             Assert.Equal((23m, 25m), (corrigido.Contado, corrigido.Ajustes.Single().ContadoNovo));
+            Assert.Single(duplo[0].Ajustes);
+            Assert.Equal("IDEMPOTENCIA_CONFLITO", (await Assert.ThrowsAsync<GestaoException>(() =>
+                caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(30, "outra coisa", "aj-1"), default))).Codigo);
             Assert.Equal(2m, await Scalar<decimal>(fonte, "SELECT sum(valor) FROM gestao_lancamentos WHERE categoria = 'sobra_de_caixa'"));
+            // Teste de 11/12 (regularizar-atrasado): a recontagem de um caixa fechado entra no cofre. A gaveta continua com o troco
+            // que ficou, e o próximo caixa não espera R$ 2 que a fita dele não mostra.
+            saldos = (await livro.Contas(loja, default)).ToDictionary(x => x.Nome, x => x.Saldo);
+            Assert.Equal((10m, -35m), (saldos["Gaveta do caixa"], saldos["Cofre"]));
             Assert.Equal("CAMPO_INVALIDO", (await Assert.ThrowsAsync<GestaoException>(() =>
                 caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(25, "de novo"), default))).Codigo);
             Assert.Single(await caixa.Fechamentos(loja, new DateOnly(hoje.Year, hoje.Month, 1), default));

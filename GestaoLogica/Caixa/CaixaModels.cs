@@ -75,7 +75,15 @@ public sealed record AjusteFechamento(Guid Id, DateTimeOffset Em, int Por, decim
 public sealed record FechamentoDto(string Id, DateOnly Dia, int Operador, DateTimeOffset Abertura, DateTimeOffset Fechamento,
     decimal Esperado, decimal Contado, IReadOnlyDictionary<string, decimal> Maquininha, IReadOnlyDictionary<string, decimal> MaquininhaEsperado,
     string? Justificativa, decimal Fica, decimal Cofre, IReadOnlyList<AjusteFechamento> Ajustes, string? OperadorNome = null, int Turno = 1,
-    bool Ajustavel = true, IReadOnlyDictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null, IReadOnlyList<ContagemResumo>? Contagens = null);
+    bool Ajustavel = true, IReadOnlyDictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null, IReadOnlyList<ContagemResumo>? Contagens = null,
+    IReadOnlyList<FechamentoDesfeito>? Desfeitos = null);
+
+/// <summary>
+/// Um fechamento deste dia (e turno) que foi desfeito antes do atual: quem desfez, quando e por quê, o que aquele fechamento dizia e as
+/// contagens daquele ciclo. Nada disso se apaga: fica para quem audita o caixa.
+/// </summary>
+public sealed record FechamentoDesfeito(DateTimeOffset Em, string? PorNome, string? Motivo, DateTimeOffset FechadoEm, string? FechadoPorNome,
+    decimal Esperado, decimal Contado, string? Justificativa, IReadOnlyList<ContagemResumo> Contagens);
 
 /// <param name="Aberto">Aberto de verdade: nem fechado nem com fechamento esperando o gerente (aí o caixa fica travado).</param>
 /// <param name="Aguardando">Fechamento enviado pelo operador esperando a aprovação do gerente.</param>
@@ -208,7 +216,8 @@ public sealed record MovimentoCaixaRequest(string? ChaveIdempotencia, DateOnly D
 public sealed record FecharCaixaRequest(DateOnly Dia, ContagemCaixa Contagem, IReadOnlyDictionary<string, decimal>? Maquininha, string? Justificativa,
     decimal Fica, Guid? ContagemId = null, IReadOnlyDictionary<string, DigitalInformadoRequest>? Digital = null);
 
-public sealed record AjustarFechamentoRequest(decimal ContadoNovo, string? Motivo);
+/// <summary><c>ChaveIdempotencia</c>: a mesma em cada reenvio da tentativa; repetir (clique duplo, rede) não grava outro ajuste.</summary>
+public sealed record AjustarFechamentoRequest(decimal ContadoNovo, string? Motivo, string? ChaveIdempotencia = null);
 
 /// <summary>Compra a pagar (fora do cartão) que pode ser paga em dinheiro pela gaveta. <c>Valor</c> = líquido, com correções.</summary>
 public sealed record CompraAPagar(Guid LancamentoId, Guid AcontecimentoId, string Descricao, decimal Valor, DateOnly? Vencimento);

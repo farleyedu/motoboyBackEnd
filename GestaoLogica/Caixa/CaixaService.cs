@@ -575,17 +575,36 @@ UPDATE gestao_caixa_dias SET fechado_por = @fechadoPor, fechado_em = @agora, fec
         var motivo = req.Motivo?.Trim();
         if (motivo is null || motivo.Length < 3) throw Invalido("Diga o motivo da correção (mínimo de 3 letras).");
         if (req.ContadoNovo < 0 || decimal.Round(req.ContadoNovo, 2) != req.ContadoNovo) throw Invalido("Valor contado inválido.");
+        var chave = string.IsNullOrWhiteSpace(req.ChaveIdempotencia) ? null : req.ChaveIdempotencia.Trim();
         await using var c = await dataSource.OpenConnectionAsync(ct);
         var row = await Dia(c, loja, dia);
         if (row?.FechadoEm is null) throw new GestaoException("NAO_ENCONTRADO", "Não há fechamento neste dia.", 404);
-        var atual = (await Fechamento(c, loja, row)) is var f && f.Ajustes.Count > 0 ? f.Ajustes[^1].ContadoNovo : row.Contado!.Value;
-        var delta = CaixaRegras.R2(req.ContadoNovo - atual);
-        if (delta == 0) throw Invalido("O valor novo é igual ao atual.");
         var contas = await ContasDoCaixa(c, loja, null, ct);
-        var ajusteId = Guid.NewGuid();
+        // Com chave, o id do ajuste sai dela: o reenvio acha o mesmo ajuste. Sem chave (painel antigo), um id novo.
+        var ajusteId = chave is null ? Guid.NewGuid() : CaixaRegras.IdDaChave($"ajuste:{loja}:{dia:yyyy-MM-dd}:{chave}");
         var hoje = await Hoje(loja, ct);
         // O fechamento nunca é reescrito: a diferença da recontagem vira mais sobra ou mais quebra, com motivo.
         await using var tx = await c.BeginTransactionAsync(ct);
+        // Um ajuste por vez no mesmo dia: o segundo clique espera o primeiro e lê o contado já ajustado.
+        await c.ExecuteAsync("SELECT 1 FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND dia = @dia FOR UPDATE",
+            new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) }, tx);
+        if (chave is not null && await c.QuerySingleOrDefaultAsync<decimal?>(
+                "SELECT contado_novo FROM gestao_caixa_ajustes WHERE estabelecimento_id = @loja AND id = @ajusteId", new { loja, ajusteId }, tx) is { } jaGravado)
+        {
+            if (jaGravado != req.ContadoNovo) throw new GestaoException("IDEMPOTENCIA_CONFLITO", "Esta chave já foi usada com outro ajuste.", 409);
+            await tx.CommitAsync(ct);
+            return await Fechamento(c, loja, row);
+        }
+        var ultimo = await c.QuerySingleOrDefaultAsync<decimal?>(
+            @"SELECT contado_novo FROM gestao_caixa_ajustes WHERE estabelecimento_id = @loja AND dia = @dia
+   AND (CAST(@desde AS timestamptz) IS NULL OR em >= @desde) ORDER BY em DESC, id DESC LIMIT 1",
+            new { loja, dia = dia.ToDateTime(TimeOnly.MinValue), desde = row.CicloDesde }, tx);
+        var atual = ultimo ?? row.Contado!.Value;
+        var delta = CaixaRegras.R2(req.ContadoNovo - atual);
+        if (delta == 0) throw Invalido("O valor novo é igual ao atual.");
+        // O dinheiro de um caixa já fechado foi para o cofre (o troco que ficou virou o fundo do próximo): a sobra ou a quebra da
+        // recontagem entra no cofre. Na gaveta ela mudava o esperado do caixa aberto (de outro dia) sem aparecer na fita dele
+        // (teste de 11/12: atrasado de 10/12 esperando R$ 162,50 com a fita em R$ 150 por causa do ajuste de 09/12).
         var r = await livro.Publicar(c, tx, loja, usuario, new PublicarAcontecimentoRequest
         {
             ChaveIdempotencia = $"caixa:ajuste:{dia:yyyy-MM-dd}:{ajusteId}", Tipo = TipoAjusteFechamento, Modulo = ModuloGestao.Caixa,
@@ -595,8 +614,8 @@ UPDATE gestao_caixa_dias SET fechado_por = @fechadoPor, fechado_em = @agora, fec
             Lancamentos = new()
             {
                 delta < 0
-                    ? Saida(Natureza.Despesa, -delta, contas.Gaveta, hoje, "quebra_de_caixa", "Quebra de caixa (recontagem)")
-                    : new LancamentoRequest { Natureza = Natureza.Receita, Valor = delta, ContaId = contas.Gaveta, DataPagamento = hoje,
+                    ? Saida(Natureza.Despesa, -delta, contas.Cofre, hoje, "quebra_de_caixa", "Quebra de caixa (recontagem)")
+                    : new LancamentoRequest { Natureza = Natureza.Receita, Valor = delta, ContaId = contas.Cofre, DataPagamento = hoje,
                         Categoria = "sobra_de_caixa", Descricao = "Sobra de caixa (recontagem)" },
             },
         }, ct);
@@ -872,7 +891,7 @@ SELECT a.id, a.em, a.por, a.contado_anterior, a.contado_novo, a.motivo, u.nome::
             d.Contado!.Value, d.Maquininha is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.Maquininha)!,
             d.MaquininhaEsperado is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.MaquininhaEsperado)!,
             d.Justificativa, d.Fica ?? 0, d.Cofre ?? 0, ajustes, d.FechadoPorNome, d.Turno,
-            ConferenciaDigital: LerConferenciaDigital(d.ConferenciaDigital), Contagens: contagens);
+            ConferenciaDigital: LerConferenciaDigital(d.ConferenciaDigital), Contagens: contagens, Desfeitos: await Desfeitos(c, loja, d.Dia, d.Turno));
     }
 
     /// <summary>Gaveta e cofre da loja, criados na primeira abertura (contas "caixa" do livro, idempotentes pela chave).</summary>
