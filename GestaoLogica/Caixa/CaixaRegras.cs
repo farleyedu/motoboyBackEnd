@@ -157,7 +157,7 @@ public static class CaixaRegras
             var esp = esperado[forma];
             var (situacao, valor, dif) = SituacaoDaForma(forma, esp.Esperado, dado?.Informado, dado?.SemMovimento ?? false);
             var justificativa = dado?.Justificativa?.Trim();
-            if (situacao == SituacaoDigital.Divergente && (justificativa?.Length ?? 0) < 3)
+            if (situacao == SituacaoDigital.Divergente && !MotivoCompleto(justificativa))
                 throw new GestaoException("CAMPO_INVALIDO", $"{char.ToUpper(NomeDaForma(forma)[0])}{NomeDaForma(forma)[1..]} não bateu: diga o que aconteceu antes de fechar.", 422);
             resultado[forma] = new ConferenciaDigitalForma(esp.Esperado, valor, dado?.SemMovimento ?? false, dif, situacao,
                 situacao == SituacaoDigital.Divergente ? justificativa![..Math.Min(justificativa.Length, 300)] : justificativa is { Length: > 0 } ? justificativa[..Math.Min(justificativa.Length, 300)] : null,
@@ -173,10 +173,13 @@ public static class CaixaRegras
     /// <summary>Contado − esperado: negativo = faltou, positivo = sobrou.</summary>
     public static decimal Diferenca(decimal esperado, decimal contado) => R2(contado - esperado);
 
+    /// <summary>Motivo vale com 3 ou mais caracteres e sem terminar em ":" (frase pronta tocada na tela, sem o complemento).</summary>
+    public static bool MotivoCompleto(string? motivo) { var t = motivo?.Trim() ?? ""; return t.Length >= 3 && !t.EndsWith(':'); }
+
     /// <summary>Fechar exige justificativa quando a gaveta não bateu.</summary>
     public static void ExigirJustificativa(decimal diferenca, string? justificativa)
     {
-        if (diferenca != 0 && (justificativa?.Trim().Length ?? 0) < 3)
+        if (diferenca != 0 && !MotivoCompleto(justificativa))
             throw new GestaoException("CAMPO_INVALIDO", "A gaveta não bateu: diga o que aconteceu antes de fechar.", 422);
     }
 
@@ -235,7 +238,7 @@ public static class AcertoRegras
         if (entregue < 0 || decimal.Round(entregue, 2) != entregue)
             throw new GestaoException("CAMPO_INVALIDO", "Valor entregue: zero ou mais, até 2 casas.", 422);
         var dif = CaixaRegras.R2(entregue - esperado);
-        if (dif != 0 && (motivo?.Trim().Length ?? 0) < 3)
+        if (dif != 0 && !CaixaRegras.MotivoCompleto(motivo))
             throw new GestaoException("CAMPO_INVALIDO", "O valor não bateu: diga o motivo antes de confirmar.", 422);
         return dif;
     }

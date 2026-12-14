@@ -218,4 +218,23 @@ public class GestaoCaixaRegrasTests
     [InlineData(null)]
     public void Justificativa_da_gaveta_precisa_de_tres_letras(string? texto) =>
         Assert.Throws<GestaoException>(() => CaixaRegras.ExigirJustificativa(-1m, texto));
+
+    [Theory]
+    [InlineData("Troco dado errado:")]
+    [InlineData("Venda lançada em outra forma: ")]
+    public void Motivo_com_frase_pronta_sem_complemento_nao_vale(string texto)
+    {
+        Assert.False(CaixaRegras.MotivoCompleto(texto));
+        Assert.Throws<GestaoException>(() => CaixaRegras.ExigirJustificativa(-1m, texto));
+    }
+
+    [Fact]
+    public void Motivo_com_complemento_vale() => Assert.True(CaixaRegras.MotivoCompleto("Troco dado errado: faltou R$ 5"));
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-50)]
+    [InlineData(10.555)]
+    public void Movimento_recusa_valor_zero_negativo_ou_com_mais_de_duas_casas(double valor) =>
+        Assert.Throws<GestaoException>(() => CaixaRegras.ValidarMovimento("sang", (decimal)valor, 1000m));
 }

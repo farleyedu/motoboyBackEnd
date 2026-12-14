@@ -189,8 +189,9 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
             var (inicioDoDia, fimDoDia) = await JanelaDoCaixa(c, loja, row, ct, diaTodo: true);
             fitaDoDia = await Fita(loja, dia, contas.Gaveta, ct, inicio: inicioDoDia, fim: fimDoDia);
         }
-        // Pedido em aberto é pendência de hoje: dia fechado ou passado não reconstrói o que estava ativo (o banco guarda só o status atual).
-        var emAberto = row.FechadoEm is null && dia == emOperacao
+        // Pedido em aberto é pendência do dia em operação, aberto ou já fechado (o resumo precisa dizer o que ficou para o próximo turno);
+        // dia passado não reconstrói o que estava ativo (o banco guarda só o status atual).
+        var emAberto = dia == emOperacao
             ? await PedidosEmAbertoQuery.Carregar(c, loja, contaMaquininha, ct) : Array.Empty<PedidoEmAberto>();
         return new CaixaDoDia(dia, aberto, Utc(row.AbertoEm), row.AbertoPor, fundo, fita, emAberto,
             row.FechadoEm is null ? null : await Fechamento(c, loja, row), row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
