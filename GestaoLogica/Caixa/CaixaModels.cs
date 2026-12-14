@@ -55,7 +55,10 @@ public sealed record ConferenciaDigitalForma(decimal Esperado, decimal? Informad
     string? Justificativa, IReadOnlyList<int> Pedidos);
 
 /// <summary>Uma contagem da gaveta, do ciclo atual (a mais nova por último). <c>Cega</c>: o esperado ainda não tinha sido mostrado.</summary>
-public sealed record ContagemResumo(int Sequencia, bool Cega, int Por, string? PorNome, DateTimeOffset Em, decimal Contado, decimal Esperado);
+/// <param name="Devolvida">O gerente devolveu o fechamento feito com esta contagem (o operador contou de novo depois).</param>
+/// <param name="Devolucao">Quem devolveu, quando e por quê (conhecido para a devolução mais recente do dia).</param>
+public sealed record ContagemResumo(int Sequencia, bool Cega, int Por, string? PorNome, DateTimeOffset Em, decimal Contado, decimal Esperado,
+    bool Devolvida = false, DevolucaoDoFechamento? Devolucao = null);
 
 /// <summary>
 /// <c>Situacao</c> = eixo operacional: chave oficial do status (pendente, atribuido, em_rota, aguardando_motoboy). <c>Dia</c> = dia
@@ -76,7 +79,7 @@ public sealed record FechamentoDto(string Id, DateOnly Dia, int Operador, DateTi
     decimal Esperado, decimal Contado, IReadOnlyDictionary<string, decimal> Maquininha, IReadOnlyDictionary<string, decimal> MaquininhaEsperado,
     string? Justificativa, decimal Fica, decimal Cofre, IReadOnlyList<AjusteFechamento> Ajustes, string? OperadorNome = null, int Turno = 1,
     bool Ajustavel = true, IReadOnlyDictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null, IReadOnlyList<ContagemResumo>? Contagens = null,
-    IReadOnlyList<FechamentoDesfeito>? Desfeitos = null);
+    IReadOnlyList<FechamentoDesfeito>? Desfeitos = null, int? AbertoPor = null, string? AbertoPorNome = null, string? AprovadoPorNome = null);
 
 /// <summary>
 /// Um fechamento deste dia (e turno) que foi desfeito antes do atual: quem desfez, quando e por quê, o que aquele fechamento dizia e as

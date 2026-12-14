@@ -135,6 +135,9 @@ public sealed partial class CaixaService
         if (aprovar)
         {
             var dia = DateOnly.FromDateTime(s.Dia);
+            // Pedido que sobrou de um caixa já fechado não vale mais sozinho: recusar tira da fila; para valer, desfaz-se aquele fechamento.
+            if ((await Dia(c, loja, dia))?.FechadoEm is not null)
+                throw new GestaoException("FECHADO", $"O caixa de {dia:dd/MM} já fechou: recuse este pedido ou desfaça aquele fechamento para aprovar.", 409);
             if (s.Tipo == SolicEstorno)
             {
                 // O estorno é do livro (outra transação): a chave fixa do pedido garante que uma nova tentativa não duplique.

@@ -135,3 +135,31 @@ Num PowerShell, na pasta `motoboyBackEnd`, meça antes e depois de adicionar as 
 ```powershell
 dotnet build-server shutdown; Remove-Item -Recurse -Force bin, obj, Tests\bin, Tests\obj -ErrorAction SilentlyContinue; dotnet restore APIBack.sln; (Measure-Command { dotnet build APIBack.sln --no-restore }).TotalSeconds
 ```
+
+## Caixa: fechar e decidir passavam de 30 s — 14/12/2026 (prompt 26)
+
+No teste de 14/12 o fechamento estourou os 30 s do painel (`utils/axios.ts`) e gravou mesmo assim. A causa não era uma consulta lenta: era
+o número de idas ao banco, cada uma pagando a volta de rede entre o Render e o banco. Medido com `GestaoCaixaIdasAoBancoDatabaseTests`
+(PostgreSQL 18 local atrás de um proxy que soma 65 ms por volta, o que imita a distância; conta os comandos pelo `ActivitySource` do Npgsql).
+
+| Ação | Antes (idas / ms) | Depois (idas / ms) |
+| --- | --- | --- |
+| Fechar (operador, bateu) | 96 / 9.695 | 85 / 7.289 |
+| Aprovar (visto) | 34 / 3.486 | 30 / 2.227 |
+| Fechar (vai ao gerente) | 70 / 7.369 | 63 / 5.558 |
+| Aprovar recontando | 85 / 8.413 | 76 / 5.420 |
+
+O que mudou:
+
+- `AcontecimentoService.Fuso`: o fuso da loja era lido 10 vezes por fechamento; agora uma vez por requisição (o serviço é por requisição).
+- `CaixaService.ContasDoCaixa`: as contas do caixa eram lidas a cada passo; agora uma vez por requisição.
+- `CaixaService.CarregarDia`, `Fita` e `CalcularConferencia`: as leituras que não dependem umas das outras (calendário, maquininha,
+  pedidos em aberto, fechamento, contagens, anteriores, correções, pendências) correm em paralelo, cada uma na sua conexão do pool.
+- Painel (`caixaApi.ts`): fechar, decidir e desfazer usam o dia que a própria resposta traz, sem outra leitura do dia inteiro depois.
+  No tempo estourado ou no "já foi fechado", o painel relê o dia e segue para a tela certa dizendo que gravou.
+
+O limite de 30 s não mudou. O teste falha se alguma das quatro ações voltar a passar de 88 / 32 / 66 / 80 idas.
+
+Ficou como está: `livro.Publicar` relê o acontecimento (5 comandos) depois de cada gravação. É o livro de todos os módulos; mexer nele
+pede uma tarefa própria. O tamanho do pool em produção não foi conferido; com leituras em paralelo, cada abertura de dia usa até 9
+conexões por alguns milissegundos.

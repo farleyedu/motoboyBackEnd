@@ -84,11 +84,11 @@ public partial class DeliverySyncDatabaseTests
         Assert.All(envio.Contagens!, x => Assert.Equal((7, 2m), (x.Por, x.Contado)));
         Assert.Equal(0, await db.Scalar<int>("SELECT count(*)::int FROM gestao_lancamentos WHERE categoria IN ('quebra_de_caixa','sobra_de_caixa')"));
 
-        // Passo 6: o gerente devolve (a próxima contagem volta a ser cega) e depois aprova recontando com moedas.
+        // Passo 6: o gerente devolve (a próxima contagem volta a ser cega, mas a numeração segue: prompt 26) e depois aprova recontando.
         dia = await caixa.DecidirFechamento(db.StoreId, 7, P5Gerente, hoje, new("devolver", null, null, null, "Conte de novo"), default);
         Assert.True(dia.Aberto);
         var c5 = await caixa.ConferirContagem(db.StoreId, 7, hoje, dois, default);
-        Assert.Equal((1, true), (c5.Sequencia, c5.Cega));
+        Assert.Equal((5, true), (c5.Sequencia, c5.Cega));
         await caixa.Fechar(db.StoreId, 7, P5Operador, Fechar(c5.ContagemId, informado, "Continua faltando", dois), default);
         var recontagem = new ContagemCaixa(new Dictionary<int, int> { [100] = 1 }, 0.03m);
         dia = await caixa.DecidirFechamento(db.StoreId, 7, P5Gerente, hoje, new("aprovar", recontagem, "Estava no cofre", 30, null,
@@ -105,7 +105,20 @@ public partial class DeliverySyncDatabaseTests
         Assert.Equal((80m, 10m, 64m), (historico.Maquininha["deb"], historico.Maquininha["cre"], historico.Maquininha["pix"]));
         Assert.Equal((0m, 0m, 64m), (historico.MaquininhaEsperado["deb"], historico.MaquininhaEsperado["cre"], historico.MaquininhaEsperado["pix"]));
         Assert.NotNull(historico.ConferenciaDigital);
-        Assert.NotEmpty(historico.Contagens!);
+        // Prompt 26, item 4: a contagem devolvida continua no histórico, marcada, com quem devolveu e o motivo.
+        // A 6ª é a recontagem do gerente ao aprovar: também é "quem contou".
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6 }, historico.Contagens!.Select(x => x.Sequencia));
+        var devolvida = Assert.Single(historico.Contagens!, x => x.Devolvida);
+        Assert.Equal((4, "Conte de novo"), (devolvida.Sequencia, devolvida.Devolucao?.Motivo));
+        // Item 6: quem abriu e quem aprovou vêm separados de quem fechou.
+        Assert.Equal((7, 7), (historico.AbertoPor, historico.Operador));
+
+        // Item 5: depois de desfazer, quem conta já viu o esperado: a contagem nova não é às cegas e a numeração segue.
+        dia = await caixa.Reabrir(db.StoreId, 7, P5Gerente, new ReabrirCaixaRequest(hoje, "Faltou um pedido"), default);
+        Assert.True(dia.Aberto);
+        var c6 = await caixa.ConferirContagem(db.StoreId, 7, hoje, dois, default);
+        Assert.Equal((7, false), (c6.Sequencia, c6.Cega));
+        await caixa.Fechar(db.StoreId, 7, P5Gerente, Fechar(c6.ContagemId, informado, "Continua faltando", dois), default);
 
         // Passo 7: segundo turno no mesmo dia começa do zero no digital.
         await caixa.NovoTurno(db.StoreId, 7, P5Gerente, new NovoTurnoRequest(hoje, 30), default);
@@ -314,5 +327,36 @@ public partial class DeliverySyncDatabaseTests
             new RegularizarCaixaRequest(ontem, cem, null, null, 100, "Esqueceram aberto", c.ContagemId, semMovimento), default);
         Assert.Equal((100m, 100m), (dia.Fechamento!.Esperado, dia.Fechamento.Contado));
         Assert.All(dia.Fechamento.ConferenciaDigital!.Values, v => Assert.Equal("sem_movimento", v.Situacao));
+    }
+    // Prompt 26, item 8: "1 venda ficou sem conta de maquininha" com o Pix esperado igual à única venda digital. Loja sem maquininha
+    // cadastrada (a venda cai em "Maquininha a conciliar"), lançada em Débito e trocada para Pix: o aviso não pode aparecer.
+    [DeliveryDatabaseTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Prompt26_debito_trocado_para_pix_sem_maquininha_cadastrada_nao_acusa_venda_sem_conta(bool pagoNaVenda)
+    {
+        await using var db = await VendaDatabase();
+        var livro = Livro(db.Source);
+        var caixa = new CaixaService(db.Source, livro);
+        var hoje = await caixa.Hoje(db.StoreId, default);
+        await db.Execute("UPDATE gestao_contas SET ativo = FALSE WHERE subtipo = 'maquininha'");
+        CaixaDoDia dia;
+        if (pagoNaVenda)
+        {
+            await P5Venda(livro, db, 24, ModalidadeVenda.Salao, new[] { new DeliveryPaymentPart { Method = "debito", Amount = 64, ReceivedConfirmed = true } });
+            dia = await caixa.CarregarDia(db.StoreId, hoje, default);
+        }
+        else
+        {
+            await P5Venda(livro, db, 24, ModalidadeVenda.Salao);
+            dia = await caixa.Receber(db.StoreId, 7, P5Operador, new RecebimentoRequest("p26a", hoje, 24, FormaCaixa.Debito, 64m), default);
+        }
+        var linha = Assert.Single(dia.Fita, l => l.PedidoId == 24 && l.Valor > 0);
+        Assert.Equal(FormaCaixa.Debito, linha.Forma);
+        Assert.True((await caixa.TrocarForma(db.StoreId, 7, P5Gerente, hoje, new("p26b", linha.Id, FormaCaixa.Pix, "Foi Pix"), default)).Efetivada);
+
+        var c = await caixa.ConferirContagem(db.StoreId, 7, hoje, new ContagemCaixa(new Dictionary<int, int> { [100] = 1 }, 0), default);
+        Assert.Equal((64m, 0m), (c.Digital!["pix"].Esperado, c.Digital["deb"].Esperado));
+        Assert.DoesNotContain(c.Avisos ?? Array.Empty<string>(), a => a.Contains("sem conta"));
     }
 }

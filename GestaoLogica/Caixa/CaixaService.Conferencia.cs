@@ -19,11 +19,12 @@ public sealed partial class CaixaService
     private async Task<ConferenciaAgora> CalcularConferencia(NpgsqlConnection c, Guid loja, DateOnly hoje, DiaRow row, CancellationToken ct)
     {
         var contas = await ContasDoCaixa(c, loja, null, ct);
-        var esperado = await Saldo(loja, contas.Gaveta, ct);
+        var esperadoTarefa = Saldo(loja, contas.Gaveta, ct); // conexão própria: anda junto com a fita
         var (inicio, fim) = await JanelaDoCaixa(c, loja, row, ct);
         var fita = await Fita(loja, hoje, contas.Gaveta, ct, inicio: inicio, fim: fim);
         var (digital, ifoodOnline) = CaixaRegras.DigitalDaFita(fita);
-        return new ConferenciaAgora(esperado, digital, ifoodOnline, await AvisosDoCaixa(c, loja, fita, inicio, fim), fita);
+        var avisos = await AvisosDoCaixa(c, loja, fita, inicio, fim);
+        return new ConferenciaAgora(await esperadoTarefa, digital, ifoodOnline, avisos, fita);
     }
 
     /// <summary>
@@ -40,17 +41,24 @@ public sealed partial class CaixaService
             logger?.LogWarning("Caixa {Loja}: não existe conta de maquininha nem 'Maquininha a conciliar' (migração do Caixa não aplicada?).", loja);
             avisos.Add("A loja não tem a conta \"Maquininha a conciliar\": Pix e cartão pagos não entram na conferência. Aplique a migração do Caixa.");
         }
-        var vendasSemConta = inicio is null ? 0 : await c.ExecuteScalarAsync<int>(@"
-SELECT count(*)::int FROM gestao_acontecimentos a
+        // Diz quais vendas são (prompt 26, item 8): sem o número, o aviso parecia falso quando a única venda digital à vista estava certa.
+        var vendasSemConta = inicio is null ? new List<string?>() : (await c.QueryAsync<string?>(@"
+SELECT CASE WHEN a.origem_tipo = 'pedido' THEN a.origem_id END FROM gestao_acontecimentos a
  WHERE a.estabelecimento_id = @loja AND a.tipo = 'venda' AND a.corrige_id IS NULL AND a.data_fato >= @inicio AND a.data_fato <= @fim
    AND to_jsonb(a.dados) @> CAST('{""pendencias"":[""sem_conta_maquininha""]}' AS jsonb)
+   -- Venda desfeita não falta no esperado: não avisa dela.
+   AND NOT EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabelecimento_id = a.estabelecimento_id AND e.corrige_id = a.id AND e.correcao = 'estorno')
    -- A pendência também marca a venda que caiu em ""Maquininha a conciliar"" (essa está no esperado): só conta a que ficou sem conta.
    AND EXISTS (SELECT 1 FROM gestao_lancamentos l WHERE l.estabelecimento_id = a.estabelecimento_id AND l.acontecimento_id = a.id
                   AND l.natureza = 'receita' AND l.conta_id IS NULL AND l.descricao IN ('Pagamento: pix', 'Pagamento: deb', 'Pagamento: cre'))",
-            new { loja, inicio, fim = fim ?? _relogio.GetUtcNow() });
-        if (vendasSemConta > 0)
-            avisos.Add(vendasSemConta == 1 ? "1 venda em Pix/cartão ficou sem conta de maquininha e não está no esperado."
-                : $"{vendasSemConta} vendas em Pix/cartão ficaram sem conta de maquininha e não estão no esperado.");
+            new { loja, inicio, fim = fim ?? _relogio.GetUtcNow() })).ToList();
+        if (vendasSemConta.Count > 0)
+        {
+            var numeros = vendasSemConta.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => $"#{n}").ToList();
+            var quais = numeros.Count == 0 ? "" : $" ({(numeros.Count == 1 ? "pedido" : "pedidos")} {string.Join(", ", numeros.Take(5))}{(numeros.Count > 5 ? "…" : "")})";
+            avisos.Add(vendasSemConta.Count == 1 ? $"1 venda em Pix/cartão{quais} ficou sem conta de maquininha e não está no esperado."
+                : $"{vendasSemConta.Count} vendas em Pix/cartão{quais} ficaram sem conta de maquininha e não estão no esperado.");
+        }
         var semForma = fita.Count(l => l.Pendencia is not null);
         if (semForma > 0)
             avisos.Add($"{semForma} linha(s) digital(is) sem forma conhecida ficaram fora da conferência.");
@@ -73,14 +81,27 @@ SELECT k.id AS Id, k.sequencia AS Sequencia, k.cega AS Cega, k.contado AS Contad
                   FROM gestao_caixa_dias d WHERE d.estabelecimento_id = k.estabelecimento_id AND d.dia = k.dia)
  ORDER BY k.em DESC, k.id DESC LIMIT 1", new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) }, tx);
 
-    /// <summary>As contagens do ciclo atual, da mais antiga à mais nova (a primeira é a cega).</summary>
-    private static async Task<IReadOnlyList<ContagemResumo>> ContagensDoCiclo(NpgsqlConnection c, Guid loja, DiaRow row) =>
-        (await c.QueryAsync<(int Sequencia, bool Cega, int Por, string? PorNome, DateTime Em, decimal Contado, decimal Esperado)>(@"
+    /// <summary>
+    /// As contagens do turno (desde a abertura ou o último desfazer), da mais antiga à mais nova, para o gerente e o histórico: a devolução
+    /// não apaga nada. Contagem às cegas que não é a primeira vem depois de uma devolução, então a anterior foi a devolvida. O operador
+    /// continua às cegas porque a contagem que vale e a sequência usam o ciclo desde a devolução (<see cref="UltimaDoCiclo"/>).
+    /// </summary>
+    private static async Task<IReadOnlyList<ContagemResumo>> ContagensDoCiclo(NpgsqlConnection c, Guid loja, DiaRow row)
+    {
+        var lista = (await c.QueryAsync<(int Sequencia, bool Cega, int Por, string? PorNome, DateTime Em, decimal Contado, decimal Esperado)>(@"
 SELECT k.sequencia, k.cega, k.por, u.nome::text, k.em, k.contado, k.esperado
   FROM gestao_caixa_contagens k LEFT JOIN usuario u ON u.id = k.por
  WHERE k.estabelecimento_id = @loja AND k.dia = @dia AND k.etapa = 'conferencia' AND k.em >= @desde
- ORDER BY k.em, k.id", new { loja, dia = row.Dia, desde = InicioDoCiclo(row) }))
-        .Select(k => new ContagemResumo(k.Sequencia, k.Cega, k.Por, k.PorNome, Utc(k.Em), k.Contado, k.Esperado)).ToList();
+ ORDER BY k.em, k.id", new { loja, dia = row.Dia, desde = new[] { row.AbertoEm, row.CicloDesde ?? row.AbertoEm }.Max() }))
+            .Select(k => new ContagemResumo(k.Sequencia, k.Cega, k.Por, k.PorNome, Utc(k.Em), k.Contado, k.Esperado)).ToList();
+        for (var i = 1; i < lista.Count; i++)
+        {
+            if (!lista[i].Cega) continue;
+            var devolucao = row.DevolvidoEm is { } em && Utc(em) >= lista[i - 1].Em && Utc(em) <= lista[i].Em ? DevolucaoDe(row) : null;
+            lista[i - 1] = lista[i - 1] with { Devolvida = true, Devolucao = devolucao };
+        }
+        return lista;
+    }
 
     /// <summary>
     /// Grava uma contagem. <c>conferencia</c>: sequência = contagens do ciclo + 1, cega só a primeira, e a anterior recebe <c>substituida_em</c>.
@@ -101,10 +122,17 @@ SELECT k.sequencia, k.cega, k.por, u.nome::text, k.em, k.contado, k.esperado
         bool cega;
         if (etapa == "conferencia")
         {
-            var feitas = await c.ExecuteScalarAsync<int>(@"SELECT count(*)::int FROM gestao_caixa_contagens
- WHERE estabelecimento_id = @loja AND dia = @dia AND etapa = 'conferencia' AND em >= @desde", new { loja, dia = diaDb, desde }, t);
-            sequencia = feitas + 1;
-            cega = sequencia == 1;
+            // A sequência segue no turno inteiro (devolver ou desfazer não volta para a 1ª). Às cegas só a primeira do ciclo, e não
+            // depois de desfazer o fechamento: quem desfez já viu o esperado. Depois de uma devolução o operador conta às cegas de novo.
+            var marcos = await c.QuerySingleAsync<(DateTime AbertoEm, DateTime? CicloDesde, DateTime? DevolvidoEm)>(@"
+SELECT aberto_em, ciclo_desde, devolvido_em FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND dia = @dia", new { loja, dia = diaDb }, t);
+            var (noTurno, noCiclo) = await c.QuerySingleAsync<(int, int)>(@"SELECT
+  count(*) FILTER (WHERE em >= @turno)::int, count(*) FILTER (WHERE em >= @desde)::int
+  FROM gestao_caixa_contagens WHERE estabelecimento_id = @loja AND dia = @dia AND etapa = 'conferencia'",
+                new { loja, dia = diaDb, desde, turno = marcos.AbertoEm }, t);
+            sequencia = noTurno + 1;
+            var desfeito = marcos.CicloDesde is { } ciclo && ciclo > marcos.AbertoEm && (marcos.DevolvidoEm is null || marcos.DevolvidoEm < ciclo);
+            cega = noCiclo == 0 && !desfeito;
             await c.ExecuteAsync(@"UPDATE gestao_caixa_contagens SET substituida_em = now()
  WHERE estabelecimento_id = @loja AND dia = @dia AND etapa = 'conferencia' AND substituida_em IS NULL AND em >= @desde", new { loja, dia = diaDb, desde }, t);
         }

@@ -25,8 +25,9 @@ namespace APIBack.Controllers
             _cardapio = cardapio;
         }
 
+        // Quem vende no balcao do Caixa le a mesma ficha sem ganhar o direito de criar pedido do Delivery.
         [HttpGet("api/v2/cardapio/ficha")]
-        [RequirePermission("Delivery", "criar_pedido")]
+        [RequirePermission("Delivery", "criar_pedido", OuModulo = "Caixa", OuAcao = "lancar")]
         public async Task<IActionResult> GetFicha()
         {
             if (!TryResolveCurrentEstabelecimento(out var estabelecimentoId, out var error)) return error!;

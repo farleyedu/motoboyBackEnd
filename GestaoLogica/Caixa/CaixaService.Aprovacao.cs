@@ -160,7 +160,9 @@ UPDATE gestao_caixa_dias SET envio_em = NULL, envio_por = NULL, envio = NULL,
         if (req.Recontagem is not null)
             await GravarContagem(c, null, loja, dia, usuario, contagem, contado, esperado, "conferencia", conf.Digital);
         return await Concluir(c, loja, usuario, acesso, dia, contagem, contado, esperado, maquininha, maqEsperado,
-            justificativa is null ? null : Cortar(justificativa, 300), fica, cofre, fechadoPor: req.Recontagem is null ? operador : usuario,
+            justificativa is null ? null : Cortar(justificativa, 300), fica, cofre,
+            // Quem fechou é quem enviou; a recontagem do gerente fica nas contagens e ele como quem aprovou (abrir, contar e aprovar não se misturam).
+            fechadoPor: operador,
             aprovadoPor: usuario, hoje, ct, digital);
     }
 

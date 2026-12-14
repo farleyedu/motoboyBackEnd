@@ -60,7 +60,7 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     public async Task<AcontecimentoPublicado> Publicar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
         PublicarAcontecimentoRequest request, CancellationToken ct)
     {
-        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
+        var fuso = await FusoNaTransacao(c, tx, loja);
         var (resultado, _) = await EscreverNaTransacao(c, tx, loja, request?.ChaveIdempotencia, fuso, async () =>
             AcontecimentoRegras.PlanejarPublicacao(request, responsavelId, await AcontecimentoSql.ContasInfo(c, tx, loja), fuso, Agora),
             avisarNoCommit: true);
@@ -74,7 +74,7 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     public async Task<AcontecimentoPublicado> Estornar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
         Guid acontecimentoId, EstornoRequest request, CancellationToken ct)
     {
-        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
+        var fuso = await FusoNaTransacao(c, tx, loja);
         var (resultado, _) = await EscreverNaTransacao(c, tx, loja, request?.ChaveIdempotencia, fuso,
             () => PlanejarEstorno(c, tx, loja, responsavelId, acontecimentoId, request, fuso), avisarNoCommit: true);
         return resultado;
@@ -176,10 +176,24 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
             Task.FromResult(AcontecimentoRegras.PlanejarFechamento(mes, request, responsavelId, fuso, Agora)),
             async (c, tx, id) => await AcontecimentoSql.RegistrarFechamento(c, tx, loja, mes, id, responsavelId!.Value));
 
+    // O serviço vive uma requisição: o fuso da loja é lido uma vez só (o fechamento do Caixa pedia 10 vezes, uma ida ao banco cada).
+    private readonly Dictionary<Guid, TimeZoneInfo> _fusos = new();
+
+    private async Task<TimeZoneInfo> FusoNaTransacao(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja)
+    {
+        lock (_fusos) if (_fusos.TryGetValue(loja, out var lido)) return lido;
+        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
+        lock (_fusos) _fusos[loja] = fuso;
+        return fuso;
+    }
+
     public async Task<TimeZoneInfo> Fuso(Guid loja, CancellationToken ct)
     {
+        lock (_fusos) if (_fusos.TryGetValue(loja, out var lido)) return lido;
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        return HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, null, loja));
+        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, null, loja));
+        lock (_fusos) _fusos[loja] = fuso;
+        return fuso;
     }
 
     public async Task<IReadOnlyList<DateOnly>> MesesFechados(Guid loja, CancellationToken ct)

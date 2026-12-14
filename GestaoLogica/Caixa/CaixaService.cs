@@ -165,39 +165,64 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
     private async Task<DateOnly> HojeDoCalendario(Guid loja, CancellationToken ct) =>
         AcontecimentoRegras.DiaLocal(_relogio.GetUtcNow(), await livro.Fuso(loja, ct));
 
+    /// <summary>Roda <paramref name="leitura"/> numa conexão própria do pool: leituras independentes andam juntas em vez de uma atrás da outra.</summary>
+    private async Task<T> EmOutraConexao<T>(Func<NpgsqlConnection, Task<T>> leitura, CancellationToken ct)
+    {
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        return await leitura(c);
+    }
+
     public async Task<CaixaDoDia?> CarregarDia(Guid loja, DateOnly dia, CancellationToken ct)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
+        var hojeTarefa = HojeDoCalendario(loja, ct);
         var emOperacao = await DiaEmOperacao(c, loja, ct);
-        if (dia > emOperacao && dia > await HojeDoCalendario(loja, ct)) return null;
+        if (dia > emOperacao && dia > await hojeTarefa) return null;
         var row = await Dia(c, loja, dia);
-        var contaMaquininha = await ContaRecebivel(c, null, loja, "maquininha") is not null;
-        if (row is null) return new CaixaDoDia(dia, false, null, null, 0, Array.Empty<LinhaFita>(), Array.Empty<PedidoEmAberto>(), null,
-            ContaMaquininha: contaMaquininha, Avisos: await AvisosDoCaixa(c, loja, Array.Empty<LinhaFita>(), null, null));
-        var contas = await ContasDoCaixa(c, loja, null, ct);
-        var correcoes = await CorrecoesDoFundo(c, loja, dia);
-        var fundo = correcoes.Count == 0 ? row.Fundo : correcoes[^1].FundoNovo;
-        var pendentes = await PendentesPorMovimento(c, loja, dia);
-        var aberto = row.FechadoEm is null && row.EnvioEm is null;
-        var (inicio, fim) = await JanelaDoCaixa(c, loja, row, ct);
-        var fita = await Fita(loja, dia, contas.Gaveta, ct, fundo, aberto, pendentes.Movimentos, inicio, fim, pendentes.Linhas);
-        var avisos = await AvisosDoCaixa(c, loja, fita, inicio, fim);
-        // Do 2º turno em diante a fita é só do turno (a gaveta); as vendas e o resultado do dia precisam de todos os turnos.
-        IReadOnlyList<LinhaFita>? fitaDoDia = null;
-        if (row.Turno > 1)
+        // Cada ida ao banco custa a distância até ele (prompt 26: fechar passava de 30 s). O que não depende de outra leitura vai junto.
+        var contaMaquininhaTarefa = EmOutraConexao(x => ContaRecebivel(x, null, loja, "maquininha"), ct);
+        if (row is null)
         {
-            var (inicioDoDia, fimDoDia) = await JanelaDoCaixa(c, loja, row, ct, diaTodo: true);
-            fitaDoDia = await Fita(loja, dia, contas.Gaveta, ct, inicio: inicioDoDia, fim: fimDoDia);
+            var contaMaquininhaSemDia = await contaMaquininhaTarefa is not null;
+            return new CaixaDoDia(dia, false, null, null, 0, Array.Empty<LinhaFita>(), Array.Empty<PedidoEmAberto>(), null,
+                ContaMaquininha: contaMaquininhaSemDia, Avisos: await AvisosDoCaixa(c, loja, Array.Empty<LinhaFita>(), null, null));
         }
         // Pedido em aberto é pendência do dia em operação, aberto ou já fechado (o resumo precisa dizer o que ficou para o próximo turno);
         // dia passado não reconstrói o que estava ativo (o banco guarda só o status atual).
-        var emAberto = dia == emOperacao
-            ? await PedidosEmAbertoQuery.Carregar(c, loja, contaMaquininha, ct) : Array.Empty<PedidoEmAberto>();
-        return new CaixaDoDia(dia, aberto, Utc(row.AbertoEm), row.AbertoPor, fundo, fita, emAberto,
-            row.FechadoEm is null ? null : await Fechamento(c, loja, row), row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
-            row.FechadoEm is null && EnvioDe(row) is { } envioDoDia ? envioDoDia with { Contagens = await ContagensDoCiclo(c, loja, row) } : null,
+        var emAbertoTarefa = dia == emOperacao
+            ? EmOutraConexao(async x => await PedidosEmAbertoQuery.Carregar(x, loja, await contaMaquininhaTarefa is not null, ct), ct)
+            : Task.FromResult<IReadOnlyList<PedidoEmAberto>>(Array.Empty<PedidoEmAberto>());
+        var fechamentoTarefa = row.FechadoEm is null ? Task.FromResult<FechamentoDto?>(null)
+            : EmOutraConexao<FechamentoDto?>(async x => await Fechamento(x, loja, row), ct);
+        var contagensTarefa = row.FechadoEm is null && row.EnvioEm is not null
+            ? EmOutraConexao(x => ContagensDoCiclo(x, loja, row), ct) : Task.FromResult<IReadOnlyList<ContagemResumo>>(Array.Empty<ContagemResumo>());
+        var anterioresTarefa = EmOutraConexao(x => Anteriores(x, loja, dia), ct);
+        var correcoesTarefa = EmOutraConexao(x => CorrecoesDoFundo(x, loja, dia), ct);
+        var pendentesTarefa = EmOutraConexao(x => PendentesPorMovimento(x, loja, dia), ct);
+
+        var contas = await ContasDoCaixa(c, loja, null, ct);
+        var aberto = row.FechadoEm is null && row.EnvioEm is null;
+        var (inicio, fim) = await JanelaDoCaixa(c, loja, row, ct);
+        // Do 2º turno em diante a fita é só do turno (a gaveta); as vendas e o resultado do dia precisam de todos os turnos.
+        var fitaDoDiaTarefa = row.Turno > 1
+            ? EmOutraConexao(async x =>
+            {
+                var (inicioDoDia, fimDoDia) = await JanelaDoCaixa(x, loja, row, ct, diaTodo: true);
+                return (IReadOnlyList<LinhaFita>?)await Fita(loja, dia, contas.Gaveta, ct, inicio: inicioDoDia, fim: fimDoDia);
+            }, ct)
+            : Task.FromResult<IReadOnlyList<LinhaFita>?>(null);
+        var correcoes = await correcoesTarefa;
+        var fundo = correcoes.Count == 0 ? row.Fundo : correcoes[^1].FundoNovo;
+        var pendentes = await pendentesTarefa;
+        var fita = await Fita(loja, dia, contas.Gaveta, ct, fundo, aberto, pendentes.Movimentos, inicio, fim, pendentes.Linhas);
+        var avisos = await AvisosDoCaixa(c, loja, fita, inicio, fim);
+        var contaMaquininha = await contaMaquininhaTarefa is not null;
+        var envio = row.FechadoEm is null && EnvioDe(row) is { } envioDoDia ? envioDoDia with { Contagens = await contagensTarefa } : null;
+        return new CaixaDoDia(dia, aberto, Utc(row.AbertoEm), row.AbertoPor, fundo, fita, await emAbertoTarefa,
+            await fechamentoTarefa, row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
+            envio,
             row.FechadoEm is null ? DevolucaoDe(row) : null, row.AprovadoPorNome,
-            row.Turno, await Anteriores(c, loja, dia), AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: fitaDoDia,
+            row.Turno, await anterioresTarefa, AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: await fitaDoDiaTarefa,
             ContaMaquininha: contaMaquininha, Avisos: avisos);
     }
 
@@ -655,12 +680,16 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
         // O caixa que passa da meia-noite continua sendo do dia em que abriu.
         var agora = _relogio.GetUtcNow();
         var meiaNoite = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(dia.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), fuso), TimeSpan.Zero);
+        // As contas (com saldo) não dependem da janela: leem ao mesmo tempo.
+        var contasTarefa = livro.Contas(loja, ct);
         var acontecimentos = (await livro.Janela(loja, inicio ?? meiaNoite, fim ?? agora, ct)).ToList();
         // O estorno/ajuste pode estar na janela e a venda original fora dela (venda de ontem estornada hoje): busca o original.
         var porId = acontecimentos.ToDictionary(a => a.Id);
-        foreach (var faltando in acontecimentos.Where(a => a.CorrigeId is { } o && !porId.ContainsKey(o)).Select(a => a.CorrigeId!.Value).Distinct().ToList())
-            if (await livro.Obter(loja, faltando, ct) is { } original) porId[faltando] = original;
-        var contasDoLivro = await livro.Contas(loja, ct);
+        var faltandoTarefa = Task.WhenAll(acontecimentos.Where(a => a.CorrigeId is { } o && !porId.ContainsKey(o)).Select(a => a.CorrigeId!.Value).Distinct()
+            .Select(id => livro.Obter(loja, id, ct)));
+        var pedidoDoLancamentoTarefa = PedidosDosLancamentos(loja, acontecimentos.SelectMany(a => a.Liquidacoes).Select(q => q.LancamentoId).Distinct().ToArray());
+        foreach (var original in await faltandoTarefa)
+            if (original is not null) porId[original.Id] = original;
         // Formas trocadas (Pix ↔ cartão), por linha; vale a última aprovada.
         var trocas = new Dictionary<string, (string Anterior, string Nova)>();
         await using (var c = await dataSource.OpenConnectionAsync(ct))
@@ -672,6 +701,7 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
                 trocas[t.Linha] = (t.Anterior, t.Nova);
             deAcerto.UnionWith(await DeAcerto(c, loja, ids));
         }
+        var contasDoLivro = await contasTarefa;
         // Linha em Pix ou cartão da maquininha: aplica a troca e diz se dá para trocar de novo.
         LinhaFita Digital(LinhaFita l, AcontecimentoDto a)
         {
@@ -702,7 +732,7 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
         // Adiantamento do dia: o estorno dele (pedido cancelado) precisa saber de que pedido e de que forma veio.
         var doAdiantamento = porId.Values.Where(a => a.Tipo == APIBack.GestaoLogica.Vendas.VendaDoPedido.TipoAdiantamento)
             .ToDictionary(a => a.Id, a => (Pedido: PedidoDaOrigem(a), Forma: a.Dados.TryGetProperty("forma", out var f) ? f.GetString() ?? FormaCaixa.Dinheiro : FormaCaixa.Dinheiro));
-        var pedidoDoLancamento = await PedidosDosLancamentos(loja, acontecimentos.SelectMany(a => a.Liquidacoes).Select(q => q.LancamentoId).Distinct().ToArray());
+        var pedidoDoLancamento = await pedidoDoLancamentoTarefa;
         // Venda cuja linha na maquininha ainda é "a receber" com o motoboy na rua: conta no esperado, mas a lista marca "com motoboy".
         static bool ComMotoboy(AcontecimentoDto venda, LancamentoDto l) =>
             l.Status == StatusLancamento.AReceber && venda.Dados.TryGetProperty("motoboyId", out var m) && m.ValueKind == JsonValueKind.Number;
@@ -892,11 +922,23 @@ SELECT a.id, a.em, a.por, a.contado_anterior, a.contado_novo, a.motivo, u.nome::
             d.Contado!.Value, d.Maquininha is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.Maquininha)!,
             d.MaquininhaEsperado is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.MaquininhaEsperado)!,
             d.Justificativa, d.Fica ?? 0, d.Cofre ?? 0, ajustes, d.FechadoPorNome, d.Turno,
-            ConferenciaDigital: LerConferenciaDigital(d.ConferenciaDigital), Contagens: contagens, Desfeitos: await Desfeitos(c, loja, d.Dia, d.Turno));
+            ConferenciaDigital: LerConferenciaDigital(d.ConferenciaDigital), Contagens: contagens, Desfeitos: await Desfeitos(c, loja, d.Dia, d.Turno),
+            AbertoPor: d.AbertoPor, AbertoPorNome: d.AbertoPorNome, AprovadoPorNome: d.AprovadoPorNome);
     }
 
     /// <summary>Gaveta e cofre da loja, criados na primeira abertura (contas "caixa" do livro, idempotentes pela chave).</summary>
+    // As contas da gaveta e do cofre não mudam depois de criadas: uma leitura por requisição (o serviço é por requisição).
+    private readonly Dictionary<Guid, Contas> _contas = new();
+
     private async Task<Contas> ContasDoCaixa(NpgsqlConnection c, Guid loja, int? criarComo, CancellationToken ct)
+    {
+        lock (_contas) if (_contas.TryGetValue(loja, out var lidas)) return lidas;
+        var achadas = await ContasDoCaixaNoBanco(c, loja, criarComo, ct);
+        lock (_contas) _contas[loja] = achadas;
+        return achadas;
+    }
+
+    private async Task<Contas> ContasDoCaixaNoBanco(NpgsqlConnection c, Guid loja, int? criarComo, CancellationToken ct)
     {
         var atual = await c.QuerySingleOrDefaultAsync<(Guid Gaveta, Guid Cofre)>(
             "SELECT conta_gaveta_id, conta_cofre_id FROM gestao_caixas WHERE estabelecimento_id = @loja", new { loja });
@@ -907,7 +949,7 @@ SELECT a.id, a.em, a.por, a.contado_anterior, a.contado_novo, a.motivo, u.nome::
         await c.ExecuteAsync(@"
 INSERT INTO gestao_caixas (estabelecimento_id, conta_gaveta_id, conta_cofre_id) VALUES (@loja, @gaveta, @cofre) ON CONFLICT DO NOTHING",
             new { loja, gaveta = gaveta.Id, cofre = cofre.Id });
-        return await ContasDoCaixa(c, loja, null, ct);
+        return await ContasDoCaixaNoBanco(c, loja, null, ct);
     }
 
     private async Task<decimal> Saldo(Guid loja, Guid conta, CancellationToken ct) =>
