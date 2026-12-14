@@ -41,3 +41,12 @@ Situação em 09/12/2026: nenhum P foi corrigido ainda (conferido no código: AP
 - Prompt 2: venda de balcão paga sem o dinheiro lançado (#210/#211 ou outras): acertar?
 - Prompt 3: retiradas do cardápio aceitas sem pedido (o que fazer com elas) e se o cliente pode cancelar pedido que aguarda aceite.
 - Prompt 4: onde colocar o botão "Encerrar expediente".
+
+## Correções do teste do Caixa (11/12/2026)
+
+Origem: Gestão > Testes, módulo Caixa (31 defeitos). Cada prompt é para uma sessão nova.
+
+| Rodada | Em paralelo | Assunto |
+|---|---|---|
+| H | `prompt-23-caixa-dinheiro-e-duplicidade.md` + `prompt-25-caixa-celular-e-layout.md` | Lançamento duplicado, valor diferente entre telas e fechamento (API e painel) · Botões cobertos no celular (só CSS e estrutura) |
+| I | `prompt-24-caixa-valores-e-mensagens.md` (sozinho, depois do 23) | Validação de valores, resumo que diz o que não é verdade, mensagens e ações de correção que faltam |
