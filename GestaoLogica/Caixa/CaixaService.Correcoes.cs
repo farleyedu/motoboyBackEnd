@@ -338,6 +338,14 @@ SELECT a.id, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_no
  WHERE a.estabelecimento_id = @loja AND a.dia = @dia AND (d.turno = 1 OR a.em >= d.aberto_em) ORDER BY a.ordem", new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) }))
             .Select(a => new CorrecaoFundoDto(a.Id, dia, Utc(a.Em), a.Por, a.PorNome, a.Anterior, a.Novo, a.Motivo)).ToList();
 
+    private static async Task<IReadOnlyList<CorrecaoFundoDto>> CorrecoesDoFundoNoPeriodo(NpgsqlConnection c, Guid loja, DateOnly de, DateOnly ate) =>
+        (await c.QueryAsync<(Guid Id, DateTime Dia, DateTime Em, int Por, string? PorNome, decimal Anterior, decimal Novo, string Motivo)>(@"
+SELECT a.id, a.dia, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_novo, a.motivo
+  FROM gestao_caixa_fundo_ajustes a LEFT JOIN usuario u ON u.id = a.por
+ WHERE a.estabelecimento_id = @loja AND a.dia >= @de AND a.dia < @ate ORDER BY a.dia, a.ordem",
+            new { loja, de = de.ToDateTime(TimeOnly.MinValue), ate = ate.ToDateTime(TimeOnly.MinValue) }))
+            .Select(a => new CorrecaoFundoDto(a.Id, DateOnly.FromDateTime(a.Dia), Utc(a.Em), a.Por, a.PorNome, a.Anterior, a.Novo, a.Motivo)).ToList();
+
     // ---------------------------------------------------------------- apoio
 
     /// <summary>

@@ -193,7 +193,7 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
             ? EmOutraConexao(async x => await PedidosEmAbertoQuery.Carregar(x, loja, await contaMaquininhaTarefa is not null, ct), ct)
             : Task.FromResult<IReadOnlyList<PedidoEmAberto>>(Array.Empty<PedidoEmAberto>());
         var fechamentoTarefa = row.FechadoEm is null ? Task.FromResult<FechamentoDto?>(null)
-            : EmOutraConexao<FechamentoDto?>(async x => await Fechamento(x, loja, row), ct);
+            : EmOutraConexao<FechamentoDto?>(async x => await Fechamento(x, loja, row, Array.Empty<CorrecaoFundoDto>()), ct);
         var contagensTarefa = row.FechadoEm is null && row.EnvioEm is not null
             ? EmOutraConexao(x => ContagensDoCiclo(x, loja, row), ct) : Task.FromResult<IReadOnlyList<ContagemResumo>>(Array.Empty<ContagemResumo>());
         var anterioresTarefa = EmOutraConexao(x => Anteriores(x, loja, dia), ct);
@@ -214,12 +214,15 @@ public sealed partial class CaixaService(NpgsqlDataSource dataSource, IAcontecim
         var correcoes = await correcoesTarefa;
         var fundo = correcoes.Count == 0 ? row.Fundo : correcoes[^1].FundoNovo;
         var pendentes = await pendentesTarefa;
-        var fita = await Fita(loja, dia, contas.Gaveta, ct, fundo, aberto, pendentes.Movimentos, inicio, fim, pendentes.Linhas);
+        var fita = await Fita(loja, dia, contas.Gaveta, ct, aberto, pendentes.Movimentos, inicio, fim, pendentes.Linhas);
+        // As correções do fundo já foram lidas para o dia: o fechamento leva as mesmas, sem outra ida ao banco.
+        var fechamento = await fechamentoTarefa;
+        if (fechamento is not null) fechamento = fechamento with { CorrecoesFundo = correcoes };
         var avisos = await AvisosDoCaixa(c, loja, fita, inicio, fim);
         var contaMaquininha = await contaMaquininhaTarefa is not null;
         var envio = row.FechadoEm is null && EnvioDe(row) is { } envioDoDia ? envioDoDia with { Contagens = await contagensTarefa } : null;
         return new CaixaDoDia(dia, aberto, Utc(row.AbertoEm), row.AbertoPor, fundo, fita, await emAbertoTarefa,
-            await fechamentoTarefa, row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
+            fechamento, row.AbertoPorNome, row.Fundo, correcoes, pendentes.Total,
             envio,
             row.FechadoEm is null ? DevolucaoDe(row) : null, row.AprovadoPorNome,
             row.Turno, await anterioresTarefa, AprovacaoPendente: row.FechadoEm is not null && row.AprovadoEm is null, FitaDoDia: await fitaDoDiaTarefa,
@@ -589,10 +592,13 @@ UPDATE gestao_caixa_dias SET fechado_por = @fechadoPor, fechado_em = @agora, fec
         var dias = await c.QueryAsync<DiaRow>($@"SELECT {ColunasDia} FROM gestao_caixa_dias
  WHERE estabelecimento_id = @loja AND fechado_em IS NOT NULL AND dia >= @de AND dia < @ate ORDER BY dia DESC",
             new { loja, de = mes.ToDateTime(TimeOnly.MinValue), ate = mes.AddMonths(1).ToDateTime(TimeOnly.MinValue) });
+        // Uma leitura só para o mês: cada fechamento fica com as correções de fundo feitas entre a abertura e o fechamento dele.
+        var doMes = await CorrecoesDoFundoNoPeriodo(c, loja, mes, mes.AddMonths(1));
         var lista = new List<FechamentoDto>();
-        foreach (var d in dias) lista.Add(await Fechamento(c, loja, d));
+        foreach (var d in dias) lista.Add(await Fechamento(c, loja, d, Array.Empty<CorrecaoFundoDto>()));
         // Turnos que fecharam antes de um novo turno no mesmo dia: continuam sendo fechamentos (só não se ajustam mais).
         lista.AddRange(await TurnosEncerrados(c, loja, mes));
+        lista = lista.Select(f => f with { CorrecoesFundo = doMes.Where(x => x.Dia == f.Dia && x.Em <= f.Fechamento && (f.Turno == 1 || x.Em >= f.Abertura)).ToList() }).ToList();
         return lista.OrderByDescending(f => f.Dia).ThenByDescending(f => f.Turno).ToList();
     }
 
@@ -661,7 +667,7 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
     /// <summary>Fita do dia a partir do livro: abertura, vendas (todas as formas) e o que mexeu na gaveta.</summary>
     /// <param name="inicio">Início da janela do caixa (ver JanelaDoCaixa).</param>
     /// <param name="fim">Fechamento do caixa; aberto, sem fim (a madrugada do dia seguinte ainda é dele).</param>
-    private async Task<IReadOnlyList<LinhaFita>> Fita(Guid loja, DateOnly dia, Guid gaveta, CancellationToken ct, decimal? fundoEfetivo = null,
+    private async Task<IReadOnlyList<LinhaFita>> Fita(Guid loja, DateOnly dia, Guid gaveta, CancellationToken ct,
         bool diaAberto = false, IReadOnlyDictionary<Guid, Guid>? pendentes = null, DateTimeOffset? inicio = null, DateTimeOffset? fim = null,
         IReadOnlyDictionary<string, Guid>? trocasPendentes = null)
     {
@@ -692,6 +698,7 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             if (original is not null) porId[original.Id] = original;
         // Formas trocadas (Pix ↔ cartão), por linha; vale a última aprovada.
         var trocas = new Dictionary<string, (string Anterior, string Nova)>();
+        var quemCorrigiuOFundo = new Dictionary<Guid, string?>();
         await using (var c = await dataSource.OpenConnectionAsync(ct))
         {
             var ids = porId.Keys.ToArray();
@@ -700,6 +707,13 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
  ORDER BY decidido_em, id", new { loja, ids }))
                 trocas[t.Linha] = (t.Anterior, t.Nova);
             deAcerto.UnionWith(await DeAcerto(c, loja, ids));
+            // Quem corrigiu o fundo, para a linha da correção (só consulta quando há alguma).
+            var doFundo = porId.Values.Where(a => a.Tipo == TipoCorrecaoFundo).Select(a => a.Id).ToArray();
+            if (doFundo.Length > 0)
+                foreach (var q in await c.QueryAsync<(Guid Acontecimento, string? Nome)>(@"SELECT a.acontecimento_id, u.nome::text
+  FROM gestao_caixa_fundo_ajustes a LEFT JOIN usuario u ON u.id = a.por
+ WHERE a.estabelecimento_id = @loja AND a.acontecimento_id = ANY(@doFundo)", new { loja, doFundo }))
+                    quemCorrigiuOFundo[q.Acontecimento] = q.Nome;
         }
         var contasDoLivro = await contasTarefa;
         // Linha em Pix ou cartão da maquininha: aplica a troca e diz se dá para trocar de novo.
@@ -770,10 +784,22 @@ VALUES (@ajusteId, @loja, @dia, @usuario, @agora, @atual, @ContadoNovo, @motivo,
             if (a.Tipo == TipoAbertura)
             {
                 fita.Add(new LinhaFita(a.Id.ToString(), hora, "abre", "Abertura · fundo de troco", FormaCaixa.Dinheiro,
-                    fundoEfetivo ?? (a.Dados.TryGetProperty("fundo", out var fundo) ? fundo.GetDecimal() : 0)));
+                    a.Dados.TryGetProperty("fundo", out var fundo) ? fundo.GetDecimal() : 0));
                 continue;
             }
-            if (a.Tipo is TipoFechamento or TipoRecolhimento or TipoAjusteFechamento or TipoCorrecaoFundo) continue;
+            if (a.Tipo is TipoFechamento or TipoRecolhimento or TipoAjusteFechamento) continue;
+            // A abertura fica como foi; a correção do fundo entra como linha própria, só com a diferença que a gaveta recebeu ou devolveu.
+            if (a.Tipo == TipoCorrecaoFundo)
+            {
+                var quem = quemCorrigiuOFundo.GetValueOrDefault(a.Id);
+                var motivo = a.Dados.GetProperty("motivo").GetString();
+                var texto = $"Correção do fundo · R$ {a.Dados.GetProperty("fundoAnterior").GetDecimal():N2} → R$ {a.Dados.GetProperty("fundoNovo").GetDecimal():N2}"
+                    + (string.IsNullOrWhiteSpace(quem) ? "" : $" · por {quem}") + $" · {motivo}";
+                foreach (var l in a.Lancamentos.Where(l => l.ContaId == gaveta))
+                    fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, "corr", texto, FormaCaixa.Dinheiro,
+                        l.Sentido == Sentido.Entrada ? l.Valor : -l.Valor, Destino: FormaDestino.Gaveta, DoFundo: true));
+                continue;
+            }
             if (a.Tipo == "venda")
             {
                 var (forma, partes) = FormaEPartes(a);
@@ -906,9 +932,10 @@ SELECT l.id, a.origem_id::text FROM gestao_lancamentos l
         return naGaveta == valor ? venda.Id : null;
     }
 
-    private async Task<FechamentoDto> Fechamento(NpgsqlConnection c, Guid loja, DiaRow d)
+    private async Task<FechamentoDto> Fechamento(NpgsqlConnection c, Guid loja, DiaRow d, IReadOnlyList<CorrecaoFundoDto>? correcoesDoFundo = null)
     {
         var dia = DateOnly.FromDateTime(d.Dia);
+        correcoesDoFundo ??= await CorrecoesDoFundo(c, loja, dia);
         var ajustes = (await c.QueryAsync<(Guid Id, DateTime Em, int Por, decimal Anterior, decimal Novo, string Motivo, string? PorNome)>(@"
 SELECT a.id, a.em, a.por, a.contado_anterior, a.contado_novo, a.motivo, u.nome::text AS por_nome
   FROM gestao_caixa_ajustes a
@@ -923,7 +950,7 @@ SELECT a.id, a.em, a.por, a.contado_anterior, a.contado_novo, a.motivo, u.nome::
             d.MaquininhaEsperado is null ? vazio : JsonSerializer.Deserialize<Dictionary<string, decimal>>(d.MaquininhaEsperado)!,
             d.Justificativa, d.Fica ?? 0, d.Cofre ?? 0, ajustes, d.FechadoPorNome, d.Turno,
             ConferenciaDigital: LerConferenciaDigital(d.ConferenciaDigital), Contagens: contagens, Desfeitos: await Desfeitos(c, loja, d.Dia, d.Turno),
-            AbertoPor: d.AbertoPor, AbertoPorNome: d.AbertoPorNome, AprovadoPorNome: d.AprovadoPorNome);
+            AbertoPor: d.AbertoPor, AbertoPorNome: d.AbertoPorNome, AprovadoPorNome: d.AprovadoPorNome, CorrecoesFundo: correcoesDoFundo);
     }
 
     /// <summary>Gaveta e cofre da loja, criados na primeira abertura (contas "caixa" do livro, idempotentes pela chave).</summary>

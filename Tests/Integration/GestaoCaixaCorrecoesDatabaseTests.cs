@@ -249,8 +249,14 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         var dia = (await a.Caixa.CarregarDia(a.Loja, a.Hoje, default))!;
         Assert.Equal((120m, 100m), (dia.Fundo, dia.FundoOriginal));
         Assert.Equal((100m, 120m), (dia.CorrecoesFundo!.Single().FundoAnterior, dia.CorrecoesFundo.Single().FundoNovo));
-        Assert.Equal(120m, dia.Fita.First(l => l.Tipo == "abre").Valor);
-        Assert.Equal(new[] { "abre", "sang" }, dia.Fita.Select(l => l.Tipo)); // não vira sangria/suprimento
+        // A abertura continua como foi; a correção é uma linha própria, com a diferença, e não vira sangria nem suprimento.
+        Assert.Equal(new[] { ("abre", 100m), ("sang", -70m), ("corr", 20m) }, dia.Fita.Select(l => (l.Tipo, l.Valor)));
+        var linha = dia.Fita[^1];
+        Assert.True(linha is { DoFundo: true, Corrigivel: false, Forma: "din" });
+        Assert.StartsWith("Correção do fundo · R$ ", linha.Descricao);
+        Assert.Contains("Contei errado na abertura", linha.Descricao);
+        Assert.Contains(" · por ", linha.Descricao);
+        Assert.Equal(await a.SaldoGaveta(), dia.Fita.Sum(l => l.Valor)); // a diferença entra uma vez só
         // Gaveta = fundo efetivo − movimentos; o cofre cobriu a diferença. O fundo original no banco não mudou.
         Assert.Equal((50m, -50m), (await a.SaldoGaveta(), await a.SaldoCofre()));
         Assert.Equal(dia.Fundo - 70m, await a.SaldoGaveta());
@@ -263,6 +269,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         await a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f5", 120, 90, "Era 90"), default);
         Assert.Equal((20m, -20m, 90m), (await a.SaldoGaveta(), await a.SaldoCofre(), f5.Dia!.Fundo));
         Assert.Equal(2, f5.Dia.CorrecoesFundo!.Count);
+        Assert.Equal(new[] { 100m, -70m, 20m, -30m }, f5.Dia.Fita.Select(l => l.Valor));
         Assert.Equal("CONFLITO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f6", 120, 100, "tela velha"), default)));
         Assert.Equal("CAMPO_INVALIDO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f7", 90, 90, "igual"), default)));
         Assert.Equal("CAMPO_INVALIDO", await Codigo(() => a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("f8", 90, -1, "negativo"), default)));
@@ -280,6 +287,32 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             await using var c = await a.Fonte.OpenConnectionAsync();
             await c.ExecuteAsync("DELETE FROM gestao_caixa_fundo_ajustes");
         })).SqlState);
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Correcao_do_fundo_fica_no_turno_dela_e_no_fechamento()
+    {
+        await using var a = await Ambiente.Criar();
+        var maq = new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 };
+        var mes = new DateOnly(a.Hoje.Year, a.Hoje.Month, 1);
+        await a.Abrir(100);
+        await a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("c1", 100, 120, "Era 120"), default);
+        var fechado = await a.Caixa.Fechar(a.Loja, 7, a.Gerente, new FecharCaixaRequest(a.Hoje, new ContagemCaixa(new Dictionary<int, int> { [100] = 1, [20] = 1 }, 0), maq, null, 50), default);
+        Assert.Equal((120m, 1), (fechado.Fechamento!.Esperado, fechado.Fechamento.CorrecoesFundo!.Count));
+
+        var turno2 = await a.Caixa.NovoTurno(a.Loja, 7, a.Gerente, new NovoTurnoRequest(a.Hoje, 50), default);
+        Assert.Equal(new[] { ("abre", 50m) }, turno2.Fita.Select(l => (l.Tipo, l.Valor)));
+        await a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("c2", 50, 60, "Era 60"), default);
+        var dia = (await a.Caixa.CorrigirFundo(a.Loja, 7, a.Gerente, a.Hoje, new("c3", 60, 55, "Era 55"), default)).Dia!;
+        Assert.Equal(new[] { ("abre", 50m), ("corr", 10m), ("corr", -5m) }, dia.Fita.Select(l => (l.Tipo, l.Valor)));
+        Assert.Equal((55m, 55m), (dia.Fundo, await a.SaldoGaveta()));
+        Assert.Equal(new[] { 100m, 20m, 50m, 10m, -5m }, dia.FitaDoDia!.Select(l => l.Valor));
+
+        await a.Caixa.Fechar(a.Loja, 7, a.Gerente, new FecharCaixaRequest(a.Hoje, new ContagemCaixa(new Dictionary<int, int> { [50] = 1, [5] = 1 }, 0), maq, null, 55), default);
+        var fechamentos = await a.Caixa.Fechamentos(a.Loja, mes, default);
+        Assert.Equal(new[] { (2, 2), (1, 1) }, fechamentos.Select(f => (f.Turno, f.CorrecoesFundo!.Count)));
+        var doDia = (await a.Caixa.CarregarDia(a.Loja, a.Hoje, default))!;
+        Assert.Equal(2, doDia.Fechamento!.CorrecoesFundo!.Count);
     }
 
     [DeliveryDatabaseFact]

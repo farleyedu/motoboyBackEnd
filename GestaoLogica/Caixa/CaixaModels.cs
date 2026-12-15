@@ -33,7 +33,8 @@ public static class FormaDestino
 /// </summary>
 public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descricao, string Forma, decimal Valor,
     bool Corrigivel = false, bool Estornada = false, Guid? SolicitacaoPendente = null, int? PedidoId = null, string? Destino = null,
-    string? Canal = null, bool ComMotoboy = false, string? Pendencia = null, bool PodeTrocarForma = false, string? FormaAnterior = null);
+    string? Canal = null, bool ComMotoboy = false, string? Pendencia = null, bool PodeTrocarForma = false, string? FormaAnterior = null,
+    bool DoFundo = false);
 
 /// <summary><c>Canal</c> de uma linha digital: maquininha física ou online (link/integração/Pix do chat), que não entra no esperado da maquininha.</summary>
 public static class CanalDaLinha
@@ -79,7 +80,8 @@ public sealed record FechamentoDto(string Id, DateOnly Dia, int Operador, DateTi
     decimal Esperado, decimal Contado, IReadOnlyDictionary<string, decimal> Maquininha, IReadOnlyDictionary<string, decimal> MaquininhaEsperado,
     string? Justificativa, decimal Fica, decimal Cofre, IReadOnlyList<AjusteFechamento> Ajustes, string? OperadorNome = null, int Turno = 1,
     bool Ajustavel = true, IReadOnlyDictionary<string, ConferenciaDigitalForma>? ConferenciaDigital = null, IReadOnlyList<ContagemResumo>? Contagens = null,
-    IReadOnlyList<FechamentoDesfeito>? Desfeitos = null, int? AbertoPor = null, string? AbertoPorNome = null, string? AprovadoPorNome = null);
+    IReadOnlyList<FechamentoDesfeito>? Desfeitos = null, int? AbertoPor = null, string? AbertoPorNome = null, string? AprovadoPorNome = null,
+    IReadOnlyList<CorrecaoFundoDto>? CorrecoesFundo = null);
 
 /// <summary>
 /// Um fechamento deste dia (e turno) que foi desfeito antes do atual: quem desfez, quando e por quê, o que aquele fechamento dizia e as
