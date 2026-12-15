@@ -38,7 +38,7 @@ namespace APIBack.Controllers
         [APIBack.Attributes.Authorize]
         public IActionResult Validar([FromBody] EnderecoDto? endereco, [FromQuery] string? modo)
         {
-            if (endereco == null) return BadRequest(ApiResponse<object>.Fail("Corpo da requisicao obrigatorio.", "INVALID_REQUEST"));
+            if (endereco == null) return BadRequest(ApiResponse<object>.Fail("Corpo da requisição obrigatório.", "INVALID_REQUEST"));
             var m = string.Equals(modo, "retirada", StringComparison.OrdinalIgnoreCase) ? ModoEndereco.Retirada : ModoEndereco.Entrega;
             var r = EnderecoRules.Normalizar(endereco, m);
             return Ok(ApiResponse<object>.Ok(new { ok = r.Ok, erros = r.Erros, endereco = r.Endereco }));
@@ -61,7 +61,7 @@ namespace APIBack.Controllers
         [APIBack.Attributes.Authorize]
         public async Task<IActionResult> Resolver([FromBody] ResolverEnderecoRequest? request)
         {
-            if (request?.Endereco == null) return BadRequest(ApiResponse<object>.Fail("Informe o endereco.", "INVALID_REQUEST"));
+            if (request?.Endereco == null) return BadRequest(ApiResponse<object>.Fail("Informe o endereço.", "INVALID_REQUEST"));
 
             var validacao = EnderecoRules.Normalizar(request.Endereco, ModoEndereco.Retirada);
             if (validacao.Erros.Count > 0)

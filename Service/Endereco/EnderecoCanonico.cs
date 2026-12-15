@@ -83,7 +83,7 @@ namespace APIBack.Service.Endereco
             erro = null;
             var digitos = CoordenadaRules.DigitosDoCep(cep);
             if (digitos.Length == 0) return null;
-            if (digitos.Length != 8) { erro = "O CEP deve ter 8 numeros."; return null; }
+            if (digitos.Length != 8) { erro = "O CEP deve ter 8 números."; return null; }
             return digitos;
         }
 
@@ -112,7 +112,7 @@ namespace APIBack.Service.Endereco
 
             void Max(string campo, string? valor, int max, string rotulo)
             {
-                if (valor != null && valor.Length > max) erros[campo] = $"{rotulo}: no maximo {max} caracteres.";
+                if (valor != null && valor.Length > max) erros[campo] = $"{rotulo}: no máximo {max} caracteres.";
             }
             Max("logradouro", e.Logradouro, 200, "Rua");
             Max("numero", e.Numero, 20, "Numero");
@@ -124,7 +124,7 @@ namespace APIBack.Service.Endereco
             if (modo == ModoEndereco.Entrega)
             {
                 if (e.Logradouro == null) erros.TryAdd("logradouro", "Informe a rua.");
-                if (e.Numero == null) erros.TryAdd("numero", "Informe o numero.");
+                if (e.Numero == null) erros.TryAdd("numero", "Informe o número.");
                 if (e.Bairro == null) erros.TryAdd("bairro", "Informe o bairro.");
                 if (e.Cidade == null) erros.TryAdd("cidade", "Informe a cidade.");
                 if (e.Uf == null) erros.TryAdd("uf", "Informe a UF.");
@@ -150,10 +150,10 @@ namespace APIBack.Service.Endereco
             {
                 e.OrigemPonto = Limpo(e.OrigemPonto)?.ToLowerInvariant();
                 if (e.OrigemPonto != null && !EnderecoOrigemPonto.Todas.Contains(e.OrigemPonto))
-                    erros["origemPonto"] = "Origem do ponto invalida.";
+                    erros["origemPonto"] = "Origem do ponto inválida.";
                 e.Precisao = Limpo(e.Precisao)?.ToLowerInvariant();
                 if (e.Precisao != null && e.Precisao is not (EnderecoPrecisao.Exata or EnderecoPrecisao.Aproximada))
-                    erros["precisao"] = "Precisao do ponto invalida.";
+                    erros["precisao"] = "Precisão do ponto inválida.";
             }
 
             return new EnderecoValidado(e, erros);

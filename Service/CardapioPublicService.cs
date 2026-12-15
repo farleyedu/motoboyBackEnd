@@ -461,7 +461,7 @@ namespace APIBack.Service
                 request.Longitude = enderecoArmazenado.Longitude;
                 cotacao = await CalcularCotacaoAsync(request);
                 if (!cotacao.DentroDoRaio)
-                    throw ErrosOperacionais.Excecao(ErrosOperacionais.OutOfDeliveryRange, "Endereco fora da area de entrega configurada.",
+                    throw ErrosOperacionais.Excecao(ErrosOperacionais.OutOfDeliveryRange, "Endereço fora da área de entrega configurada.",
                         dados: new Dictionary<string, object?>
                         {
                             ["raioKm"] = estabelecimento.RaioEntregaKm,

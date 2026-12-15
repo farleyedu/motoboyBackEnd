@@ -75,7 +75,7 @@ namespace APIBack.Service.Endereco
         public async Task<CepResultado> ConsultarCepAsync(string? cep, CancellationToken ct = default)
         {
             var digitos = CoordenadaRules.DigitosDoCep(cep);
-            if (digitos.Length != 8) return new("CEP_INVALIDO", "O CEP deve ter 8 numeros.", null);
+            if (digitos.Length != 8) return new("CEP_INVALIDO", "O CEP deve ter 8 números.", null);
 
             var chave = $"cep:{digitos}";
             if (_cache != null && _cache.TryGetValue(chave, out CepResultado? guardado) && guardado != null) return guardado;
@@ -93,7 +93,7 @@ namespace APIBack.Service.Endereco
                 {
                     _logger.LogWarning(ex2, "CEP: BrasilAPI falhou.");
                     // Falha de servico nunca vai para o cache: o proximo pedido tenta de novo.
-                    return new("INDISPONIVEL", "A busca por CEP esta fora do ar. Preencha o endereco a mao.", null);
+                    return new("INDISPONIVEL", "A busca por CEP está fora do ar. Preencha o endereço à mão.", null);
                 }
             }
 
@@ -131,7 +131,7 @@ namespace APIBack.Service.Endereco
         }
 
         private static CepResultado NaoAchouCep() =>
-            new("NAO_ENCONTRADO", "Nao encontramos esse CEP. Confira os numeros ou preencha o endereco a mao.", null);
+            new("NAO_ENCONTRADO", "Não encontramos esse CEP. Confira os números ou preencha o endereço à mão.", null);
 
         private static CepResultado Achou(string digitos, string? rua, string? bairro, string? cidade, string? uf, string? complemento) =>
             new("ENCONTRADO", "CEP encontrado.", new EnderecoDto
@@ -195,13 +195,13 @@ namespace APIBack.Service.Endereco
         public async Task<ReversoResultado> ReversoAsync(double? latitude, double? longitude)
         {
             if (!CoordenadaRules.Valida(latitude, longitude))
-                return new("COORDENADA_INVALIDA", "O ponto informado nao e valido.", null);
+                return new("COORDENADA_INVALIDA", "O ponto informado não é válido.", null);
 
             var r = await _localizacao.ConsultarReversoAsync(latitude!.Value, longitude!.Value);
             if (r.Status == "found" && r.Endereco != null)
             {
                 var a = r.Endereco;
-                return new(ResultadoLocalizacao.Encontrado, "Endereco do ponto encontrado.", new EnderecoDto
+                return new(ResultadoLocalizacao.Encontrado, "Endereço do ponto encontrado.", new EnderecoDto
                 {
                     Logradouro = a.Logradouro, Numero = a.Numero, Bairro = a.Bairro, Cidade = a.Cidade, Uf = a.Uf,
                     Cep = CoordenadaRules.DigitosDoCep(a.Cep) is { Length: 8 } d ? d : null,
@@ -210,7 +210,7 @@ namespace APIBack.Service.Endereco
             }
 
             if (r.Status == "not_found")
-                return new(ResultadoLocalizacao.NaoEncontrado, "Nao achamos um endereco nesse ponto. Preencha a mao.", null);
+                return new(ResultadoLocalizacao.NaoEncontrado, "Não achamos um endereço nesse ponto. Preencha à mão.", null);
 
             var status = r.Causa switch
             {
@@ -225,9 +225,9 @@ namespace APIBack.Service.Endereco
 
         public async Task<CoberturaConsulta> CoberturaAsync(Guid estabelecimentoId, double? latitude, double? longitude, bool entrega, decimal subtotal)
         {
-            if (_restaurant == null) throw new InvalidOperationException("Configuracao da loja indisponivel.");
+            if (_restaurant == null) throw new InvalidOperationException("Configuração da loja indisponível.");
             var loja = await _restaurant.GetAsync(estabelecimentoId)
-                ?? throw new DeliveryDomainException(404, "ESTABELECIMENTO_NOT_FOUND", "Estabelecimento nao encontrado.");
+                ?? throw new DeliveryDomainException(404, "ESTABELECIMENTO_NOT_FOUND", "Estabelecimento não encontrado.");
             IReadOnlyList<DeliveryZonaDto> zonas = _zonas == null
                 ? Array.Empty<DeliveryZonaDto>()
                 : (await _zonas.ListAtivasOrdenadasAsync(estabelecimentoId)).ToList();

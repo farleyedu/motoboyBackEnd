@@ -83,16 +83,16 @@ namespace APIBack.Service.Endereco
         /// <summary>Mensagem para o usuario (portugues simples), uma por codigo.</summary>
         public static string Mensagem(CoberturaResultado r) => r.Codigo switch
         {
-            CoberturaCodigo.DentroDaArea => "O endereco esta dentro da area de entrega.",
-            CoberturaCodigo.NaoSeAplica => "Retirada nao tem area de entrega.",
+            CoberturaCodigo.DentroDaArea => "O endereço está dentro da área de entrega.",
+            CoberturaCodigo.NaoSeAplica => "Retirada não tem área de entrega.",
             CoberturaCodigo.ForaDoRaio => r.DistanciaKm is { } d && r.RaioKm is { } k
-                ? $"O endereco esta fora do raio de entrega ({d:0.0} km, maximo {k:0.0} km)."
-                : "O endereco esta fora do raio de entrega.",
-            CoberturaCodigo.ForaDasZonas => "O endereco esta fora das zonas de entrega.",
-            CoberturaCodigo.SemPonto => "Confirme o ponto do endereco no mapa para calcular a entrega.",
-            CoberturaCodigo.LojaSemCoordenada => "A loja ainda nao tem a posicao no mapa. Confirme o endereco da loja em Configuracoes.",
-            CoberturaCodigo.CoberturaNaoConfigurada => "A loja ainda nao tem raio nem zona de entrega. Configure em Configuracoes > Delivery.",
-            _ => "Nao foi possivel avaliar a entrega."
+                ? $"O endereço está fora do raio de entrega ({d:0.0} km, máximo {k:0.0} km)."
+                : "O endereço está fora do raio de entrega.",
+            CoberturaCodigo.ForaDasZonas => "O endereço está fora das zonas de entrega.",
+            CoberturaCodigo.SemPonto => "Confirme o ponto do endereço no mapa para calcular a entrega.",
+            CoberturaCodigo.LojaSemCoordenada => "A loja ainda não tem a posição no mapa. Confirme o endereço da loja em Configurações.",
+            CoberturaCodigo.CoberturaNaoConfigurada => "A loja ainda não tem raio nem zona de entrega. Configure em Configurações > Delivery.",
+            _ => "Não foi possível avaliar a entrega."
         };
     }
 }

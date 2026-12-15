@@ -33,7 +33,7 @@ namespace APIBack.Service.Endereco
         {
             if (!latitude.HasValue && !longitude.HasValue) return null;
             if (latitude.HasValue != longitude.HasValue) return "Informe latitude e longitude juntas.";
-            return Valida(latitude, longitude) ? null : "Localizacao invalida.";
+            return Valida(latitude, longitude) ? null : "Localização inválida.";
         }
 
         /// <summary>Distancia em linha reta (haversine), em km. Unica implementacao do backend.</summary>

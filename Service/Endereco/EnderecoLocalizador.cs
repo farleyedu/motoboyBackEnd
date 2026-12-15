@@ -26,14 +26,14 @@ namespace APIBack.Service.Endereco
 
         public static string Mensagem(string status) => status switch
         {
-            Encontrado => "Endereco encontrado no mapa.",
-            Aproximado => "Achamos so a regiao do endereco. Confirme ou ajuste o ponto no mapa.",
-            NaoEncontrado => "Nao encontramos esse endereco no mapa. Confira rua, numero e cidade, ou marque o ponto no mapa.",
-            Indisponivel => "O mapa esta indisponivel no momento. Tente de novo em instantes ou marque o ponto no mapa.",
-            Configuracao => "A busca de enderecos nao esta configurada neste ambiente. Marque o ponto no mapa e avise a Zippy.",
-            Quota => "A busca de enderecos atingiu o limite do mes. Marque o ponto no mapa e avise a Zippy.",
-            EnderecoIncompleto => "Preencha rua, cidade e UF para procurar o endereco.",
-            _ => "Nao foi possivel localizar o endereco."
+            Encontrado => "Endereço encontrado no mapa.",
+            Aproximado => "Achamos só a região do endereço. Confirme ou ajuste o ponto no mapa.",
+            NaoEncontrado => "Não encontramos esse endereço no mapa. Confira rua, número e cidade, ou marque o ponto no mapa.",
+            Indisponivel => "O mapa está indisponível no momento. Tente de novo em instantes ou marque o ponto no mapa.",
+            Configuracao => "A busca de endereços não está configurada neste ambiente. Marque o ponto no mapa e avise a Zippy.",
+            Quota => "A busca de endereços atingiu o limite do mês. Marque o ponto no mapa e avise a Zippy.",
+            EnderecoIncompleto => "Preencha rua, cidade e UF para procurar o endereço.",
+            _ => "Não foi possível localizar o endereço."
         };
     }
 

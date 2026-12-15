@@ -576,7 +576,7 @@ SELECT version FROM changed_session;",
                         latest.TrackingMode, latest.Quality, latest.CapturedAtUtc },
                     transaction, commandTimeout: 10, cancellationToken: cancellationToken));
                 await InsertRealtimeEventAsync(connection, transaction, DeliveryRealtimeEvents.MotoboyLocationUpdated,
-                    "location.updated", session, new { sampleId = latest.SampleId, sequence = latest.Sequence,
+                    "location.updated", session, new { nome = NomeNoEvento(session), avatar = session.Avatar, sampleId = latest.SampleId, sequence = latest.Sequence,
                         latitude = latest.Latitude, longitude = latest.Longitude, accuracyMeters = latest.AccuracyMeters,
                         speedMps = latest.SpeedMps, headingDegrees = latest.HeadingDegrees, trackingMode = latest.TrackingMode,
                         quality = latest.Quality, capturedAtUtc = latest.CapturedAtUtc, receivedAtUtc = serverNow }, cancellationToken);
@@ -1300,13 +1300,20 @@ SELECT s2.session_id FROM motoboy_active_sessions s2
         /// Dados dos eventos de presença: o painel mostra o turno ativo e a conexão em separado. "connected" porque o evento nasce
         /// de um contato; a desconexão por tempo não gera evento e é derivada de lastContactAtUtc + janela no cliente.
         /// </summary>
-        private object PresenceEventData(OperationalSessionRecord session, string? origin = null)
+        /// <summary>Nome vazio não vai no evento: a tela mantém o que já sabe em vez de apagar.</summary>
+        internal static string? NomeNoEvento(OperationalSessionRecord session) =>
+            string.IsNullOrWhiteSpace(session.Nome) ? null : session.Nome.Trim();
+
+        internal object PresenceEventData(OperationalSessionRecord session, string? origin = null)
         {
             var contact = session.LastSeenAtUtc.HasValue && session.LastSeenAtUtc > session.LastHeartbeatAtUtc
                 ? session.LastSeenAtUtc.Value : session.LastHeartbeatAtUtc;
             return new
             {
                 status = "online",
+                // Quem entra online depois do snapshot chega à tela só por este evento: sem nome e foto, virava "Motoboy 123".
+                nome = NomeNoEvento(session),
+                avatar = session.Avatar,
                 origin = origin ?? session.Origin,
                 presenceExpiresAtUtc = contact.AddSeconds(_options.PresenceTtlSeconds),
                 presenceStatus = "connected",
