@@ -889,12 +889,17 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
                 _ when a.Correcao == Correcao.Estorno => "canc",
                 _ => a.Lancamentos.Any(l => l.Sentido == Sentido.Entrada) ? "sup" : "pag",
             };
+            // Estorno de sangria, suprimento, pagamento ou devolução não é devolução de venda: anula a linha original e sai da conta junto
+            // com ela (a gaveta continua somando as duas). Estorno de venda continua sendo devolução.
+            var anula = a.Correcao == Correcao.Estorno && a.CorrigeId is { } anulado && porId.TryGetValue(anulado, out var doAnulado)
+                ? doAnulado.Tipo switch { TipoSuprimento => "sup", TipoSangria => "sang", TipoPagamento => "pag", TipoDevolucao => "canc", _ => null }
+                : null;
             foreach (var l in a.Lancamentos.Where(l => l.ContaId == gaveta))
                 fita.Add(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, tipo, a.Descricao, FormaCaixa.Dinheiro,
                     l.Sentido == Sentido.Entrada ? l.Valor : -l.Valor,
                     // Estorno de venda: o pedido é o da venda estornada. Os demais movimentos de gaveta não são de pedido.
                     PedidoId: a.Correcao == Correcao.Estorno && a.CorrigeId is { } orig && pedidoDaVenda.TryGetValue(orig, out var pe) ? pe : null,
-                    Destino: FormaDestino.Gaveta), a));
+                    Destino: FormaDestino.Gaveta, Anula: anula), a));
             // Algo que estava a pagar (diária, compra) quitado com dinheiro da gaveta: o esperado já conta, a fita mostra.
             foreach (var q in a.Liquidacoes.Where(q => q.ContaId == gaveta))
             {

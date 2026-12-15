@@ -168,6 +168,9 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         dia = (await a.Caixa.CarregarDia(a.Loja, a.Hoje, default))!;
         Assert.True(dia.Fita.Single(l => l.Tipo == "sang").Estornada);
         Assert.False(dia.Fita.Single(l => l.Tipo == "sang").Corrigivel);
+        // O estorno volta R$ 30 para a gaveta e diz o que anula: não é devolução de venda.
+        var estorno = dia.Fita.Single(l => l.Anula is not null);
+        Assert.Equal(("canc", "sang", 30m), (estorno.Tipo, estorno.Anula, estorno.Valor));
 
         // Repetir a decisão não duplica; decisão contrária e novo estorno são recusados.
         Assert.Equal(aprovado.CorrecaoId, (await a.Caixa.Decidir(a.Loja, 7, a.Gerente, pedido.Id, new("aprovar", null), default)).CorrecaoId);
@@ -246,6 +249,8 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         dia = await a.Caixa.RegistrarMovimento(a.Loja, 8, a.Operador, new MovimentoCaixaRequest("m2", a.Hoje, MovimentoCaixa.Devolucao, 30, "Pedido cancelado", "1"), default);
         var venda = Guid.Parse(dia.Fita.First(l => l.Tipo == "venda").Id.Split(':')[0]);
         Assert.False(dia.Fita.First(l => l.Tipo == "venda").Corrigivel);
+        // Devolução de venda de verdade: sai da gaveta e não anula movimento nenhum (continua no resultado do dia).
+        Assert.Equal((-30m, (string?)null), (dia.Fita.Single(l => l.Tipo == "canc").Valor, dia.Fita.Single(l => l.Tipo == "canc").Anula));
 
         // Venda, abertura e a devolução que já estornou a venda inteira não passam pelo Caixa: nada de cancelar pedido por acidente.
         Assert.Equal("NAO_ELEGIVEL", await Codigo(() => a.Caixa.Solicitar(a.Loja, 8, a.Operador, venda, new("p1", "cancelar a venda"), default)));

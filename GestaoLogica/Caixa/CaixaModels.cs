@@ -34,7 +34,9 @@ public static class FormaDestino
 public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descricao, string Forma, decimal Valor,
     bool Corrigivel = false, bool Estornada = false, Guid? SolicitacaoPendente = null, int? PedidoId = null, string? Destino = null,
     string? Canal = null, bool ComMotoboy = false, string? Pendencia = null, bool PodeTrocarForma = false, string? FormaAnterior = null,
-    bool DoFundo = false);
+    bool DoFundo = false,
+    // Estorno de um movimento de gaveta (sup, sang, pag, canc): o tipo da linha que ele desfaz. Não é devolução nem saída.
+    string? Anula = null);
 
 /// <summary><c>Canal</c> de uma linha digital: maquininha física ou online (link/integração/Pix do chat), que não entra no esperado da maquininha.</summary>
 public static class CanalDaLinha
