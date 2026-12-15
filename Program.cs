@@ -260,6 +260,7 @@ builder.Services.AddScoped<APIBack.Mesas.Garcom.GarcomService>();
 builder.Services.AddScoped<APIBack.Mesas.Garcom.GarcomCardapioService>();
 builder.Services.AddHostedService<APIBack.Mesas.Garcom.GarcomPushWorker>();
 builder.Services.AddScoped<APIBack.GestaoLogica.Caixa.ICaixaService, APIBack.GestaoLogica.Caixa.CaixaService>();
+builder.Services.AddScoped<APIBack.GestaoLogica.Caixa.IExtratoDoCaixa, APIBack.GestaoLogica.Caixa.CaixaService>();
 // 6C6: presenca do motoboy no Caixa pela posicao que o rastreio ja recebe (so destaque; nunca confirma acerto).
 builder.Services.AddScoped<APIBack.GestaoLogica.Caixa.IChegadaService, APIBack.GestaoLogica.Caixa.ChegadaService>();
 builder.Services.AddScoped<APIBack.GestaoLogica.CaixaListas.ICaixaListasService, APIBack.GestaoLogica.CaixaListas.CaixaListasService>();

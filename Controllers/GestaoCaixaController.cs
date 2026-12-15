@@ -27,6 +27,17 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         return await service.CarregarDia(loja, dia, ct);
     });
 
+    /// <summary>
+    /// Extrato de vendas do dia: uma entrada por pedido, com itens, partes do pagamento, o que falta receber e o que foi devolvido. Só leitura.
+    /// A soma das partes <c>venda</c> é o "Vendido" do recibo. Vem o dia inteiro de uma vez; turno, forma e busca a tela filtra sem voltar aqui.
+    /// </summary>
+    [HttpGet("dias/{dia}/extrato")]
+    public Task<IActionResult> Extrato(DateOnly dia, [FromServices] IExtratoDoCaixa extrato, CancellationToken ct) => Run(false, async (loja, _, acesso) =>
+    {
+        await SoHojeParaOperador(loja, acesso, dia, ct);
+        return await extrato.Extrato(loja, dia, ct);
+    });
+
     /// <summary>Que dia o caixa está rodando (dia em operação, virada, turno) e os fechamentos que impedem abrir outro.</summary>
     [HttpGet("operacao")]
     public Task<IActionResult> Operacao(CancellationToken ct) => Run(false, async (loja, _, acesso) => await service.Operacao(loja, ct, acesso));
