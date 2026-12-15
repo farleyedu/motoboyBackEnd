@@ -38,6 +38,14 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         return await extrato.Extrato(loja, dia, ct);
     });
 
+    /// <summary>
+    /// Vendas (hora e valor) dos dias com que o resumo compara este: o mesmo dia da semana passada ou, sem venda nele, os últimos com venda
+    /// (até 7, dos 14 anteriores). Só o gerente: o operador não vê outros dias.
+    /// </summary>
+    [HttpGet("dias/{dia}/comparativo")]
+    public Task<IActionResult> Comparativo(DateOnly dia, [FromServices] IComparativoDoCaixa comparativo, CancellationToken ct) =>
+        Run(true, async (loja, _, _) => await comparativo.Comparativo(loja, dia, ct));
+
     /// <summary>Que dia o caixa está rodando (dia em operação, virada, turno) e os fechamentos que impedem abrir outro.</summary>
     [HttpGet("operacao")]
     public Task<IActionResult> Operacao(CancellationToken ct) => Run(false, async (loja, _, acesso) => await service.Operacao(loja, ct, acesso));
