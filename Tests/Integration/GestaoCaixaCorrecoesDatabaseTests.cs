@@ -171,6 +171,7 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         // O estorno volta R$ 30 para a gaveta e diz o que anula: não é devolução de venda.
         var estorno = dia.Fita.Single(l => l.Anula is not null);
         Assert.Equal(("canc", "sang", 30m), (estorno.Tipo, estorno.Anula, estorno.Valor));
+        Assert.Equal(dia.Fita.Single(l => l.Tipo == "sang").Id, estorno.AnulaId);
 
         // Repetir a decisão não duplica; decisão contrária e novo estorno são recusados.
         Assert.Equal(aprovado.CorrecaoId, (await a.Caixa.Decidir(a.Loja, 7, a.Gerente, pedido.Id, new("aprovar", null), default)).CorrecaoId);
@@ -197,6 +198,37 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
         Assert.Equal("P0001", (await Assert.ThrowsAsync<PostgresException>(() => c.ExecuteAsync("DELETE FROM gestao_caixa_solicitacoes"))).SqlState);
         Assert.Equal("P0001", (await Assert.ThrowsAsync<PostgresException>(() =>
             c.ExecuteAsync("UPDATE gestao_caixa_solicitacoes SET status = 'pendente', decidido_em = NULL, decidido_por = NULL, correcao_id = NULL, motivo_decisao = NULL"))).SqlState);
+    }
+
+    // Prompt 32: cada estorno aponta para a linha que desfaz, inclusive quando o gerente aprova no turno seguinte.
+    [DeliveryDatabaseFact]
+    public async Task Estorno_aponta_para_a_linha_desfeita_mesmo_de_outro_turno()
+    {
+        await using var a = await Ambiente.Criar();
+        var maq = new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 };
+        await a.Abrir(100);
+        await a.Mover("m1", MovimentoCaixa.Suprimento, 50);
+        await a.Mover("m2", MovimentoCaixa.Pagamento, 10, "Gás");
+        await a.Mover("m3", MovimentoCaixa.Devolucao, 5, "Troco errado");
+        var dia = await a.Mover("m4", MovimentoCaixa.Sangria, 20);
+        foreach (var tipo in new[] { "sup", "pag", "canc" })
+        {
+            var original = dia.Fita.Single(l => l.Tipo == tipo && l.Anula is null);
+            var depois = await a.Caixa.EstornarMovimento(a.Loja, 7, a.Gerente, Guid.Parse(original.Id.Split(':')[0]), new($"e-{tipo}", "Lançado errado"), default);
+            Assert.Equal((tipo, -original.Valor), depois.Fita.Where(l => l.AnulaId == original.Id).Select(l => (l.Anula!, l.Valor)).Single());
+            Assert.True(depois.Fita.Single(l => l.Id == original.Id).Estornada);
+        }
+
+        // A sangria é pedida no 1º turno e aprovada no 2º: o dinheiro volta na gaveta do 2º e o estorno aponta para a linha do 1º.
+        var sangria = dia.Fita.Single(l => l.Tipo == "sang");
+        var pedido = await a.Caixa.Solicitar(a.Loja, 8, a.Operador, Guid.Parse(sangria.Id.Split(':')[0]), new("p1", "Não saiu dinheiro"), default);
+        await a.Caixa.Fechar(a.Loja, 7, a.Gerente, new FecharCaixaRequest(a.Hoje, new ContagemCaixa(new Dictionary<int, int> { [50] = 1, [20] = 1, [10] = 1 }, 0), maq, null, 80), default);
+        await a.Caixa.NovoTurno(a.Loja, 7, a.Gerente, new NovoTurnoRequest(a.Hoje, 80), default);
+        await a.Caixa.Decidir(a.Loja, 7, a.Gerente, pedido.Id, new("aprovar", null), default);
+        var turno2 = (await a.Caixa.CarregarDia(a.Loja, a.Hoje, default))!;
+        Assert.Equal(new[] { ("abre", 80m, (string?)null), ("canc", 20m, sangria.Id) }, turno2.Fita.Select(l => (l.Tipo, l.Valor, l.AnulaId)));
+        Assert.True(turno2.FitaDoDia!.Single(l => l.Id == sangria.Id).Estornada);
+        Assert.Equal(100m, await a.SaldoGaveta());
     }
 
     [DeliveryDatabaseFact]

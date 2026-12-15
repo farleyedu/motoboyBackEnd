@@ -36,7 +36,9 @@ public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descr
     string? Canal = null, bool ComMotoboy = false, string? Pendencia = null, bool PodeTrocarForma = false, string? FormaAnterior = null,
     bool DoFundo = false,
     // Estorno de um movimento de gaveta (sup, sang, pag, canc): o tipo da linha que ele desfaz. Não é devolução nem saída.
-    string? Anula = null);
+    string? Anula = null,
+    // Id da linha que o estorno desfaz. Pode ser de um turno anterior do mesmo dia: aí ela não está na fita do turno, só na do dia.
+    string? AnulaId = null);
 
 /// <summary><c>Canal</c> de uma linha digital: maquininha física ou online (link/integração/Pix do chat), que não entra no esperado da maquininha.</summary>
 public static class CanalDaLinha

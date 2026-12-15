@@ -899,16 +899,19 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
                     l.Sentido == Sentido.Entrada ? l.Valor : -l.Valor,
                     // Estorno de venda: o pedido é o da venda estornada. Os demais movimentos de gaveta não são de pedido.
                     PedidoId: a.Correcao == Correcao.Estorno && a.CorrigeId is { } orig && pedidoDaVenda.TryGetValue(orig, out var pe) ? pe : null,
-                    Destino: FormaDestino.Gaveta, Anula: anula), a));
+                    Destino: FormaDestino.Gaveta, Anula: anula, AnulaId: anula is null ? null : LinhaDoLancamento(porId[a.CorrigeId!.Value], l)), a));
             // Algo que estava a pagar (diária, compra) quitado com dinheiro da gaveta: o esperado já conta, a fita mostra.
             foreach (var q in a.Liquidacoes.Where(q => q.ContaId == gaveta))
             {
                 var entra = lido.SentidoDoLancamento.GetValueOrDefault(q.LancamentoId) == Sentido.Entrada;
                 var valor = entra ? q.Valor : -q.Valor;
                 // Receita recebida em dinheiro (acerto do motoboy, venda que estava a receber) é venda na fita, não suprimento.
+                // Desfazer a quitação de uma conta paga pela gaveta anula aquele pagamento; desfazer um recebimento continua sendo devolução.
+                var anulaPagamento = !entra && q.CorrigeLiquidacaoId is not null;
                 fita.Add(Marca(new LinhaFita($"{a.Id}:q:{q.Id}", hora, q.CorrigeLiquidacaoId is null ? (entra ? "venda" : "pag") : "canc", a.Descricao,
                     FormaCaixa.Dinheiro, valor, PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pq) ? pq : null,
-                    Destino: FormaDestino.Gaveta), a));
+                    Destino: FormaDestino.Gaveta, Anula: anulaPagamento ? "pag" : null,
+                    AnulaId: anulaPagamento && a.CorrigeId is { } pago ? $"{pago}:q:{q.CorrigeLiquidacaoId}" : null), a));
             }
         }
         return fita;
