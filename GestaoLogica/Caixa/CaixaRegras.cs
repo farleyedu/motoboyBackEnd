@@ -20,6 +20,14 @@ public static class PagamentoDoPedido
 /// <summary>Regras puras do caixa (as mesmas do caixaModelo.ts do Painel): contagem, diferença, troco que fica e movimentos.</summary>
 public static class CaixaRegras
 {
+    /// <summary>Venda nova só entra em caixa aberto e que não espera o gerente.</summary>
+    public static void ExigirCaixaParaVender(bool aberto, bool aguardando)
+    {
+        if (aguardando)
+            throw new GestaoException("AGUARDANDO_APROVACAO", "O fechamento do caixa espera a aprovação do gerente: não dá para vender agora.", 409);
+        if (!aberto) throw new GestaoException("SEM_CAIXA", "Abra o caixa antes de vender no balcão.", 409);
+    }
+
     /// <summary>Id estável a partir de uma chave de idempotência: o reenvio da mesma tentativa acha o mesmo registro.</summary>
     public static Guid IdDaChave(string chave) =>
         new(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(chave)));

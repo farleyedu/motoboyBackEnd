@@ -87,15 +87,19 @@ namespace APIBack.Service
         {
             if (balcao.Itens is not { Count: > 0 } || balcao.Itens.Any(item => item?.ProdutoId is not { } id || id == Guid.Empty))
                 throw new DeliveryDomainException(422, "INVALID_ORDER", "Venda de balcão: escolha produtos do cardápio.");
-            var restaurant = await _restaurant.GetAsync(estabelecimentoId);
+            // Loja, horario e produtos nao dependem um do outro: as leituras andam juntas e as recusas seguem na ordem de sempre.
+            var ids = balcao.Itens.Select(item => item.ProdutoId!.Value).Distinct().ToList();
+            var lojaTarefa = _restaurant.GetAsync(estabelecimentoId);
+            var aberturaTarefa = _horarios.AvaliarAberturaAsync(estabelecimentoId, DateTimeOffset.UtcNow);
+            var produtosTarefa = _cardapio.ListarProdutosPublicosPorIdsAsync(estabelecimentoId, ids, exigirPublicoWeb: false);
+            await Task.WhenAll(lojaTarefa, aberturaTarefa, produtosTarefa);
+            var restaurant = await lojaTarefa;
             // Venda nova de balcao e pedido novo: loja fechada (horario ou pausa) nao recebe, nem pelo Caixa.
-            await ExigirLojaAbertaAsync(estabelecimentoId, restaurant);
+            ExigirLojaAberta(await aberturaTarefa, restaurant);
             if (restaurant?.Latitude is not { } latitude || restaurant.Longitude is not { } longitude)
                 throw new DeliveryDomainException(409, "LOJA_SEM_LOCAL", "Cadastre o endereço da loja em Configurações antes de vender no balcão.");
 
-            var ids = balcao.Itens.Select(item => item.ProdutoId!.Value).Distinct().ToList();
-            var products = (await _cardapio.ListarProdutosPublicosPorIdsAsync(estabelecimentoId, ids, exigirPublicoWeb: false))
-                .ToDictionary(product => product.Id);
+            var products = (await produtosTarefa).ToDictionary(product => product.Id);
             var priced = PedidoPricing.Price(balcao.Itens, products, allowFreeLines: false);
             var total = priced.Subtotal;
             if (total <= 0 || total > OrderCoreRules.MaxMoney)
@@ -121,9 +125,14 @@ namespace APIBack.Service
                 ClienteId = await _clientes.ResolverOuCriarAsync(estabelecimentoId, balcao.TelefoneCliente, nome),
             };
             var created = await _queue.CreatePedidoAsync(estabelecimentoId, actorUserId, order);
-            await _horarios.RegistrarAberturaPorPedidoAsync(estabelecimentoId, actorUserId);
-            if (balcao.Concluir)
-                created.Status = await _queue.MarcarEntregueManualAsync(estabelecimentoId, actorUserId, created.Id, EncerramentoRules.OrigemBalcao);
+            // O registro de abertura e informativo e nunca falha: corre junto da conclusao.
+            var aberturaRegistrada = _horarios.RegistrarAberturaPorPedidoAsync(estabelecimentoId, actorUserId);
+            try
+            {
+                if (balcao.Concluir)
+                    created.Status = await _queue.MarcarEntregueManualAsync(estabelecimentoId, actorUserId, created.Id, EncerramentoRules.OrigemBalcao);
+            }
+            finally { await aberturaRegistrada; }
             return created;
         }
 
@@ -336,9 +345,11 @@ namespace APIBack.Service
         /// A regra unica de "pode entrar pedido novo": dentro do horario (excecoes, abertura e fechamento feitos pelo painel valem) E com os
         /// pedidos nao pausados. Mesmo estado que o Caixa usa para abrir. Recusa com 409 e o caminho para resolver.
         /// </summary>
-        private async Task ExigirLojaAbertaAsync(Guid estabelecimentoId, RestaurantSettingsDto? restaurant)
+        private async Task ExigirLojaAbertaAsync(Guid estabelecimentoId, RestaurantSettingsDto? restaurant) =>
+            ExigirLojaAberta(await _horarios.AvaliarAberturaAsync(estabelecimentoId, DateTimeOffset.UtcNow), restaurant);
+
+        private static void ExigirLojaAberta(AberturaLoja? abertura, RestaurantSettingsDto? restaurant)
         {
-            var abertura = await _horarios.AvaliarAberturaAsync(estabelecimentoId, DateTimeOffset.UtcNow);
             if (abertura is { Dentro: false }) throw LojaFechada(abertura);
             if (restaurant is { AceitaPedidos: false })
                 throw ErrosOperacionais.Excecao(ErrosOperacionais.StoreNotAccepting, "O estabelecimento nao esta aceitando pedidos no momento.");

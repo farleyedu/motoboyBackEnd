@@ -38,13 +38,13 @@ public static class GestaoTempoReal
 
     internal sealed record Aviso(Guid L, Guid Id, string[]? R);
 
-    /// <summary>Acontecimento gravado na transação de outro módulo: sai só no commit dela.</summary>
-    public static Task AvisarAcontecimentoNoCommit(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, Guid acontecimentoId) =>
-        Notificar(c, tx, new Aviso(loja, acontecimentoId, null));
-
     /// <summary>Mudança fora do livro (ex.: pedido de correção do caixa): sai só no commit, já com as áreas.</summary>
     public static Task AvisarNoCommit(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, Guid id, params string[] recursos) =>
         Notificar(c, tx, new Aviso(loja, id, recursos));
+
+    /// <summary>Canal e conteúdo do aviso de um acontecimento, para quem já manda o <c>pg_notify</c> junto com a gravação.</summary>
+    internal static (string Canal, string Payload) AvisoDoAcontecimento(Guid loja, Guid acontecimentoId) =>
+        (Canal, JsonSerializer.Serialize(new Aviso(loja, acontecimentoId, null)));
 
     private static Task Notificar(NpgsqlConnection c, NpgsqlTransaction tx, Aviso aviso) =>
         c.ExecuteAsync("SELECT pg_notify(@canal, @payload);", new { canal = Canal, payload = JsonSerializer.Serialize(aviso) }, tx);

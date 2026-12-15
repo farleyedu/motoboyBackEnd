@@ -57,11 +57,11 @@ order_total AS OrderTotal,amount_to_collect AS Collect,paid_before AS PaidBefore
 """;
 
     internal static Task<bool> HasIfoodCompletionAsync(NpgsqlConnection c, NpgsqlTransaction? tx = null) =>
-        c.ExecuteScalarAsync<bool>("SELECT to_regclass('ifood_delivery_completions') IS NOT NULL", transaction: tx);
+        SondaDeEsquema.TabelaAsync(c, tx, "ifood_delivery_completions").AsTask();
 
     private static async Task<bool> IsOfficialOrderAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid store, int pedido)
     {
-        if (!await c.ExecuteScalarAsync<bool>("SELECT to_regclass('ifood_order_links') IS NOT NULL", transaction: tx)) return false;
+        if (!await SondaDeEsquema.TabelaAsync(c, tx, "ifood_order_links")) return false;
         return await c.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM ifood_order_links WHERE estabelecimento_id=@Store AND pedido_id=@Pedido)", new { Store = store, Pedido = pedido }, tx);
     }
 

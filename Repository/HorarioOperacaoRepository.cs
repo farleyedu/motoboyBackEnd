@@ -25,8 +25,7 @@ namespace APIBack.Repository
         }
 
         private static async Task<bool> TabelasExistemAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-            await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
-                "SELECT to_regclass('estabelecimento_horario') IS NOT NULL AND to_regclass('estabelecimento_horario_especial') IS NOT NULL;", transaction: transaction, cancellationToken: cancellationToken));
+            await SondaDeEsquema.TabelasAsync(connection, transaction, cancellationToken, "estabelecimento_horario", "estabelecimento_horario_especial");
 
         /// <summary>Fuso da loja (estabelecimentos.timezone_iana). Coluna ausente ou vazia: o alternativo, ou America/Sao_Paulo.</summary>
         private static async Task<string> LerFusoAsync(NpgsqlConnection connection, Guid id, string? alternativo,
@@ -54,14 +53,22 @@ namespace APIBack.Repository
         private static async Task<HorarioSemana> LerSemanaAsync(NpgsqlConnection connection, Guid id, DateOnly de, DateOnly ate,
             NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default)
         {
-            var semanal = await connection.QueryAsync<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>(new CommandDefinition(
-                "SELECT dia_semana, fechado, abre_as, fecha_as FROM estabelecimento_horario WHERE estabelecimento_id = @Id;",
-                new { Id = id }, transaction, cancellationToken: cancellationToken));
-            var especiais = await connection.QueryAsync<(DateOnly Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>(new CommandDefinition(
-                @"SELECT data, fechado, abre_as, fecha_as FROM estabelecimento_horario_especial
- WHERE estabelecimento_id = @Id AND data BETWEEN @De AND @Ate;",
+            await using var leitura = await connection.QueryMultipleAsync(new CommandDefinition(SqlSemana,
                 new { Id = id, De = de, Ate = ate }, transaction, cancellationToken: cancellationToken));
-            var linhas = semanal.ToList();
+            return await MontarSemanaAsync(leitura);
+        }
+
+        private const string SqlSemana = @"
+SELECT dia_semana, fechado, abre_as, fecha_as FROM estabelecimento_horario WHERE estabelecimento_id = @Id;
+SELECT data, fechado, abre_as, fecha_as FROM estabelecimento_horario_especial
+ WHERE estabelecimento_id = @Id AND data BETWEEN @De AND @Ate;";
+
+        /// <summary>As duas leituras de <see cref="SqlSemana"/>. Fora de <paramref name="de"/> a <paramref name="ate"/>, a excecao nao entra.</summary>
+        private static async Task<HorarioSemana> MontarSemanaAsync(SqlMapper.GridReader leitura, DateOnly? de = null, DateOnly? ate = null)
+        {
+            var linhas = (await leitura.ReadAsync<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>()).ToList();
+            var especiais = (await leitura.ReadAsync<(DateOnly Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>())
+                .Where(r => (de is null || r.Data >= de) && (ate is null || r.Data <= ate));
             return new HorarioSemana
             {
                 TemSemanal = linhas.Count > 0,
@@ -77,12 +84,29 @@ namespace APIBack.Repository
         public async Task<AberturaLoja> AvaliarAberturaAsync(Guid estabelecimentoId, DateTimeOffset agoraUtc, string? timezoneIana = null)
         {
             await using var connection = await _dataSource.OpenConnectionAsync();
-            var fuso = await LerFusoAsync(connection, estabelecimentoId, timezoneIana);
             // Sem as tabelas de horario nao ha horario cadastrado: fechada (nunca "aberta por padrao").
-            if (!await TabelasExistemAsync(connection))
-                return new AberturaLoja(false, HorarioRegras.SemHorario, null, fuso);
+            if (!await TabelasExistemAsync(connection) || !await SondaDeEsquema.ColunaAsync(connection, null, "estabelecimentos", "timezone_iana"))
+            {
+                var semGrade = await LerFusoAsync(connection, estabelecimentoId, timezoneIana);
+                if (!await TabelasExistemAsync(connection)) return new AberturaLoja(false, HorarioRegras.SemHorario, null, semGrade);
+                var localLegado = HorarioRegras.ParaHorarioLocal(agoraUtc.UtcDateTime, semGrade);
+                return Abertura(await LerSemanaAsync(connection, estabelecimentoId, DateOnly.FromDateTime(localLegado)), localLegado, semGrade);
+            }
+            // Fuso e grade numa ida so: as excecoes vem com um dia de folga e o recorte e feito com o fuso ja conhecido.
+            var utc = DateOnly.FromDateTime(agoraUtc.UtcDateTime);
+            await using var leitura = await connection.QueryMultipleAsync("SELECT timezone_iana FROM estabelecimentos WHERE id = @Id;" + SqlSemana,
+                new { Id = estabelecimentoId, De = utc.AddDays(-2), Ate = utc.AddDays(9) });
+            var fuso = Fuso(await leitura.ReadFirstOrDefaultAsync<string?>(), timezoneIana);
             var local = HorarioRegras.ParaHorarioLocal(agoraUtc.UtcDateTime, fuso);
-            var semana = await LerSemanaAsync(connection, estabelecimentoId, DateOnly.FromDateTime(local));
+            var hoje = DateOnly.FromDateTime(local);
+            return Abertura(await MontarSemanaAsync(leitura, hoje.AddDays(-1), hoje.AddDays(8)), local, fuso);
+        }
+
+        private static string Fuso(string? gravado, string? alternativo) =>
+            !string.IsNullOrWhiteSpace(gravado) ? gravado.Trim() : string.IsNullOrWhiteSpace(alternativo) ? "America/Sao_Paulo" : alternativo.Trim();
+
+        private static AberturaLoja Abertura(HorarioSemana semana, DateTime local, string fuso)
+        {
             var abertura = HorarioRegras.Avaliar(semana, local);
             return new AberturaLoja(abertura.Dentro, abertura.Motivo, abertura.ProximaAberturaTexto, fuso);
         }
@@ -109,20 +133,13 @@ namespace APIBack.Repository
         public static async Task<StoreOperationDto> LerEstadoAsync(NpgsqlConnection connection, Guid id, DateTimeOffset now, NpgsqlTransaction? transaction,
             CancellationToken cancellationToken)
         {
-            var aceita = await connection.QuerySingleOrDefaultAsync<bool?>(new CommandDefinition(
-                "SELECT COALESCE(aceita_pedidos, TRUE) FROM estabelecimentos WHERE id = @Id;", new { Id = id }, transaction, cancellationToken: cancellationToken));
-            if (!aceita.HasValue) throw new DeliveryDomainException(404, "ESTABELECIMENTO_NOT_FOUND", "Estabelecimento não encontrado.");
-            var fuso = await LerFusoAsync(connection, id, null, transaction, cancellationToken);
+            var (aceita, fuso, semana, virada, personalizada, prorrogadoAte) = await LerBaseDoEstadoAsync(connection, id, now, transaction, cancellationToken);
             var local = HorarioRegras.ParaHorarioLocal(now.UtcDateTime, fuso);
             var state = new StoreOperationDto
             {
-                EstabelecimentoId = id, AceitaPedidos = aceita.Value, AgoraUtc = now, Timezone = fuso,
+                EstabelecimentoId = id, AceitaPedidos = aceita, AgoraUtc = now, Timezone = fuso,
                 DataLocal = local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), HoraLocal = local.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
             };
-            HorarioSemana? semana = null;
-            if (await TabelasExistemAsync(connection, transaction, cancellationToken))
-                semana = await LerSemanaAsync(connection, id, DateOnly.FromDateTime(local), transaction, cancellationToken);
-
             var (exibido, dataExibida) = DiaExibido(semana, local);
             state.Origem = exibido == null ? "sem_horario" : semana!.Especiais.ContainsKey(dataExibida) ? "especial" : "semanal";
             state.AbreAs = exibido?.Abre?.ToString(@"hh\:mm");
@@ -147,11 +164,54 @@ namespace APIBack.Repository
                 state.ComoResolver = erro.ComoResolver;
                 state.Correcao = erro.Correcao;
             }
-            var (virada, personalizada) = await LerViradaAsync(connection, id, transaction, cancellationToken);
-            var prorrogadoAte = await LerProrrogacaoAsync(connection, id, now, fuso, transaction, cancellationToken);
             state.Expediente = MontarExpediente(semana, local, fuso, virada, personalizada, prorrogadoAte, state.Origem);
             return state;
         }
+
+        /// <summary>
+        /// Tudo o que o estado precisa do banco. Com as migracoes aplicadas (o normal), uma ida so; faltando alguma tabela, le parte por parte.
+        /// </summary>
+        private static async Task<(bool Aceita, string Fuso, HorarioSemana? Semana, TimeSpan Virada, bool Personalizada, DateTime? ProrrogadoAte)> LerBaseDoEstadoAsync(
+            NpgsqlConnection connection, Guid id, DateTimeOffset now, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+        {
+            static DeliveryDomainException SemLoja() => new(404, "ESTABELECIMENTO_NOT_FOUND", "Estabelecimento não encontrado.");
+            if (await SondaDeEsquema.TabelasAsync(connection, transaction, cancellationToken, "estabelecimento_horario", "estabelecimento_horario_especial",
+                    "gestao_caixa_config", "gestao_caixa_prorrogacoes")
+                && await SondaDeEsquema.ColunaAsync(connection, transaction, "estabelecimentos", "timezone_iana", cancellationToken))
+            {
+                var utc = DateOnly.FromDateTime(now.UtcDateTime);
+                await using var r = await connection.QueryMultipleAsync(new CommandDefinition(
+                    "SELECT COALESCE(aceita_pedidos, TRUE), timezone_iana FROM estabelecimentos WHERE id = @Id;" + SqlSemana + SqlVirada + SqlProrrogacao,
+                    new { Id = id, De = utc.AddDays(-2), Ate = utc.AddDays(9), Agora = now.UtcDateTime }, transaction, cancellationToken: cancellationToken));
+                var loja = (await r.ReadAsync<(bool Aceita, string? Fuso)>()).ToList();
+                if (loja.Count == 0) throw SemLoja();
+                var tz = Fuso(loja[0].Fuso, null);
+                var hoje = DateOnly.FromDateTime(HorarioRegras.ParaHorarioLocal(now.UtcDateTime, tz));
+                var grade = await MontarSemanaAsync(r, hoje.AddDays(-1), hoje.AddDays(8));
+                var gravada = await r.ReadFirstOrDefaultAsync<TimeSpan?>() ?? ViradaOperacional.Padrao;
+                var ate = await r.ReadFirstOrDefaultAsync<DateTime?>();
+                return (loja[0].Aceita, tz, grade, gravada, !ViradaOperacional.EhOpcao(gravada), ParaLocal(ate, tz));
+            }
+            var aceita = await connection.QuerySingleOrDefaultAsync<bool?>(new CommandDefinition(
+                "SELECT COALESCE(aceita_pedidos, TRUE) FROM estabelecimentos WHERE id = @Id;", new { Id = id }, transaction, cancellationToken: cancellationToken));
+            if (!aceita.HasValue) throw SemLoja();
+            var fuso = await LerFusoAsync(connection, id, null, transaction, cancellationToken);
+            HorarioSemana? semana = null;
+            if (await TabelasExistemAsync(connection, transaction, cancellationToken))
+                semana = await LerSemanaAsync(connection, id, DateOnly.FromDateTime(HorarioRegras.ParaHorarioLocal(now.UtcDateTime, fuso)), transaction, cancellationToken);
+            var (virada, personalizada) = await LerViradaAsync(connection, id, transaction, cancellationToken);
+            return (aceita.Value, fuso, semana, virada, personalizada, await LerProrrogacaoAsync(connection, id, now, fuso, transaction, cancellationToken));
+        }
+
+        private const string SqlVirada = "\nSELECT virada_do_dia FROM gestao_caixa_config WHERE estabelecimento_id = @Id;";
+        private const string SqlProrrogacao = @"
+SELECT max(ate) FROM gestao_caixa_prorrogacoes
+ WHERE estabelecimento_id = @Id AND revogada_em IS NULL AND ate > @Agora
+   AND EXISTS (SELECT 1 FROM gestao_caixa_dias d WHERE d.estabelecimento_id = gestao_caixa_prorrogacoes.estabelecimento_id
+                  AND d.dia = gestao_caixa_prorrogacoes.dia AND d.fechado_em IS NULL);";
+
+        private static DateTime? ParaLocal(DateTime? utc, string fuso) =>
+            utc is { } valor ? HorarioRegras.ParaHorarioLocal(DateTime.SpecifyKind(valor, DateTimeKind.Utc), fuso) : null;
 
         /// <summary>O dia cujo horario vale agora: o de ontem enquanto ele atravessa a meia-noite, senao o de hoje.</summary>
         private static (HorarioDia? Dia, DateOnly Data) DiaExibido(HorarioSemana? semana, DateTime local)
@@ -210,11 +270,10 @@ SELECT e.id, COALESCE((to_jsonb(e)->>'aceita_pedidos')::boolean, TRUE), to_jsonb
         private static async Task<(TimeSpan Virada, bool Personalizada)> LerViradaAsync(NpgsqlConnection connection, Guid id,
             NpgsqlTransaction? transaction, CancellationToken cancellationToken)
         {
-            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('gestao_caixa_config') IS NOT NULL;",
-                    transaction: transaction, cancellationToken: cancellationToken)))
+            if (!await SondaDeEsquema.TabelaAsync(connection, transaction, "gestao_caixa_config", cancellationToken))
                 return (ViradaOperacional.Padrao, false);
             var gravada = await connection.QuerySingleOrDefaultAsync<TimeSpan?>(new CommandDefinition(
-                "SELECT virada_do_dia FROM gestao_caixa_config WHERE estabelecimento_id = @Id;", new { Id = id }, transaction, cancellationToken: cancellationToken));
+                SqlVirada, new { Id = id }, transaction, cancellationToken: cancellationToken));
             var virada = gravada ?? ViradaOperacional.Padrao;
             return (virada, !ViradaOperacional.EhOpcao(virada));
         }
@@ -223,16 +282,10 @@ SELECT e.id, COALESCE((to_jsonb(e)->>'aceita_pedidos')::boolean, TRUE), to_jsonb
         private static async Task<DateTime?> LerProrrogacaoAsync(NpgsqlConnection connection, Guid id, DateTimeOffset now, string fuso,
             NpgsqlTransaction? transaction, CancellationToken cancellationToken)
         {
-            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('gestao_caixa_prorrogacoes') IS NOT NULL;",
-                    transaction: transaction, cancellationToken: cancellationToken)))
+            if (!await SondaDeEsquema.TabelaAsync(connection, transaction, "gestao_caixa_prorrogacoes", cancellationToken))
                 return null;
-            var ate = await connection.ExecuteScalarAsync<DateTime?>(new CommandDefinition(@"
-SELECT max(ate) FROM gestao_caixa_prorrogacoes
- WHERE estabelecimento_id = @Id AND revogada_em IS NULL AND ate > @Agora
-   AND EXISTS (SELECT 1 FROM gestao_caixa_dias d WHERE d.estabelecimento_id = gestao_caixa_prorrogacoes.estabelecimento_id
-                  AND d.dia = gestao_caixa_prorrogacoes.dia AND d.fechado_em IS NULL);",
-                new { Id = id, Agora = now.UtcDateTime }, transaction, cancellationToken: cancellationToken));
-            return ate is { } valor ? HorarioRegras.ParaHorarioLocal(DateTime.SpecifyKind(valor, DateTimeKind.Utc), fuso) : null;
+            return ParaLocal(await connection.ExecuteScalarAsync<DateTime?>(new CommandDefinition(SqlProrrogacao,
+                new { Id = id, Agora = now.UtcDateTime }, transaction, cancellationToken: cancellationToken)), fuso);
         }
 
         private static ExpedienteEfetivoDto MontarExpediente(HorarioSemana? semana, DateTime local, string fuso, TimeSpan virada, bool personalizada,
@@ -348,7 +401,7 @@ UPDATE estabelecimentos SET aceita_pedidos = TRUE, data_atualizacao = NOW() WHER
         private static async Task RegistrarAberturaAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid id, int usuarioId, string origem,
             DateTimeOffset agoraUtc, string fuso, CancellationToken cancellationToken)
         {
-            if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('loja_abertura') IS NOT NULL;", transaction: transaction, cancellationToken: cancellationToken)))
+            if (!await SondaDeEsquema.TabelaAsync(connection, transaction, "loja_abertura", cancellationToken))
                 return;
             var local = HorarioRegras.ParaHorarioLocal(agoraUtc.UtcDateTime, fuso);
             HorarioSemana? semana = await TabelasExistemAsync(connection, transaction, cancellationToken)

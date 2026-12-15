@@ -95,15 +95,21 @@ namespace APIBack.Middleware
                 var repository = context.RequestServices.GetRequiredService<APIBack.Automation.Repository.Interface.IEstabelecimentoSelectionRepository>();
                 // Vinculos legados de motoboy podem nao ter uma linha em usuario_estabelecimentos.
                 // Validar pelo mesmo usuario/loja usado na selecao, nunca pelo Guid.Empty de compatibilidade.
-                var membership = motoboyIdentity
-                    ? await repository.ObterVinculoAsync(payload.UserId!.Value, payload.EstabelecimentoId!.Value)
-                    : await repository.ObterVinculoPorIdAsync(payload.VinculoId!.Value);
-                var user = payload.UserId.HasValue ? await repository.ObterUsuarioAsync(payload.UserId.Value) : null;
+                // As tres leituras usam so o que esta no token e andam juntas (em serie, cada uma custava uma ida ao banco em TODA requisicao).
+                // Nada vale antes das conferencias abaixo: o vinculo precisa ser deste usuario e desta loja.
+                var membershipTask = motoboyIdentity
+                    ? repository.ObterVinculoAsync(payload.UserId!.Value, payload.EstabelecimentoId!.Value)
+                    : repository.ObterVinculoPorIdAsync(payload.VinculoId!.Value);
+                var userTask = payload.UserId.HasValue ? repository.ObterUsuarioAsync(payload.UserId.Value) : null;
+                var establishmentTask = payload.EstabelecimentoId.HasValue ? repository.ObterEstabelecimentoDetalheAsync(payload.EstabelecimentoId.Value) : null;
+                await Task.WhenAll(new Task?[] { membershipTask, userTask, establishmentTask }.OfType<Task>());
+                var membership = await membershipTask;
+                var user = userTask is null ? null : await userTask;
                 if (membership == null || user == null || !user.IsAtivo ||
                     membership.UsuarioId != payload.UserId || membership.EstabelecimentoId != payload.EstabelecimentoId ||
                     membership.VinculoAtivo == false || !string.Equals(membership.Status, "ativo", StringComparison.OrdinalIgnoreCase))
                     return;
-                var establishment = await repository.ObterEstabelecimentoDetalheAsync(membership.EstabelecimentoId);
+                var establishment = establishmentTask is null ? null : await establishmentTask;
                 if (establishment == null || establishment.Ativo == false) return;
                 payload.TipoAcesso = APIBack.Security.RoleCatalog.Normalize(membership.TipoAcesso);
                 payload.EstabelecimentoNome = establishment.Nome;

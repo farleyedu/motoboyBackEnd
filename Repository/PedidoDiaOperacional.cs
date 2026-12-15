@@ -35,14 +35,27 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns
             System.Globalization.DateTimeStyles.None, out var dia) ? dia : null;
     }
 
-    public static async Task GravarAsync(NpgsqlDataSource source, Guid loja, int pedidoId, DateTimeOffset instante, ILogger? logger = null,
-        CancellationToken ct = default)
+    /// <summary>O dia operacional do instante, ou nulo (sem a coluna, ou se der erro). Nunca lança: pode correr junto da criação do pedido.</summary>
+    public static async Task<DateOnly?> PreverAsync(NpgsqlDataSource source, Guid loja, DateTimeOffset instante)
     {
         try
         {
+            await using var connection = await source.OpenConnectionAsync();
+            return await ExisteColunaAsync(connection) ? await CalcularAsync(connection, loja, instante) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public static async Task GravarAsync(NpgsqlDataSource source, Guid loja, int pedidoId, DateOnly? previsto, ILogger? logger = null,
+        CancellationToken ct = default)
+    {
+        if (previsto is not { } dia) return;
+        try
+        {
             await using var connection = await source.OpenConnectionAsync(ct);
-            if (!await ExisteColunaAsync(connection)) return;
-            if (await CalcularAsync(connection, loja, instante, ct) is not { } dia) return;
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE pedido SET dia_operacional = @dia WHERE id = @pedidoId AND id_estabelecimento = @loja AND dia_operacional IS NULL;",
                 new { dia = dia.ToDateTime(TimeOnly.MinValue), pedidoId, loja }, cancellationToken: ct));
@@ -52,4 +65,7 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns
             logger?.LogWarning("Dia operacional do pedido {Pedido} não gravado: {Erro}.", pedidoId, ex.GetType().Name);
         }
     }
+
+    public static async Task GravarAsync(NpgsqlDataSource source, Guid loja, int pedidoId, DateTimeOffset instante, ILogger? logger = null,
+        CancellationToken ct = default) => await GravarAsync(source, loja, pedidoId, await PreverAsync(source, loja, instante), logger, ct);
 }

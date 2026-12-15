@@ -104,10 +104,41 @@ public sealed partial class CaixaService
    AND (CAST(@so AS integer) IS NULL OR s.solicitado_por = @so)
  ORDER BY s.solicitado_em DESC, s.id LIMIT 200",
             new { loja, status, dia = dataDia?.ToDateTime(TimeOnly.MinValue), so = operador ? usuario : (int?)null });
-        var lista = new List<SolicitacaoDto>();
-        foreach (var l in linhas) lista.Add(await ParaDto(c, loja, l, ct));
-        return lista;
+        return await ParaDtos(c, loja, linhas.ToList(), ct);
     }
+
+    /// <summary>
+    /// Respostas do gerente aos pedidos da própria pessoa que ela ainda não leu, de qualquer dia: o pedido feito num caixa costuma ser
+    /// decidido depois que ele fechou, e a lista do dia não traz mais. Só os últimos 30 dias.
+    /// </summary>
+    public async Task<IReadOnlyList<SolicitacaoDto>> RespostasNaoLidas(Guid loja, int usuario, GestaoPapeis.Acesso acesso, CancellationToken ct)
+    {
+        if (acesso.Papel is null) throw SemPermissao("Você não tem acesso ao caixa.");
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var comLidas = await Existe(c, null, TabelaRespostasLidas);
+        var linhas = await c.QueryAsync<SolicitacaoRow>(new CommandDefinition($@"SELECT {ColunasSolicitacao} FROM gestao_caixa_solicitacoes s
+ WHERE s.estabelecimento_id = @loja AND s.solicitado_por = @usuario AND s.status <> 'pendente' AND s.decidido_por <> @usuario AND s.decidido_em >= @desde
+   {(comLidas ? $"AND NOT EXISTS (SELECT 1 FROM {TabelaRespostasLidas} l WHERE l.solicitacao_id = s.id)" : "")}
+ ORDER BY s.decidido_em DESC, s.id LIMIT 20",
+            new { loja, usuario, desde = _relogio.GetUtcNow().AddDays(-30) }, cancellationToken: ct));
+        return await ParaDtos(c, loja, linhas.ToList(), ct);
+    }
+
+    /// <summary>A pessoa leu a resposta: não aparece mais para ela, em nenhum aparelho. Só o dono do pedido marca; repetir não muda nada.</summary>
+    public async Task MarcarRespostaLida(Guid loja, int usuario, GestaoPapeis.Acesso acesso, Guid solicitacaoId, CancellationToken ct)
+    {
+        if (acesso.Papel is null) throw SemPermissao("Você não tem acesso ao caixa.");
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var s = await Solicitacao(c, null, loja, solicitacaoId);
+        if (s is null || s.SolicitadoPor != usuario) throw NaoEncontrado("Pedido de correção");
+        if (s.Status == Pendente) throw new GestaoException("SEM_RESPOSTA", "Este pedido ainda espera o gerente.", 409);
+        if (!await Existe(c, null, TabelaRespostasLidas)) return;
+        await c.ExecuteAsync(new CommandDefinition($@"INSERT INTO {TabelaRespostasLidas} (solicitacao_id, estabelecimento_id, usuario_id, lida_em)
+VALUES (@solicitacaoId, @loja, @usuario, @agora) ON CONFLICT (solicitacao_id) DO NOTHING",
+            new { solicitacaoId, loja, usuario, agora = _relogio.GetUtcNow() }, cancellationToken: ct));
+    }
+
+    private const string TabelaRespostasLidas = "gestao_caixa_respostas_lidas";
 
     public async Task<SolicitacaoDto> Decidir(Guid loja, int usuario, GestaoPapeis.Acesso acesso, Guid solicitacaoId, DecisaoRequest req,
         CancellationToken ct)
@@ -330,12 +361,14 @@ SELECT coalesce((SELECT a.fundo_novo FROM gestao_caixa_fundo_ajustes a JOIN gest
                 (SELECT fundo FROM gestao_caixa_dias WHERE estabelecimento_id = @loja AND dia = @dia))",
             new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) }, tx);
 
-    private static async Task<IReadOnlyList<CorrecaoFundoDto>> CorrecoesDoFundo(NpgsqlConnection c, Guid loja, DateOnly dia) =>
-        (await c.QueryAsync<(Guid Id, DateTime Em, int Por, string? PorNome, decimal Anterior, decimal Novo, string Motivo)>(@"
+    private const string SqlCorrecoesDoFundo = @"
 SELECT a.id, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.fundo_novo, a.motivo
   FROM gestao_caixa_fundo_ajustes a LEFT JOIN usuario u ON u.id = a.por
   JOIN gestao_caixa_dias d ON d.estabelecimento_id = a.estabelecimento_id AND d.dia = a.dia
- WHERE a.estabelecimento_id = @loja AND a.dia = @dia AND (d.turno = 1 OR a.em >= d.aberto_em) ORDER BY a.ordem", new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) }))
+ WHERE a.estabelecimento_id = @loja AND a.dia = @dia AND (d.turno = 1 OR a.em >= d.aberto_em) ORDER BY a.ordem;";
+
+    private static async Task<IReadOnlyList<CorrecaoFundoDto>> LerCorrecoesDoFundo(SqlMapper.GridReader r, DateOnly dia) =>
+        (await r.ReadAsync<(Guid Id, DateTime Em, int Por, string? PorNome, decimal Anterior, decimal Novo, string Motivo)>())
             .Select(a => new CorrecaoFundoDto(a.Id, dia, Utc(a.Em), a.Por, a.PorNome, a.Anterior, a.Novo, a.Motivo)).ToList();
 
     private static async Task<IReadOnlyList<CorrecaoFundoDto>> CorrecoesDoFundoNoPeriodo(NpgsqlConnection c, Guid loja, DateOnly de, DateOnly ate) =>
@@ -348,14 +381,15 @@ SELECT a.id, a.dia, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.f
 
     // ---------------------------------------------------------------- apoio
 
+    private const string SqlPendentesPorMovimento = @"
+SELECT id, acontecimento_id, linha FROM gestao_caixa_solicitacoes WHERE estabelecimento_id = @loja AND dia = @dia AND status = 'pendente';";
+
     /// <summary>
     /// Pedidos pendentes do dia: estorno por movimento (acontecimento → pedido), troca de forma por linha e o total (inclui o do fundo).
     /// </summary>
-    private static async Task<(Dictionary<Guid, Guid> Movimentos, Dictionary<string, Guid> Linhas, int Total)> PendentesPorMovimento(
-        NpgsqlConnection c, Guid loja, DateOnly dia)
+    private static async Task<(Dictionary<Guid, Guid> Movimentos, Dictionary<string, Guid> Linhas, int Total)> LerPendentesPorMovimento(SqlMapper.GridReader r)
     {
-        var linhas = (await c.QueryAsync<(Guid Id, Guid? Acontecimento, string? Linha)>(@"SELECT id, acontecimento_id, linha FROM gestao_caixa_solicitacoes
- WHERE estabelecimento_id = @loja AND dia = @dia AND status = 'pendente'", new { loja, dia = dia.ToDateTime(TimeOnly.MinValue) })).ToList();
+        var linhas = (await r.ReadAsync<(Guid Id, Guid? Acontecimento, string? Linha)>()).ToList();
         return (linhas.Where(l => l.Acontecimento is not null && l.Linha is null).ToDictionary(l => l.Acontecimento!.Value, l => l.Id),
             linhas.Where(l => l.Linha is not null).ToDictionary(l => l.Linha!, l => l.Id), linhas.Count);
     }
@@ -374,12 +408,14 @@ SELECT a.id, a.dia, a.em, a.por, u.nome::text AS por_nome, a.fundo_anterior, a.f
         a.Tipo == TipoAcontecimento.Pagamento && a.Descricao.Contains(" recebido no caixa · ") &&
         a.Liquidacoes.Any(q => q.CorrigeLiquidacaoId is null);
 
+    private const string SqlDeAcerto = @"SELECT DISTINCT q FROM gestao_caixa_acerto_itens i, unnest(i.liquidacoes) AS q
+ WHERE i.estabelecimento_id = @loja AND q = ANY(@ids);";
+
     /// <summary>Dos acontecimentos informados, os que quitaram entrega em acerto de motoboy.</summary>
     private static async Task<HashSet<Guid>> DeAcerto(NpgsqlConnection c, Guid loja, Guid[] ids)
     {
         if (ids.Length == 0 || !await Existe(c, null, "gestao_caixa_acerto_itens")) return new();
-        return (await c.QueryAsync<Guid>(@"SELECT DISTINCT q FROM gestao_caixa_acerto_itens i, unnest(i.liquidacoes) AS q
- WHERE i.estabelecimento_id = @loja AND q = ANY(@ids)", new { loja, ids })).ToHashSet();
+        return (await c.QueryAsync<Guid>(SqlDeAcerto, new { loja, ids })).ToHashSet();
     }
 
     /// <summary>
@@ -435,12 +471,26 @@ VALUES (@id, @loja, @chave, @dia, @tipo, @alvo, @anterior, @novo, @motivo, @usua
     private static Task Travar(NpgsqlConnection c, NpgsqlTransaction tx, string chave) =>
         c.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@chave, 0))", new { chave }, tx);
 
-    private async Task<SolicitacaoDto> ParaDto(NpgsqlConnection c, Guid loja, SolicitacaoRow r, CancellationToken ct)
+    private async Task<SolicitacaoDto> ParaDto(NpgsqlConnection c, Guid loja, SolicitacaoRow r, CancellationToken ct) =>
+        (await ParaDtos(c, loja, new[] { r }, ct))[0];
+
+    /// <summary>A gaveta é lida uma vez e os movimentos andam de cinco em cinco: um por um, a lista custava três idas ao banco por pedido.</summary>
+    private async Task<IReadOnlyList<SolicitacaoDto>> ParaDtos(NpgsqlConnection c, Guid loja, IReadOnlyList<SolicitacaoRow> linhas, CancellationToken ct)
+    {
+        if (linhas.Count == 0) return Array.Empty<SolicitacaoDto>();
+        var ids = linhas.Select(l => l.AcontecimentoId).OfType<Guid>().Distinct().ToList();
+        Guid? gaveta = ids.Count == 0 ? null : (await ContasDoCaixa(c, loja, null, ct)).Gaveta;
+        var movimentos = new Dictionary<Guid, AcontecimentoDto?>();
+        foreach (var parte in ids.Chunk(5))
+            foreach (var (id, a) in await Task.WhenAll(parte.Select(async id => (id, await livro.Obter(loja, id, ct))))) movimentos[id] = a;
+        return linhas.Select(r => Dto(r, gaveta, r.AcontecimentoId is { } id ? movimentos[id] : null)).ToList();
+    }
+
+    private static SolicitacaoDto Dto(SolicitacaoRow r, Guid? gaveta, AcontecimentoDto? a)
     {
         MovimentoSolicitado? movimento = null;
-        if (r.AcontecimentoId is { } id && await livro.Obter(loja, id, ct) is { } a)
+        if (a is not null)
         {
-            var gaveta = (await ContasDoCaixa(c, loja, null, ct)).Gaveta;
             var valor = a.Lancamentos.Where(l => l.ContaId == gaveta).Sum(l => l.Valor);
             if (valor == 0) valor = a.Liquidacoes.Where(q => q.ContaId == gaveta).Sum(q => q.Valor);
             if (valor == 0) valor = a.Lancamentos.Where(l => l.CorrigeLancamentoId is null).Sum(l => l.Valor);

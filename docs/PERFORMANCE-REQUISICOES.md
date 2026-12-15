@@ -163,3 +163,32 @@ O limite de 30 s não mudou. O teste falha se alguma das quatro ações voltar a
 Ficou como está: `livro.Publicar` relê o acontecimento (5 comandos) depois de cada gravação. É o livro de todos os módulos; mexer nele
 pede uma tarefa própria. O tamanho do pool em produção não foi conferido; com leituras em paralelo, cada abertura de dia usa até 9
 conexões por alguns milissegundos.
+
+## Caixa: venda em 20 s e fechamento em 8 a 12 s — 15/12/2026 (prompt 30)
+
+Não é o Render frio: o serviço não hiberna e a CPU fica abaixo de 5% do limite. O tempo é a soma das idas ao banco, uma depois da outra,
+do Render até o PostgreSQL do Railway (uns 65 a 93 ms cada). Em produção, antes: venda 6,0 a 9,7 s; ver o resultado 2,3 a 2,9 s; fechar
+7,6 a 10,4 s. O painel ainda relia o dia inteiro depois de várias gravações.
+
+Medido com `GestaoCaixaIdasAoBancoDatabaseTests` e 75 ms somados por ida (os "antes" batem com a produção):
+
+| Ação | Antes (idas / ms) | Depois (idas / ms) |
+| --- | --- | --- |
+| Venda de balcão | 89 / 7.739 | 39 / 2.550 |
+| Ver o resultado | 24 / 2.179 | 10 / 743 |
+| Fechar (bateu) | 85 / 7.278 | 27 / 2.187 |
+| Aprovar (visto) | 30 / 2.063 | 16 / 1.258 |
+| Fechar (vai ao gerente) | 63 / 5.323 | 24 / 1.785 |
+| Aprovar recontando | 77 / 5.661 | 26 / 2.068 |
+| Operação | 19 / 1.785 | 10 / 557 |
+
+O que mudou:
+
+- Trava e leituras do mesmo passo vão num comando só (`QueryMultiple`): `CaixaService.Base.cs`, `VendaDoPedido.PublicarAsync`, `AcontecimentoService`.
+- `SondaDeEsquema`: "esta tabela existe?" era perguntado a cada requisição; agora o "sim" fica guardado. O "não" continua sendo conferido.
+- Leituras independentes em paralelo: loja, horário e produtos da venda; vínculo, usuário e loja na autenticação.
+- Itens do pedido num INSERT só; pool com conexões mínimas prontas; resposta do preflight (CORS) guardada por 2 h.
+- Painel: a gravação usa o dia que a resposta traz e não relê.
+
+O teste falha se as idas voltarem a subir. O que resta é a distância: banco e API na mesma região e no mesmo provedor derrubariam cada ida
+para 1 a 2 ms, sem mudar código.

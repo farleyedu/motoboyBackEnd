@@ -595,7 +595,7 @@ SELECT gen_random_uuid(), @evento, 'delivery-session:' || replace(s.session_id::
     }
 
     private static Task<bool> Existe(NpgsqlConnection c, NpgsqlTransaction? tx, string tabela) =>
-        c.ExecuteScalarAsync<bool>("SELECT to_regclass(@tabela) IS NOT NULL", new { tabela }, tx);
+        APIBack.Repository.SondaDeEsquema.TabelaAsync(c, tx, tabela).AsTask();
 
     /// <summary>Forma do pedido ainda em rota, pelo texto gravado (mesma regra da venda).</summary>
     private static string PartePrevista(string? texto) => VendaRegras.Forma(texto).Forma switch

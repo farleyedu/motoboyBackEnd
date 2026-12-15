@@ -85,6 +85,48 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
 
     private static async Task<string> Codigo(Func<Task> acao) => (await Assert.ThrowsAsync<GestaoException>(acao)).Codigo;
 
+    private sealed class RelogioAdiantado(TimeSpan quanto) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + quanto;
+    }
+
+    // Prompt 30, item 1: pedido de 14/12 recusado em 15/12 não aparecia para quem pediu, porque a lista do operador é só a do dia.
+    [DeliveryDatabaseTheory, InlineData(true), InlineData(false)]
+    public async Task Operador_ve_a_resposta_de_outro_dia_ate_ler(bool comMigracao)
+    {
+        await using var a = await Ambiente.Criar();
+        if (comMigracao)
+            await a.Scalar<object?>(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20270101_01_caixa_respostas_lidas.sql")));
+        await a.Abrir(100);
+        await a.Mover("m1", MovimentoCaixa.Suprimento, 50);
+        var dia = await a.Mover("m2", MovimentoCaixa.Sangria, 30);
+        var p1 = await a.Caixa.Solicitar(a.Loja, 8, a.Operador, Id(dia, "sup"), new("p1", "Suprimento em dobro"), default);
+        var p2 = await a.Caixa.Solicitar(a.Loja, 8, a.Operador, Id(dia, "sang"), new("p2", "Não saiu dinheiro"), default);
+        Assert.Empty(await a.Caixa.RespostasNaoLidas(a.Loja, 8, a.Operador, default)); // sem resposta ainda
+
+        var amanha = new CaixaService(a.Fonte, a.Livro, new RelogioAdiantado(TimeSpan.FromDays(1)));
+        await amanha.Decidir(a.Loja, 7, a.Gerente, p1.Id, new("rejeitar", "O suprimento entrou mesmo"), default);
+        await amanha.Decidir(a.Loja, 7, a.Gerente, p2.Id, new("aprovar", null), default);
+
+        // Gaveta: 100 + 50 (o suprimento ficou) e a sangria desfeita.
+        await a.Caixa.Fechar(a.Loja, 7, a.Gerente, new FecharCaixaRequest(a.Hoje, new ContagemCaixa(new Dictionary<int, int> { [100] = 1, [50] = 1 }, 0),
+            new Dictionary<string, decimal> { ["deb"] = 0, ["cre"] = 0, ["pix"] = 0 }, null, 100), default);
+
+        Assert.Empty(await amanha.Solicitacoes(a.Loja, 8, a.Operador, null, null, default)); // a lista do dia não traz: era o defeito
+        var respostas = await amanha.RespostasNaoLidas(a.Loja, 8, a.Operador, default);
+        Assert.Equal(new[] { p2.Id, p1.Id }, respostas.Select(r => r.Id));
+        var recusa = respostas[1];
+        Assert.Equal(("rejeitada", "O suprimento entrou mesmo", "Marina", 50m, a.Hoje),
+            (recusa.Status, recusa.MotivoDecisao, recusa.DecididoPorNome, recusa.Movimento!.Valor, recusa.Dia));
+        Assert.Empty(await amanha.RespostasNaoLidas(a.Loja, 7, a.Gerente, default)); // cada um vê só as dos próprios pedidos
+
+        Assert.Equal("NAO_ENCONTRADO", await Codigo(() => amanha.MarcarRespostaLida(a.Loja, 7, a.Gerente, p1.Id, default)));
+        await amanha.MarcarRespostaLida(a.Loja, 8, a.Operador, p1.Id, default);
+        await amanha.MarcarRespostaLida(a.Loja, 8, a.Operador, p1.Id, default); // repetir não muda nada
+        // Antes da migração rodar nada quebra: a resposta só continua aparecendo.
+        Assert.Equal(comMigracao ? 1 : 2, (await amanha.RespostasNaoLidas(a.Loja, 8, a.Operador, default)).Count);
+    }
+
     [DeliveryDatabaseFact]
     public async Task Operador_pede_gerente_decide_e_nada_se_apaga()
     {

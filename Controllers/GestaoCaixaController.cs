@@ -120,6 +120,18 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
     public Task<IActionResult> Solicitacoes([FromQuery] string? status, [FromQuery] DateOnly? dia, CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>
         await service.Solicitacoes(loja, usuario, acesso, status, dia, ct));
 
+    /// <summary>Respostas aos pedidos de quem está logado, ainda não lidas, de qualquer dia do caixa.</summary>
+    [HttpGet("solicitacoes/respostas")]
+    public Task<IActionResult> Respostas(CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>
+        await service.RespostasNaoLidas(loja, usuario, acesso, ct));
+
+    [HttpPost("solicitacoes/{id:guid}/lida")]
+    public Task<IActionResult> RespostaLida(Guid id, CancellationToken ct) => Run(false, async (loja, usuario, acesso) =>
+    {
+        await service.MarcarRespostaLida(loja, usuario, acesso, id, ct);
+        return new { lida = true };
+    });
+
     [HttpPost("solicitacoes/{id:guid}/decisao")]
     public Task<IActionResult> Decisao(Guid id, [FromBody] DecisaoRequest? req, CancellationToken ct) => Run(true, async (loja, usuario, acesso) =>
         await service.Decidir(loja, usuario, acesso, id, req ?? throw Vazio(), ct));
@@ -200,14 +212,8 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         var tipoPagamento = pagaDepois ? null : BalcaoRegras.TipoPagamento(r.Forma);
         var recebido = pagaDepois ? null : BalcaoRegras.ValorRecebido(r.Forma!, r.ValorRecebido);
         // Venda nova não entra em caixa de expediente que já passou: antes de criar o pedido, o servidor recusa (CAIXA_ATRASADO).
-        await service.ExigirNaoAtrasado(loja, ct);
-        var hoje = await service.Hoje(loja, ct);
-        if (r.Dia != hoje) throw new GestaoException("CAMPO_INVALIDO", "O caixa registra só o dia de hoje.", 422);
-        var caixa = await service.SituacaoDoDia(loja, hoje, ct);
-        if (caixa.Aguardando)
-            throw new GestaoException("AGUARDANDO_APROVACAO", "O fechamento do caixa espera a aprovação do gerente: não dá para vender agora.", 409);
-        if (!caixa.Aberto)
-            throw new GestaoException("SEM_CAIXA", "Abra o caixa antes de vender no balcão.", 409);
+        var hoje = r.Dia;
+        await service.ExigirVendaNova(loja, hoje, ct);
         CreatedPedidoDto pedido;
         try
         {

@@ -81,6 +81,10 @@ var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
 
 // 3. ✨ AQUI ESTÁ A CORREÇÃO: Mapeia o enum do C# para o tipo do PostgreSQL
 dataSourceBuilder.MapEnum<ReservaStatus>();
+// Abrir conexão nova custa várias idas ao banco (TCP, TLS e senha). Sem um mínimo, o pool esvazia depois de 5 minutos parado e o
+// primeiro clique seguinte paga isso. Quem definir o mínimo na connection string continua mandando.
+if (dataSourceBuilder.ConnectionStringBuilder.MinPoolSize == 0)
+    dataSourceBuilder.ConnectionStringBuilder.MinPoolSize = Math.Min(8, dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize);
 
 // 4. Constrói a fonte de dados
 var dataSource = dataSourceBuilder.Build();
@@ -580,6 +584,8 @@ builder.Services.AddCors(options =>
               .AllowAnyMethod()
               .AllowAnyHeader()
               .WithExposedHeaders("X-Servidor-Agora")
+              // Sem isto o navegador repete a pergunta de permissão (OPTIONS) antes de quase toda chamada: uma volta a mais por clique.
+              .SetPreflightMaxAge(TimeSpan.FromHours(2))
               .AllowCredentials();
     });
 });

@@ -35,19 +35,18 @@ public sealed partial class CaixaService
         var forma = req.Forma?.Trim() ?? "";
         var tipo = BalcaoRegras.TipoPagamento(forma);
         var recebido = BalcaoRegras.ValorRecebido(forma, req.ValorRecebido);
-        var hoje = await SoHoje(loja, req.Dia, ct);
-
         await using var c = await dataSource.OpenConnectionAsync(ct);
+        var b = await LerBase(c, loja, req.Dia, ct);
+        var hoje = SoHoje(b, req.Dia);
         // Cobrar pedido em operação é venda nova do expediente atual: não entra em Caixa de expediente que já passou.
-        if (await AvaliarAtraso(c, loja, ct) is { Atrasado: true } atrasado) throw ErroAtrasado(DateOnly.FromDateTime(atrasado.Row.Dia));
-        await DiaAberto(c, loja, hoje);
+        RecusarAtrasado(b);
+        ExigirAberto(b.Do(hoje));
         await GarantirContaAdiantamentos(c, loja, usuario, ct);
         var destino = await DestinoDoAdiantamento(c, loja, usuario, forma, ct);
         await using var tx = await c.BeginTransactionAsync(ct);
 
-        var temMotoboy = await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM information_schema.columns
- WHERE table_schema = current_schema() AND table_name = 'pedido' AND column_name = 'motoboy_responsavel')", transaction: tx);
-        var temIfood = await c.ExecuteScalarAsync<bool>("SELECT to_regclass('ifood_order_links') IS NOT NULL", transaction: tx);
+        var temMotoboy = await APIBack.Repository.SondaDeEsquema.ColunaAsync(c, tx, "pedido", "motoboy_responsavel", ct);
+        var temIfood = await Existe(c, tx, "ifood_order_links");
         var motoboy = temMotoboy ? "p.motoboy_responsavel" : "NULL::integer";
         var ifood = temIfood
             ? "EXISTS (SELECT 1 FROM ifood_order_links l WHERE l.pedido_id = p.id AND l.estabelecimento_id = p.id_estabelecimento)"

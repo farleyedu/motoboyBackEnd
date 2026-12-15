@@ -362,7 +362,7 @@ SELECT m.id
             if (stop == null)
             {
                 // Sem parada não há linha em delivery_route_stops para o histórico: o cancelamento fica em pedido_evento (chat novo).
-                if (await connection.ExecuteScalarAsync<bool>("SELECT to_regclass('pedido_evento') IS NOT NULL", transaction: transaction))
+                if (await SondaDeEsquema.TabelaAsync(connection, transaction, "pedido_evento"))
                 {
                     await connection.ExecuteAsync(@"
 INSERT INTO pedido_evento (id, id_estabelecimento, pedido_id, tipo, ator_usuario_id, motivo)
@@ -677,13 +677,20 @@ RETURNING id;",
         private static async Task<PedidoRow?> GetPedidoAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId, int pedidoId, bool forUpdate, bool allowIfoodRouting = false)
         {
-            var row = await connection.QuerySingleOrDefaultAsync<PedidoRow?>(
+            // Com trava, o vinculo com o iFood vem no mesmo comando: cada ida ao banco custa a distancia ate ele.
+            var comIfood = forUpdate && await SondaDeEsquema.TabelaAsync(connection, transaction, "ifood_order_links");
+            PedidoRow? row;
+            var doIfood = false;
+            await using (var leitura = await connection.QueryMultipleAsync(
                 "SELECT id AS Id, status_pedido AS StatusPedido, motoboy_responsavel AS MotoboyResponsavel " +
-                "FROM pedido WHERE id = @PedidoId AND id_estabelecimento = @EstabelecimentoId" + (forUpdate ? " FOR UPDATE;" : ";"),
-                new { PedidoId = pedidoId, EstabelecimentoId = estabelecimentoId }, transaction);
-            if (row != null && forUpdate && await connection.ExecuteScalarAsync<bool>("SELECT to_regclass('ifood_order_links') IS NOT NULL", transaction: transaction)
-                && await connection.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM ifood_order_links WHERE pedido_id=@Pedido AND estabelecimento_id=@Store)",
-                    new { Pedido = pedidoId, Store = estabelecimentoId }, transaction))
+                "FROM pedido WHERE id = @PedidoId AND id_estabelecimento = @EstabelecimentoId" + (forUpdate ? " FOR UPDATE;" : ";") +
+                (comIfood ? " SELECT EXISTS(SELECT 1 FROM ifood_order_links WHERE pedido_id=@PedidoId AND estabelecimento_id=@EstabelecimentoId);" : ""),
+                new { PedidoId = pedidoId, EstabelecimentoId = estabelecimentoId }, transaction))
+            {
+                row = await leitura.ReadSingleOrDefaultAsync<PedidoRow?>();
+                if (comIfood) doIfood = await leitura.ReadSingleAsync<bool>();
+            }
+            if (row != null && doIfood)
             {
                 if (!allowIfoodRouting || !await HasIfoodRoutingAsync(connection, transaction))
                     throw new DeliveryDomainException(409, "IFOOD_ORDER_MANAGED_EXTERNALLY", "Este pedido deve ser operado pelos comandos oficiais do iFood.");

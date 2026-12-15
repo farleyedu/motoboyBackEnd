@@ -81,19 +81,22 @@ ON CONFLICT (estabelecimento_id) DO UPDATE SET tolerancia_fechamento = EXCLUDED.
     public async Task<OperacaoDoCaixa> Operacao(Guid loja, CancellationToken ct, GestaoPapeis.Acesso? acesso = null)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        var dia = await DiaEmOperacao(c, loja, ct);
-        var row = await Dia(c, loja, dia);
+        // O estado da loja e os fechamentos pendentes não dependem do resto: andam ao mesmo tempo.
+        var estadoTarefa = EstadoDaLoja(loja, ct);
+        var pendentesTarefa = EmOutraConexao(x => Pendentes(x, loja), ct);
+        var b = await LerBase(c, loja, null, ct);
+        var dia = b.EmOperacao;
+        // Dia em operação mais antigo que a janela da base (loja parada há dias): só ele precisa de outra leitura.
+        var row = b.Do(dia) ?? (dia < b.Calendario.AddDays(-1) ? await Dia(c, loja, dia) : null);
         var situacao = row is null ? "sem_caixa" : row.FechadoEm is not null ? "fechado" : row.EnvioEm is not null ? "aguardando" : "aberto";
-        var config = await LerConfig(c, loja);
-        var estado = await EstadoDaLoja(loja, ct);
+        var estado = await estadoTarefa;
         var aberta = estado is null || estado.AbertoAgora;
-        var pendentes = await Pendentes(c, loja);
+        var pendentes = await pendentesTarefa;
         // Uma leitura só: se o Caixa aberto é de expediente anterior, quanto tempo, quem abriu, a situação financeira e o que dá para fazer.
-        var avaliado = await AvaliarAtraso(c, loja, ct);
-        var atrasado = avaliado is { Atrasado: true } ? await MontarAtrasado(c, loja, avaliado, ct) : null;
-        var prorrogacao = avaliado is null ? null : ParaDto(await ProrrogacaoDoDia(c, loja, avaliado.Row.Dia), avaliado.Fuso);
+        var atrasado = b.Atraso is { Atrasado: true } avaliado ? await MontarAtrasado(c, loja, b, avaliado, ct) : null;
+        var prorrogacao = ParaDto(b.Prorrogacao, b.Fuso);
         var acoes = acesso is null ? null : MontarAcoes(acesso, situacao, atrasado is not null, dia, aberta, pendentes.Count > 0);
-        return new OperacaoDoCaixa(dia, await HojeDoCalendario(loja, ct), config.ViradaDoDia, situacao, row?.Turno ?? 1, pendentes,
+        return new OperacaoDoCaixa(dia, b.Calendario, b.Config.ViradaDoDia, situacao, row?.Turno ?? 1, pendentes,
             aberta, aberta ? null : estado!.MotivoFechada, aberta ? null : CaixaRegras.MensagemLojaFechada(estado!.MotivoFechada, estado.ProximaAbertura),
             atrasado, prorrogacao, acoes);
     }
@@ -105,7 +108,8 @@ ON CONFLICT (estabelecimento_id) DO UPDATE SET tolerancia_fechamento = EXCLUDED.
         var decisao = req.Decisao?.Trim().ToLowerInvariant();
         if (decisao is not (DecisaoAprovar or DecisaoDevolver)) throw Invalido("Decisão: aprovar ou devolver.");
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        var row = await Dia(c, loja, dia) ?? throw new GestaoException("NAO_ENCONTRADO", "Não há caixa neste dia.", 404);
+        var b = await LerBase(c, loja, dia, ct);
+        var row = b.Do(dia) ?? throw new GestaoException("NAO_ENCONTRADO", "Não há caixa neste dia.", 404);
         if (row.FechadoEm is not null)
         {
             // Fechado pelo operador: aprovar só dá o visto (já está no livro). Depois disso o próximo caixa pode abrir.
@@ -120,7 +124,7 @@ ON CONFLICT (estabelecimento_id) DO UPDATE SET tolerancia_fechamento = EXCLUDED.
         if (row.EnvioEm is null || row.Envio is null || row.EnvioPor is not { } operador)
             throw new GestaoException("SEM_ENVIO", "Este caixa não tem fechamento esperando aprovação.", 409);
         var envio = JsonSerializer.Deserialize<EnvioGravado>(row.Envio, Json)!;
-        var hoje = await Hoje(loja, ct);
+        var hoje = b.EmOperacao;
 
         if (decisao == DecisaoDevolver)
         {
@@ -142,7 +146,7 @@ UPDATE gestao_caixa_dias SET envio_em = NULL, envio_por = NULL, envio = NULL,
         var contagem = req.Recontagem ?? envio.Contagem;
         var contado = CaixaRegras.TotalContado(contagem);
         // O caixa ficou travado desde o envio: o saldo da gaveta é o mesmo que o operador conferiu. O digital é recalculado agora.
-        var conf = await CalcularConferencia(c, loja, dia, row, ct);
+        var conf = await CalcularConferencia(c, loja, row, b.Fuso, ct);
         var esperado = conf.Esperado;
         var diferenca = CaixaRegras.Diferenca(esperado, contado);
         var justificativa = diferenca == 0 ? null : (req.Justificativa?.Trim() is { Length: > 0 } j ? j : envio.Justificativa);
@@ -159,7 +163,7 @@ UPDATE gestao_caixa_dias SET envio_em = NULL, envio_por = NULL, envio = NULL,
         // A recontagem do gerente é uma contagem nova (não cega, a do operador fica como substituída).
         if (req.Recontagem is not null)
             await GravarContagem(c, null, loja, dia, usuario, contagem, contado, esperado, "conferencia", conf.Digital);
-        return await Concluir(c, loja, usuario, acesso, dia, contagem, contado, esperado, maquininha, maqEsperado,
+        return await Concluir(c, loja, usuario, acesso, row, dia, contagem, contado, esperado, maquininha, maqEsperado,
             justificativa is null ? null : Cortar(justificativa, 300), fica, cofre,
             // Quem fechou é quem enviou; a recontagem do gerente fica nas contagens e ele como quem aprovou (abrir, contar e aprovar não se misturam).
             fechadoPor: operador,
@@ -169,11 +173,10 @@ UPDATE gestao_caixa_dias SET envio_em = NULL, envio_por = NULL, envio = NULL,
     /// <summary>Grava o envio do operador (sem nada no livro) e trava o caixa até o gerente decidir.</summary>
     private async Task Enviar(NpgsqlConnection c, Guid loja, int usuario, DateOnly dia, FecharCaixaRequest req, decimal esperado, decimal contado,
         decimal diferenca, IReadOnlyDictionary<string, decimal> maquininha, IReadOnlyDictionary<string, decimal> maqEsperado, string? justificativa,
-        decimal fica, IReadOnlyDictionary<string, ConferenciaDigitalForma> digital, CancellationToken ct)
+        decimal fica, IReadOnlyDictionary<string, ConferenciaDigitalForma> digital, decimal tolerancia, CancellationToken ct)
     {
-        var config = await LerConfig(c, loja);
         var envio = new EnvioGravado(req.Contagem, esperado, contado, diferenca, maquininha.ToDictionary(k => k.Key, k => k.Value),
-            maqEsperado.ToDictionary(k => k.Key, k => k.Value), justificativa, fica, config.ToleranciaFechamento,
+            maqEsperado.ToDictionary(k => k.Key, k => k.Value), justificativa, fica, tolerancia,
             digital.ToDictionary(k => k.Key, k => k.Value));
         await using var tx = await c.BeginTransactionAsync(ct);
         await GravarContagem(c, tx, loja, dia, usuario, req.Contagem, contado, esperado, "fechamento");
@@ -188,10 +191,13 @@ UPDATE gestao_caixa_dias SET envio_em = now(), envio_por = @usuario, envio = CAS
         await tx.CommitAsync(ct);
     }
 
-    private static async Task<ConfigDoCaixa> LerConfig(NpgsqlConnection c, Guid loja)
+    private const string SqlConfig = "SELECT tolerancia_fechamento, operador_ve_saldo, virada_do_dia FROM gestao_caixa_config WHERE estabelecimento_id = @loja";
+
+    private static async Task<ConfigDoCaixa> LerConfig(NpgsqlConnection c, Guid loja) =>
+        MontarConfig(await c.QuerySingleOrDefaultAsync<(decimal, bool, TimeSpan)?>(SqlConfig, new { loja }));
+
+    private static ConfigDoCaixa MontarConfig((decimal Tolerancia, bool VeSaldo, TimeSpan Virada)? linha)
     {
-        var linha = await c.QuerySingleOrDefaultAsync<(decimal Tolerancia, bool VeSaldo, TimeSpan Virada)?>(
-            "SELECT tolerancia_fechamento, operador_ve_saldo, virada_do_dia FROM gestao_caixa_config WHERE estabelecimento_id = @loja", new { loja });
         // Sem configuração: toda diferença vai para o gerente, o operador vê o saldo e o dia vira às 05:00.
         // A virada antiga que não é uma das quatro opções continua valendo e vem marcada como personalizada.
         return linha is { } l

@@ -44,8 +44,7 @@ public sealed partial class CaixaService
     private static DateTime UtcParaLocal(DateTime utc, TimeZoneInfo fuso) =>
         TimeZoneInfo.ConvertTime(new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)), fuso).DateTime;
 
-    private static async Task<bool> TemTabela(NpgsqlConnection c, string tabela) =>
-        await c.ExecuteScalarAsync<bool>("SELECT to_regclass(@tabela) IS NOT NULL", new { tabela });
+    private static Task<bool> TemTabela(NpgsqlConnection c, string tabela) => Existe(c, null, tabela);
 
     private async Task<ProrrogacaoRow?> ProrrogacaoDoDia(NpgsqlConnection c, Guid loja, DateTime dia)
     {
@@ -55,22 +54,7 @@ public sealed partial class CaixaService
     }
 
     /// <summary>O Caixa aberto da loja (o mais antigo, se houver mais de um) e se ele já passou do expediente. Nulo = nenhum Caixa aberto.</summary>
-    private async Task<AtrasoAvaliado?> AvaliarAtraso(NpgsqlConnection c, Guid loja, CancellationToken ct)
-    {
-        var row = await c.QueryFirstOrDefaultAsync<DiaRow>($@"SELECT {ColunasDia} FROM gestao_caixa_dias
- WHERE estabelecimento_id = @loja AND fechado_em IS NULL ORDER BY dia LIMIT 1", new { loja });
-        if (row is null) return null;
-        var dia = DateOnly.FromDateTime(row.Dia);
-        var fuso = await livro.Fuso(loja, ct);
-        var agoraLocal = TimeZoneInfo.ConvertTime(_relogio.GetUtcNow(), fuso).DateTime;
-        var virada = (await LerConfig(c, loja)).Virada;
-        var semana = horarios is null ? null : await horarios.ObterSemanaAsync(loja, dia.AddDays(-1), dia.AddDays(9));
-        var prorrogacao = await ProrrogacaoDoDia(c, loja, row.Dia);
-        DateTime? prorrogadoAte = prorrogacao is null ? null : UtcParaLocal(prorrogacao.Ate, fuso);
-        var desde = CaixaAtrasoRegras.AtrasadoDesdeLocal(semana, dia, virada, prorrogadoAte);
-        return new AtrasoAvaliado(row, fuso, agoraLocal, desde, CaixaAtrasoRegras.FimPrevistoLocal(semana, dia, virada), prorrogadoAte,
-            CaixaAtrasoRegras.Atrasado(agoraLocal, desde));
-    }
+    private async Task<AtrasoAvaliado?> AvaliarAtraso(NpgsqlConnection c, Guid loja, CancellationToken ct) => (await LerBase(c, loja, null, ct)).Atraso;
 
     private static GestaoException ErroAtrasado(DateOnly dia) => new(CaixaAtrasoRegras.CaixaAtrasado,
         $"O caixa de {dia:dd/MM} é de um expediente que já passou. Confira e feche esse caixa antes de vender ou movimentar.", 409);
@@ -82,53 +66,39 @@ public sealed partial class CaixaService
         if (await AvaliarAtraso(c, loja, ct) is { Atrasado: true } a) throw ErroAtrasado(DateOnly.FromDateTime(a.Row.Dia));
     }
 
-    /// <summary>O dia operacional pelo relógio (expediente em andamento, ou a virada fora dele), igual ao <c>Expediente.DiaOperacional</c> da loja.</summary>
-    private async Task<DateOnly> DiaOperacionalAgora(NpgsqlConnection c, Guid loja, CancellationToken ct)
-    {
-        var virada = (await LerConfig(c, loja)).Virada;
-        var fuso = await livro.Fuso(loja, ct);
-        var agora = _relogio.GetUtcNow();
-        if (horarios is not null)
-        {
-            var local = TimeZoneInfo.ConvertTime(agora, fuso).DateTime;
-            var hoje = DateOnly.FromDateTime(local);
-            if (await horarios.ObterSemanaAsync(loja, hoje.AddDays(-1), hoje.AddDays(8)) is { } semana)
-                return ExpedienteRegras.DiaOperacional(semana, local, virada);
-        }
-        return AcontecimentoRegras.DiaLocal(agora - virada, fuso);
-    }
-
     /// <summary>
     /// Auditoria do horário do lançamento: lançar depois da meia-noite ou depois da virada fica marcado no próprio acontecimento (o
     /// movimento continua no dia do Caixa; nada muda de dia em silêncio).
     /// </summary>
-    private async Task<object> AuditoriaDoHorario(NpgsqlConnection c, Guid loja, DateOnly diaDoCaixa, CancellationToken ct)
+    private static object AuditoriaDoHorario(BaseDoCaixa b, DateOnly diaDoCaixa)
     {
-        var fuso = await livro.Fuso(loja, ct);
-        var local = TimeZoneInfo.ConvertTime(_relogio.GetUtcNow(), fuso).DateTime;
-        var calendario = DateOnly.FromDateTime(local);
-        var virada = (await LerConfig(c, loja)).Virada;
+        var (local, calendario, virada) = (b.AgoraLocal, b.Calendario, b.Config.Virada);
         string? momento = calendario <= diaDoCaixa ? null : local.TimeOfDay >= virada ? "depois_da_virada" : "madrugada";
         return new { diaCalendario = calendario, diaOperacional = diaDoCaixa, momento };
     }
 
     // ---------------------------------------------------------------- leitura para o front (Operacao)
 
-    private async Task<CaixaAtrasadoDto> MontarAtrasado(NpgsqlConnection c, Guid loja, AtrasoAvaliado a, CancellationToken ct)
+    private async Task<CaixaAtrasadoDto> MontarAtrasado(NpgsqlConnection c, Guid loja, BaseDoCaixa b, AtrasoAvaliado a, CancellationToken ct)
     {
         var dia = DateOnly.FromDateTime(a.Row.Dia);
         var contas = await ContasDoCaixa(c, loja, null, ct);
-        var contaMaquininha = await ContaRecebivel(c, null, loja, "maquininha") is not null;
-        var pendentes = await PendentesPorMovimento(c, loja, dia);
+        var contasTarefa = livro.Contas(loja, ct);
+        var motoboysTarefa = MotoboysDoDia(loja, dia, ct);
+        var aReceberTarefa = AReceberNoCaixa(loja, ct);
         var desde = LocalParaUtc(a.AtrasadoDesdeLocal, a.Fuso);
         var agora = _relogio.GetUtcNow();
-        var motoboys = await MotoboysDoDia(loja, dia, ct);
+        var pendentes = await c.ExecuteScalarAsync<int>(@"SELECT count(*)::int FROM gestao_caixa_solicitacoes
+ WHERE estabelecimento_id = @loja AND dia = @dia AND status = 'pendente'", new { loja, dia = a.Row.Dia });
+        var doLivro = await contasTarefa;
+        var emAberto = await PedidosEmAbertoQuery.Carregar(c, loja, TemMaquininha(doLivro), ct);
+        var motoboys = await motoboysTarefa;
         return new CaixaAtrasadoDto(dia, Utc(a.Row.AbertoEm), desde, (int)Math.Max(0, (agora - desde).TotalMinutes),
             (int)Math.Max(0, (agora - Utc(a.Row.AbertoEm)).TotalMinutes), a.Row.AbertoPor, a.Row.AbertoPorNome,
-            a.Row.EnvioEm is null ? "aberto" : "aguardando", await Saldo(loja, contas.Gaveta, ct),
-            (await PedidosEmAbertoQuery.Carregar(c, loja, contaMaquininha, ct)).Count, (await AReceberNoCaixa(loja, ct)).Count,
-            motoboys.Count(m => m.Pendentes.Count > 0 || m.EmRota.Count > 0), pendentes.Total,
-            (await DiaOperacionalAgora(c, loja, ct)).ToString("yyyy-MM-dd"));
+            a.Row.EnvioEm is null ? "aberto" : "aguardando", doLivro.First(k => k.Id == contas.Gaveta).Saldo,
+            emAberto.Count, (await aReceberTarefa).Count,
+            motoboys.Count(m => m.Pendentes.Count > 0 || m.EmRota.Count > 0), pendentes,
+            b.DiaDoRelogio.ToString("yyyy-MM-dd"));
     }
 
     private static ProrrogacaoDoCaixa? ParaDto(ProrrogacaoRow? p, TimeZoneInfo fuso) => p is null ? null : new ProrrogacaoDoCaixa(p.Id,
@@ -229,16 +199,15 @@ VALUES (@id, @loja, @dia, @ate, @motivo, @usuario, @agora, @fimPrevisto)", new
         CancellationToken ct)
     {
         DateTimeOffset? desde = null;
-        await using (var c = await dataSource.OpenConnectionAsync(ct))
-            if (await AvaliarAtraso(c, loja, ct) is { Atrasado: true } a && DateOnly.FromDateTime(a.Row.Dia) == req.Dia)
-                desde = LocalParaUtc(a.AtrasadoDesdeLocal, a.Fuso);
-        var resultado = await FecharDia(loja, usuario, acesso, req, ct);
+        var resultado = await FecharDia(loja, usuario, acesso, req, ct, b =>
+        {
+            if (b.Atraso is { Atrasado: true } a && DateOnly.FromDateTime(a.Row.Dia) == req.Dia) desde = LocalParaUtc(a.AtrasadoDesdeLocal, a.Fuso);
+        });
         if (desde is { } d)
         {
             await using var c = await dataSource.OpenConnectionAsync(ct);
             // Antes da migração a auditoria ainda não tem onde ficar; o fechamento já está feito e não pode falhar por isso.
-            if (await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
-   AND table_name = 'gestao_caixa_dias' AND column_name = 'atrasado_regularizado_em')"))
+            if (await APIBack.Repository.SondaDeEsquema.ColunaAsync(c, null, "gestao_caixa_dias", "atrasado_regularizado_em", ct))
                 await c.ExecuteAsync(@"
 UPDATE gestao_caixa_dias SET atrasado_desde = @desde, atrasado_motivo = COALESCE(@motivo, atrasado_motivo),
        atrasado_regularizado_por = @usuario, atrasado_regularizado_em = now()

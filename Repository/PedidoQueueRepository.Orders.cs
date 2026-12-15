@@ -37,6 +37,8 @@ namespace APIBack.Repository
 
         private async Task<CreatedPedidoDto> CreatePedidoCoreAsync(Guid estabelecimentoId, int actorUserId, ManualOrder order)
         {
+            // Calculado enquanto o pedido e gravado; so e usado depois do commit e nunca falha para fora.
+            var diaOperacional = PedidoDiaOperacional.PreverAsync(_dataSource, estabelecimentoId, DateTimeOffset.UtcNow);
             await using var connection = await _dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
 
@@ -97,7 +99,7 @@ RETURNING id;",
 
             await transaction.CommitAsync();
             // Vínculo com o expediente (dia operacional): fora da transação e sem poder derrubar o pedido que já foi criado.
-            await PedidoDiaOperacional.GravarAsync(_dataSource, estabelecimentoId, pedidoId, DateTimeOffset.UtcNow);
+            await PedidoDiaOperacional.GravarAsync(_dataSource, estabelecimentoId, pedidoId, await diaOperacional);
             return ToCreatedDto(pedidoId, status, order, jaExistia: false);
         }
 
@@ -227,22 +229,21 @@ UPDATE pedido
 
         private static Task InsertItemsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int pedidoId, ManualOrder order)
         {
-            var rows = order.Lines.Select((line, index) => new
+            // Um INSERT para o pedido inteiro: um comando por item custava uma ida ao banco por item.
+            var valores = new DynamicParameters(new { PedidoId = pedidoId });
+            var linhas = order.Lines.Select((line, i) =>
             {
-                PedidoId = pedidoId,
-                line.ProdutoId,
-                line.Nome,
-                line.Quantidade,
-                line.PrecoUnitario,
-                line.Observacao,
-                Adicionais = JsonSerializer.Serialize(line.Adicionais.Select(a => new { id = a.Id, nome = a.Nome, preco = a.Preco }), ItemJson),
-                Ordem = index
+                valores.Add($"ProdutoId{i}", line.ProdutoId, System.Data.DbType.Guid);
+                valores.Add($"Nome{i}", line.Nome);
+                valores.Add($"Quantidade{i}", line.Quantidade);
+                valores.Add($"PrecoUnitario{i}", line.PrecoUnitario);
+                valores.Add($"Observacao{i}", line.Observacao, System.Data.DbType.String);
+                valores.Add($"Adicionais{i}", JsonSerializer.Serialize(line.Adicionais.Select(a => new { id = a.Id, nome = a.Nome, preco = a.Preco }), ItemJson));
+                return $"(@PedidoId, @ProdutoId{i}, @Nome{i}, @Quantidade{i}, @PrecoUnitario{i}, @Observacao{i}, @Adicionais{i}::jsonb, {i})";
             }).ToList();
-
-            return connection.ExecuteAsync(@"
-INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade, preco_unitario, observacao, adicionais, ordem)
-VALUES (@PedidoId, @ProdutoId, @Nome, @Quantidade, @PrecoUnitario, @Observacao, @Adicionais::jsonb, @Ordem);",
-                rows, transaction);
+            return connection.ExecuteAsync(
+                "INSERT INTO pedido_item (pedido_id, produto_id, nome, quantidade, preco_unitario, observacao, adicionais, ordem) VALUES "
+                + string.Join(",\n", linhas) + ";", valores, transaction);
         }
 
         private static async Task<CreatedPedidoDto?> FindByOrigemRefAsync(

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Dapper;
 using Npgsql;
@@ -101,15 +102,13 @@ internal static class AcontecimentoSql
     // ------------------------------------------------------------------ escrita
 
     public static Task TravarChave(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, string chave) =>
-        c.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@K, 0));", new { K = $"gestao:{loja}:{chave}" }, tx);
+        c.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@K, 0));", new { K = TravaDaChave(loja, chave) }, tx);
+
+    /// <summary>A trava da chave, para quem a pede no mesmo comando das leituras.</summary>
+    public static string TravaDaChave(Guid loja, string chave) => $"gestao:{loja}:{chave}";
 
     public static Task TravarAlvo(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, Guid id) =>
         c.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@K, 0));", new { K = $"gestao-alvo:{loja}:{id}" }, tx);
-
-    public static Task<(Guid Id, string Hash)?> PorChave(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, string chave) =>
-        c.QuerySingleOrDefaultAsync<(Guid, string)?>(
-            "SELECT id, hash_conteudo FROM gestao_acontecimentos WHERE estabelecimento_id = @loja AND chave_idempotencia = @chave;",
-            new { loja, chave }, tx);
 
     public static async Task<string?> Fuso(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja) =>
         await c.ExecuteScalarAsync<string?>("SELECT timezone_iana FROM estabelecimentos WHERE id = @loja;", new { loja }, tx);
@@ -126,51 +125,123 @@ internal static class AcontecimentoSql
         (await c.QueryAsync<DateOnly>("SELECT mes FROM gestao_meses_fechados WHERE estabelecimento_id = @loja ORDER BY mes;",
             new { loja }, tx)).ToHashSet();
 
-    public static async Task<Guid> Inserir(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, AcontecimentoPlano p)
+    /// <summary>Monta os INSERTs do acontecimento e das linhas dele num texto só: gravar custa uma ida ao banco, não uma por linha.</summary>
+    private static void EscreverInserts(StringBuilder sql, DynamicParameters a, Guid loja, Guid id, AcontecimentoPlano p)
     {
-        var id = Guid.NewGuid();
-        await c.ExecuteAsync(@"
+        a.Add("loja", loja); a.Add("id", id); a.Add("responsavel", p.ResponsavelId);
+        a.Add("tipo", p.Tipo); a.Add("modulo", p.Modulo); a.Add("dataFato", p.DataFato.ToUniversalTime()); a.Add("mesReferencia", p.MesReferencia);
+        a.Add("origemTipo", p.OrigemTipo); a.Add("origemId", p.OrigemId); a.Add("documentoChave", p.DocumentoChave); a.Add("descricao", p.Descricao);
+        a.Add("dados", p.DadosJson); a.Add("corrigeId", p.CorrigeId); a.Add("correcao", p.Correcao); a.Add("motivo", p.Motivo);
+        a.Add("valorAnterior", p.ValorAnterior); a.Add("valorNovo", p.ValorNovo); a.Add("chave", p.Chave); a.Add("hash", p.Hash);
+        sql.Append(@"
 INSERT INTO gestao_acontecimentos (id, estabelecimento_id, tipo, modulo, data_fato, mes_referencia, responsavel_id, origem_tipo,
     origem_id, documento_chave, descricao, dados, corrige_id, correcao, motivo, valor_anterior, valor_novo, chave_idempotencia,
     hash_conteudo)
-VALUES (@id, @loja, @Tipo, @Modulo, @DataFato, @MesReferencia, @ResponsavelId, @OrigemTipo, @OrigemId, @DocumentoChave, @Descricao,
-    CAST(@DadosJson AS jsonb), @CorrigeId, @Correcao, @Motivo, @ValorAnterior, @ValorNovo, @Chave, @Hash);",
-            new
-            {
-                id, loja, p.Tipo, p.Modulo, DataFato = p.DataFato.ToUniversalTime(), p.MesReferencia, p.ResponsavelId, p.OrigemTipo, p.OrigemId, p.DocumentoChave,
-                p.Descricao, p.DadosJson, p.CorrigeId, p.Correcao, p.Motivo, p.ValorAnterior, p.ValorNovo, p.Chave, p.Hash
-            }, tx);
+VALUES (@id, @loja, @tipo, @modulo, @dataFato, @mesReferencia, @responsavel, @origemTipo, @origemId, @documentoChave, @descricao,
+    CAST(@dados AS jsonb), @corrigeId, @correcao, @motivo, @valorAnterior, @valorNovo, @chave, @hash);");
+        var n = 0;
         foreach (var l in p.Lancamentos)
-            await c.ExecuteAsync(@"
-INSERT INTO gestao_lancamentos (id, estabelecimento_id, acontecimento_id, linha, conta_id, natureza, sentido, valor, status,
-    mes_referencia, data_vencimento, data_pagamento, parcela, parcelas, fatura_mes, categoria, finalidade, descricao,
-    corrige_lancamento_id)
-VALUES (@Id, @loja, @AcontecimentoId, @Linha, @ContaId, @Natureza, @Sentido, @Valor, @Status, @MesReferencia, @DataVencimento, @DataPagamento,
-    @Parcela, @Parcelas, @FaturaMes, @Categoria, @Finalidade, @Descricao, @CorrigeLancamentoId);",
-                new
-                {
-                    Id = Guid.NewGuid(), loja, AcontecimentoId = id, Linha = (short)l.Linha, l.ContaId, l.Natureza, l.Sentido, l.Valor, l.Status,
-                    l.MesReferencia, l.DataVencimento, l.DataPagamento, Parcela = (short)l.Parcela, Parcelas = (short)l.Parcelas,
-                    l.FaturaMes, l.Categoria, l.Finalidade, l.Descricao, l.CorrigeLancamentoId
-                }, tx);
+            Linha("gestao_lancamentos", ("linha", (short)l.Linha), ("conta_id", l.ContaId), ("natureza", l.Natureza), ("sentido", l.Sentido),
+                ("valor", l.Valor), ("status", l.Status), ("mes_referencia", l.MesReferencia), ("data_vencimento", l.DataVencimento),
+                ("data_pagamento", l.DataPagamento), ("parcela", (short)l.Parcela), ("parcelas", (short)l.Parcelas), ("fatura_mes", l.FaturaMes),
+                ("categoria", l.Categoria), ("finalidade", l.Finalidade), ("descricao", l.Descricao), ("corrige_lancamento_id", l.CorrigeLancamentoId));
         foreach (var m in p.Movimentos)
-            await c.ExecuteAsync(@"
-INSERT INTO gestao_movimentos_estoque (id, estabelecimento_id, acontecimento_id, linha, item_id, item_nome, quantidade, unidade,
-    tipo, motivo, mes_referencia, confirmado_por, confirmado_em, corrige_movimento_id)
-VALUES (@Id, @loja, @AcontecimentoId, @Linha, @ItemId, @ItemNome, @Quantidade, @Unidade, @Tipo, @Motivo, @MesReferencia, @ConfirmadoPor, now(),
-    @CorrigeMovimentoId);",
-                new
-                {
-                    Id = Guid.NewGuid(), loja, AcontecimentoId = id, Linha = (short)m.Linha, m.ItemId, m.ItemNome, m.Quantidade, m.Unidade, m.Tipo,
-                    m.Motivo, m.MesReferencia, ConfirmadoPor = p.ResponsavelId, m.CorrigeMovimentoId
-                }, tx);
+            Linha("gestao_movimentos_estoque", ("linha", (short)m.Linha), ("item_id", m.ItemId), ("item_nome", m.ItemNome),
+                ("quantidade", m.Quantidade), ("unidade", m.Unidade), ("tipo", m.Tipo), ("motivo", m.Motivo), ("mes_referencia", m.MesReferencia),
+                ("confirmado_por", p.ResponsavelId), ("confirmado_em", Agora), ("corrige_movimento_id", m.CorrigeMovimentoId));
         foreach (var q in p.Liquidacoes)
-            await c.ExecuteAsync(@"
-INSERT INTO gestao_liquidacoes (id, estabelecimento_id, acontecimento_id, lancamento_id, conta_id, valor, data_pagamento,
-    corrige_liquidacao_id)
-VALUES (@Id, @loja, @AcontecimentoId, @LancamentoId, @ContaId, @Valor, @DataPagamento, @CorrigeLiquidacaoId);",
-                new { Id = Guid.NewGuid(), loja, AcontecimentoId = id, q.LancamentoId, q.ContaId, q.Valor, q.DataPagamento, q.CorrigeLiquidacaoId }, tx);
-        return id;
+            Linha("gestao_liquidacoes", ("lancamento_id", q.LancamentoId), ("conta_id", q.ContaId), ("valor", q.Valor),
+                ("data_pagamento", q.DataPagamento), ("corrige_liquidacao_id", q.CorrigeLiquidacaoId));
+
+        // Colunas e tabelas vêm só daqui de cima; todo valor vai por parâmetro.
+        void Linha(string tabela, params (string Coluna, object? Valor)[] campos)
+        {
+            n++;
+            a.Add($"n{n}_id", Guid.NewGuid());
+            foreach (var (coluna, valor) in campos) if (!ReferenceEquals(valor, Agora)) a.Add($"n{n}_{coluna}", valor);
+            sql.Append("\nINSERT INTO ").Append(tabela).Append(" (id, estabelecimento_id, acontecimento_id, ")
+                .AppendJoin(", ", campos.Select(x => x.Coluna)).Append(") VALUES (@n").Append(n).Append("_id, @loja, @id, ")
+                .AppendJoin(", ", campos.Select(x => ReferenceEquals(x.Valor, Agora) ? "now()" : $"@n{n}_{x.Coluna}")).Append(");");
+        }
+    }
+
+    private static readonly object Agora = new();
+
+    /// <summary>
+    /// Grava o acontecimento dentro de um SAVEPOINT, avisa no commit (quando pedido) e já devolve como ficou: uma ida ao banco só.
+    /// Com <paramref name="depois"/> (fechamento de mês) a gravação dele entra antes do RELEASE, na mesma proteção.
+    /// </summary>
+    public static async Task<AcontecimentoDto> Gravar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, AcontecimentoPlano p, bool avisarNoCommit,
+        Func<Guid, Task>? depois)
+    {
+        var id = Guid.NewGuid();
+        var sql = new StringBuilder("SAVEPOINT gestao_escrita;");
+        var a = new DynamicParameters();
+        EscreverInserts(sql, a, loja, id, p);
+        if (depois != null)
+        {
+            await c.ExecuteAsync(sql.ToString(), a, tx);
+            await depois(id);
+            sql.Clear();
+        }
+        a.Add("ids", new[] { id });
+        // Transação de outro módulo: o PostgreSQL só entrega o aviso no commit dela (rollback descarta). O RELEASE vem antes das leituras.
+        if (avisarNoCommit)
+        {
+            var (canal, payload) = GestaoTempoReal.AvisoDoAcontecimento(loja, id);
+            a.Add("canal", canal); a.Add("payload", payload);
+            sql.Append("\nSELECT pg_notify(@canal, @payload)::text;");
+        }
+        sql.Append("\nRELEASE SAVEPOINT gestao_escrita;\n").Append(LinhasPorId).Append(DetalhesPorId);
+        await using var r = await c.QueryMultipleAsync(sql.ToString(), a, tx);
+        if (avisarNoCommit) await r.ReadAsync<string>();
+        return (await Montar((await r.ReadAsync<AcontecimentoRow>()).ToList(), r)).Single();
+    }
+
+    /// <summary>O que toda escrita do livro precisa saber antes de planejar, lido depois das travas numa ida só.</summary>
+    public sealed record Preparo((Guid Id, string Hash)? Existente, Dictionary<Guid, ContaInfo> Contas, HashSet<DateOnly> MesesFechados,
+        AcontecimentoAtual? Alvo, List<LancamentoAtual> Lancamentos, List<MovimentoAtual> Movimentos, List<LiquidacaoAtual> Liquidacoes);
+
+    /// <summary>
+    /// Trava a chave (e o alvo, no estorno ou na liquidação) e lê o estado. Cada instrução roda na ordem e enxerga o que foi gravado até ela
+    /// (READ COMMITTED): as leituras vêm sempre depois das travas, como quando eram comandos separados.
+    /// </summary>
+    public static async Task<Preparo> Preparar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, string? chave, Guid? estornar = null, Guid? liquidar = null)
+    {
+        var sql = new StringBuilder(@"
+SELECT pg_advisory_xact_lock(hashtextextended(@travaChave, 0))::text WHERE @chave::text IS NOT NULL;
+SELECT id, hash_conteudo FROM gestao_acontecimentos WHERE estabelecimento_id = @loja AND chave_idempotencia = @chave;
+SELECT id, tipo, subtipo, nome, dia_fechamento, dia_vencimento, ativo FROM gestao_contas WHERE estabelecimento_id = @loja;
+SELECT mes FROM gestao_meses_fechados WHERE estabelecimento_id = @loja;");
+        if (estornar is not null)
+            sql.Append("SELECT pg_advisory_xact_lock(hashtextextended(@travaAlvo || @acontecimento::uuid::text, 0))::text;").Append(SqlAtual)
+                .Append(SqlLancamentosAtuais).Append(SqlMovimentosAtuais).Append(SqlLiquidacoesAtuais);
+        else if (liquidar is not null)
+            sql.Append(@"SELECT pg_advisory_xact_lock(hashtextextended(@travaAlvo || l.acontecimento_id::text, 0))::text FROM gestao_lancamentos l
+ WHERE l.estabelecimento_id = @loja AND l.id = @lancamento;").Append(SqlAtualDoLancamento).Append(SqlLancamentoECorrecoes);
+        await using var r = await c.QueryMultipleAsync(sql.ToString(), new
+        {
+            loja, chave, travaChave = $"gestao:{loja}:{chave}", travaAlvo = $"gestao-alvo:{loja}:", acontecimento = estornar, lancamento = liquidar,
+            movimento = (Guid?)null,
+        }, tx);
+        await r.ReadAsync<string>();
+        var existente = (await r.ReadAsync<(Guid, string)>()).Select(x => ((Guid, string)?)x).SingleOrDefault();
+        var contas = (await r.ReadAsync<ContaRow>()).ToDictionary(k => k.Id, k => new ContaInfo(k.Id, k.Tipo, k.DiaFechamento, k.DiaVencimento, k.Ativo));
+        var meses = (await r.ReadAsync<DateOnly>()).ToHashSet();
+        AcontecimentoAtual? alvo = null;
+        List<LancamentoAtual> lancs = new(); List<MovimentoAtual> movs = new(); List<LiquidacaoAtual> liqs = new();
+        if (estornar is not null || liquidar is not null)
+        {
+            await r.ReadAsync<string>();
+            alvo = (await r.ReadAsync<(Guid, string, string, string?, DateOnly, bool)>()).Select(Atual).SingleOrDefault();
+            lancs = (await r.ReadAsync<LancamentoRow>()).Select(Atual).ToList();
+        }
+        if (estornar is not null)
+        {
+            movs = (await r.ReadAsync<MovimentoRow>()).Select(Atual).ToList();
+            liqs = (await r.ReadAsync<LiquidacaoRow>()).Select(Atual).ToList();
+        }
+        return new Preparo(existente, contas, meses, alvo, lancs, movs, liqs);
     }
 
     public static Task RegistrarFechamento(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, DateOnly mes, Guid acontecimento,
@@ -193,51 +264,52 @@ VALUES (@loja, @mes, @acontecimento, @responsavel);", new { loja, mes, acontecim
 
     // ------------------------------------------------------------------ estado para correcoes
 
-    public static async Task<AcontecimentoAtual?> Atual(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja, Guid id) =>
-        (await c.QueryAsync<(Guid, string, string, string?, DateOnly, bool)>(@"
+    private const string CamposAtual = @"
 SELECT a.id, a.tipo, a.modulo, a.correcao, a.mes_referencia,
        EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabelecimento_id = a.estabelecimento_id
                AND e.corrige_id = a.id AND e.correcao = 'estorno')
-  FROM gestao_acontecimentos a WHERE a.estabelecimento_id = @loja AND a.id = @id;", new { loja, id }, tx))
-        .Select(r => new AcontecimentoAtual(r.Item1, r.Item2, r.Item3, r.Item4, r.Item5, r.Item6)).SingleOrDefault();
-
-    /// <summary>Lancamentos do acontecimento e todas as correcoes que apontam para eles.</summary>
-    public static async Task<List<LancamentoAtual>> LancamentosAtuais(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
-        Guid acontecimento) =>
-        (await c.QueryAsync<LancamentoRow>($@"
+  FROM gestao_acontecimentos a WHERE a.estabelecimento_id = @loja AND a.id = ";
+    private const string SqlAtual = CamposAtual + "@acontecimento;";
+    private const string SqlAtualDoLancamento = CamposAtual +
+        "(SELECT l.acontecimento_id FROM gestao_lancamentos l WHERE l.estabelecimento_id = @loja AND l.id = @lancamento);";
+    private const string SqlLancamentosAtuais = $@"
 SELECT {LancamentoColunas} FROM gestao_lancamentos_situacao s
  WHERE s.estabelecimento_id = @loja AND (s.acontecimento_id = @acontecimento OR s.corrige_lancamento_id IN
-       (SELECT o.id FROM gestao_lancamentos o WHERE o.estabelecimento_id = @loja AND o.acontecimento_id = @acontecimento));",
-            new { loja, acontecimento }, tx)).Select(Atual).ToList();
-
-    public static async Task<List<LancamentoAtual>> LancamentoECorrecoes(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
-        Guid lancamento) =>
-        (await c.QueryAsync<LancamentoRow>($@"
+       (SELECT o.id FROM gestao_lancamentos o WHERE o.estabelecimento_id = @loja AND o.acontecimento_id = @acontecimento));";
+    private const string SqlLancamentoECorrecoes = $@"
 SELECT {LancamentoColunas} FROM gestao_lancamentos_situacao s
- WHERE s.estabelecimento_id = @loja AND (s.id = @lancamento OR s.corrige_lancamento_id = @lancamento);",
-            new { loja, lancamento }, tx)).Select(Atual).ToList();
-
-    public static async Task<List<MovimentoAtual>> MovimentosAtuais(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
-        Guid? acontecimento, Guid? movimento) =>
-        (await c.QueryAsync<MovimentoRow>(@"
+ WHERE s.estabelecimento_id = @loja AND (s.id = @lancamento OR s.corrige_lancamento_id = @lancamento);";
+    private const string SqlMovimentosAtuais = @"
 SELECT m.* FROM gestao_movimentos_estoque m
  WHERE m.estabelecimento_id = @loja AND (
        (@acontecimento::uuid IS NOT NULL AND (m.acontecimento_id = @acontecimento OR m.corrige_movimento_id IN
            (SELECT o.id FROM gestao_movimentos_estoque o WHERE o.estabelecimento_id = @loja AND o.acontecimento_id = @acontecimento)))
-    OR (@movimento::uuid IS NOT NULL AND (m.id = @movimento OR m.corrige_movimento_id = @movimento)));",
-            new { loja, acontecimento, movimento }, tx))
-        .Select(m => new MovimentoAtual(m.Id, m.AcontecimentoId, m.Linha, m.ItemId, m.ItemNome, m.Quantidade, m.Unidade, m.Tipo,
-            m.MesReferencia, m.CorrigeMovimentoId)).ToList();
-
-    public static async Task<List<LiquidacaoAtual>> LiquidacoesAtuais(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
-        Guid acontecimento) =>
-        (await c.QueryAsync<LiquidacaoRow>(@"
+    OR (@movimento::uuid IS NOT NULL AND (m.id = @movimento OR m.corrige_movimento_id = @movimento)));";
+    private const string SqlLiquidacoesAtuais = @"
 SELECT q.* FROM gestao_liquidacoes q
  WHERE q.estabelecimento_id = @loja AND (q.acontecimento_id = @acontecimento OR q.corrige_liquidacao_id IN
-       (SELECT o.id FROM gestao_liquidacoes o WHERE o.estabelecimento_id = @loja AND o.acontecimento_id = @acontecimento));",
-            new { loja, acontecimento }, tx))
-        .Select(q => new LiquidacaoAtual(q.Id, q.AcontecimentoId, q.LancamentoId, q.ContaId, q.Valor, q.DataPagamento,
-            q.CorrigeLiquidacaoId)).ToList();
+       (SELECT o.id FROM gestao_liquidacoes o WHERE o.estabelecimento_id = @loja AND o.acontecimento_id = @acontecimento));";
+
+    public static async Task<AcontecimentoAtual?> Atual(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja, Guid id) =>
+        (await c.QueryAsync<(Guid, string, string, string?, DateOnly, bool)>(SqlAtual, new { loja, acontecimento = id }, tx))
+        .Select(Atual).SingleOrDefault();
+
+    public static async Task<List<LancamentoAtual>> LancamentoECorrecoes(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
+        Guid lancamento) =>
+        (await c.QueryAsync<LancamentoRow>(SqlLancamentoECorrecoes, new { loja, lancamento }, tx)).Select(Atual).ToList();
+
+    public static async Task<List<MovimentoAtual>> MovimentosAtuais(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
+        Guid? acontecimento, Guid? movimento) =>
+        (await c.QueryAsync<MovimentoRow>(SqlMovimentosAtuais, new { loja, acontecimento, movimento }, tx)).Select(Atual).ToList();
+
+    private static AcontecimentoAtual Atual((Guid, string, string, string?, DateOnly, bool) r) =>
+        new(r.Item1, r.Item2, r.Item3, r.Item4, r.Item5, r.Item6);
+
+    private static MovimentoAtual Atual(MovimentoRow m) => new(m.Id, m.AcontecimentoId, m.Linha, m.ItemId, m.ItemNome, m.Quantidade,
+        m.Unidade, m.Tipo, m.MesReferencia, m.CorrigeMovimentoId);
+
+    private static LiquidacaoAtual Atual(LiquidacaoRow q) => new(q.Id, q.AcontecimentoId, q.LancamentoId, q.ContaId, q.Valor,
+        q.DataPagamento, q.CorrigeLiquidacaoId);
 
     private static LancamentoAtual Atual(LancamentoRow r) => new(r.Id, r.AcontecimentoId, r.Linha, r.ContaId, r.Natureza,
         r.Sentido, r.Valor, r.StatusRegistro, r.Status, r.MesReferencia, r.DataVencimento, r.Parcela, r.Parcelas, r.FaturaMes,
@@ -248,13 +320,14 @@ SELECT q.* FROM gestao_liquidacoes q
     public static async Task<List<AcontecimentoDto>> Acontecimentos(NpgsqlConnection c, NpgsqlTransaction? tx, Guid loja,
         IReadOnlyCollection<Guid>? ids, PeriodoFiltro? f, string? fuso)
     {
-        var rows = (await c.QueryAsync<AcontecimentoRow>(@"
-SELECT a.id, a.tipo, a.modulo, a.data_fato, a.registrado_em, a.mes_referencia, a.responsavel_id, u.nome::text AS responsavel_nome,
-       a.origem_tipo, a.origem_id, a.documento_chave, a.descricao, a.dados::text AS dados, a.corrige_id, a.correcao, a.motivo,
-       a.valor_anterior, a.valor_novo, a.hash_conteudo
-  FROM gestao_acontecimentos a
-  LEFT JOIN usuario u ON u.id = a.responsavel_id
- WHERE a.estabelecimento_id = @loja
+        // Pelos ids: tudo numa ida. Pelo filtro: primeiro as linhas, depois os detalhes delas (a lista com limite não pode mudar no meio).
+        if (ids is not null && f is null)
+        {
+            if (ids.Count == 0) return new();
+            await using var m = await c.QueryMultipleAsync(LinhasPorId + DetalhesPorId, new { loja, ids = ids.Distinct().ToArray() }, tx);
+            return await Montar((await m.ReadAsync<AcontecimentoRow>()).ToList(), m);
+        }
+        var rows = (await c.QueryAsync<AcontecimentoRow>(ColunasDaLinha + @"
    AND (@ids::uuid[] IS NULL OR a.id = ANY(@ids))
    AND (@mes::date IS NULL OR a.mes_referencia = @mes
         OR EXISTS (SELECT 1 FROM gestao_lancamentos l WHERE l.estabelecimento_id = a.estabelecimento_id
@@ -275,19 +348,32 @@ SELECT a.id, a.tipo, a.modulo, a.data_fato, a.registrado_em, a.mes_referencia, a
                 de = f?.De, ateEm = f?.AteEm, deslocamento = Math.Max(f?.Deslocamento ?? 0, 0)
             }, tx)).ToList();
         if (rows.Count == 0) return new();
-        var chaves = rows.Select(r => r.Id).ToArray();
-        var lancs = (await c.QueryAsync<LancamentoRow>($@"SELECT {LancamentoColunas} FROM gestao_lancamentos_situacao s
- WHERE s.estabelecimento_id = @loja AND s.acontecimento_id = ANY(@chaves) ORDER BY s.linha;", new { loja, chaves }, tx))
-            .ToLookup(l => l.AcontecimentoId);
-        var movs = (await c.QueryAsync<MovimentoRow>(@"SELECT * FROM gestao_movimentos_estoque
- WHERE estabelecimento_id = @loja AND acontecimento_id = ANY(@chaves) ORDER BY linha;", new { loja, chaves }, tx))
-            .ToLookup(m => m.AcontecimentoId);
-        var liqs = (await c.QueryAsync<LiquidacaoRow>(@"SELECT * FROM gestao_liquidacoes
- WHERE estabelecimento_id = @loja AND acontecimento_id = ANY(@chaves);", new { loja, chaves }, tx)).ToLookup(q => q.AcontecimentoId);
-        var correcoes = (await c.QueryAsync<(Guid CorrigeId, Guid Id)>(@"SELECT corrige_id, id FROM gestao_acontecimentos
- WHERE estabelecimento_id = @loja AND corrige_id = ANY(@chaves) ORDER BY registrado_em;", new { loja, chaves }, tx))
-            .ToLookup(x => x.CorrigeId, x => x.Id);
+        await using var d = await c.QueryMultipleAsync(DetalhesPorId, new { loja, ids = rows.Select(r => r.Id).ToArray() }, tx);
+        return await Montar(rows, d);
+    }
 
+    private const string ColunasDaLinha = @"
+SELECT a.id, a.tipo, a.modulo, a.data_fato, a.registrado_em, a.mes_referencia, a.responsavel_id, u.nome::text AS responsavel_nome,
+       a.origem_tipo, a.origem_id, a.documento_chave, a.descricao, a.dados::text AS dados, a.corrige_id, a.correcao, a.motivo,
+       a.valor_anterior, a.valor_novo, a.hash_conteudo
+  FROM gestao_acontecimentos a
+  LEFT JOIN usuario u ON u.id = a.responsavel_id
+ WHERE a.estabelecimento_id = @loja";
+    private const string LinhasPorId = ColunasDaLinha + " AND a.id = ANY(@ids) ORDER BY a.data_fato DESC, a.registrado_em DESC, a.id DESC;";
+    private const string DetalhesPorId = $@"
+SELECT {LancamentoColunas} FROM gestao_lancamentos_situacao s
+ WHERE s.estabelecimento_id = @loja AND s.acontecimento_id = ANY(@ids) ORDER BY s.linha;
+SELECT * FROM gestao_movimentos_estoque WHERE estabelecimento_id = @loja AND acontecimento_id = ANY(@ids) ORDER BY linha;
+SELECT * FROM gestao_liquidacoes WHERE estabelecimento_id = @loja AND acontecimento_id = ANY(@ids);
+SELECT corrige_id, id FROM gestao_acontecimentos WHERE estabelecimento_id = @loja AND corrige_id = ANY(@ids) ORDER BY registrado_em;";
+
+    /// <summary>Junta as linhas aos detalhes de <see cref="DetalhesPorId"/> (lançamentos, movimentos, liquidações e correções, nesta ordem).</summary>
+    private static async Task<List<AcontecimentoDto>> Montar(List<AcontecimentoRow> rows, SqlMapper.GridReader d)
+    {
+        var lancs = (await d.ReadAsync<LancamentoRow>()).ToLookup(l => l.AcontecimentoId);
+        var movs = (await d.ReadAsync<MovimentoRow>()).ToLookup(m => m.AcontecimentoId);
+        var liqs = (await d.ReadAsync<LiquidacaoRow>()).ToLookup(q => q.AcontecimentoId);
+        var correcoes = (await d.ReadAsync<(Guid CorrigeId, Guid Id)>()).ToLookup(x => x.CorrigeId, x => x.Id);
         return rows.Select(r => new AcontecimentoDto(r.Id, r.Tipo, r.Modulo, r.DataFato, r.RegistradoEm, r.MesReferencia,
             r.ResponsavelId, r.ResponsavelNome, r.OrigemTipo == null ? null : new OrigemRef { Tipo = r.OrigemTipo, Id = r.OrigemId },
             r.DocumentoChave, r.Descricao, JsonDocument.Parse(r.Dados).RootElement.Clone(), r.CorrigeId, r.Correcao, r.Motivo,

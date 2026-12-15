@@ -37,13 +37,7 @@ public static class PedidosEmAbertoQuery
 
     public static async Task<IReadOnlyList<PedidoEmAberto>> Carregar(NpgsqlConnection c, Guid loja, bool contaMaquininha, CancellationToken ct)
     {
-        var colunas = (await c.QueryAsync<string>(new CommandDefinition(@"
-SELECT column_name::text FROM information_schema.columns
- WHERE table_schema = current_schema() AND table_name = 'pedido'
-   AND column_name IN ('origem', 'canal', 'status_pagamento', 'tipo_pagamento', 'motoboy_responsavel', 'modalidade')", cancellationToken: ct))).ToHashSet();
-        var temIfood = await c.ExecuteScalarAsync<bool>(new CommandDefinition(
-            "SELECT to_regclass('ifood_order_links') IS NOT NULL AND to_regclass('ifood_order_snapshots') IS NOT NULL", cancellationToken: ct));
-
+        var (colunas, temIfood) = await Esquema(c, ct);
         var origem = colunas.Contains("origem") ? "p.origem::text" : "NULL::text";
         var canal = colunas.Contains("canal") ? "p.canal::text" : "NULL::text";
         var statusPagamento = colunas.Contains("status_pagamento") ? "p.status_pagamento::text" : "NULL::text";
@@ -69,6 +63,16 @@ SELECT p.id AS Id, p.status_pedido AS Status, p.value::text AS Valor, p.data_ped
  ORDER BY p.id", new { loja, status = StatusAbertos }, cancellationToken: ct));
 
         return linhas.Select(l => Traduzir(l, contaMaquininha)).ToList();
+    }
+
+    private static readonly string[] ColunasOpcionais = { "origem", "canal", "status_pagamento", "tipo_pagamento", "motoboy_responsavel", "modalidade" };
+
+    private static async Task<(HashSet<string> Colunas, bool TemIfood)> Esquema(NpgsqlConnection c, CancellationToken ct)
+    {
+        var colunas = new HashSet<string>();
+        foreach (var coluna in ColunasOpcionais)
+            if (await APIBack.Repository.SondaDeEsquema.ColunaAsync(c, null, "pedido", coluna, ct)) colunas.Add(coluna);
+        return (colunas, await APIBack.Repository.SondaDeEsquema.TabelasAsync(c, null, ct, "ifood_order_links", "ifood_order_snapshots"));
     }
 
     private static PedidoEmAberto Traduzir(Linha l, bool contaMaquininha)

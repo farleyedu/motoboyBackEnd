@@ -144,26 +144,64 @@ public static class VendaDoPedido
         CancellationToken ct = default, int? motoboyId = null)
     {
         if (!await Existe(c, tx, "gestao_acontecimentos")) return null;
-        var pedido = await c.QuerySingleOrDefaultAsync<PedidoVenda>(@"
+        // Uma ida só: a trava entra antes das leituras e, em READ COMMITTED, cada instrução já enxerga o que foi gravado até ela. Em série eram
+        // umas 14 idas, e cada uma custa a distância até o banco (prompt 30).
+        bool temIfood = await Existe(c, tx, "ifood_order_links"), temCaixa = await Existe(c, tx, "gestao_caixas"),
+            temIntencao = await Existe(c, tx, "pagamento_intent");
+        var chave = Chave(pedidoId);
+        PedidoVenda? pedido;
+        VendaRow? existente;
+        AdiantamentoRow? adiantamentoLido;
+        string? fusoLido;
+        List<(Guid Id, string Subtipo)> recebiveis;
+        IfoodVenda? ifood = null;
+        (Guid? Gaveta, bool Aberto) caixa = default;
+        var pagoPorIntencao = false;
+        await using (var r = await c.QueryMultipleAsync(new CommandDefinition(@"
 SELECT p.id AS Id,
        CASE WHEN replace(btrim(p.value::text), ',', '.') ~ '^[0-9]+(\.[0-9]+)?$' THEN replace(btrim(p.value::text), ',', '.')::numeric END AS Total,
        p.tipo_pagamento::text AS TipoPagamento,
        to_jsonb(p)->>'origem' AS Origem, to_jsonb(p)->>'status_pagamento' AS StatusPagamento, (now() AT TIME ZONE 'UTC') AS Agora
-  FROM pedido p WHERE p.id = @pedidoId AND p.id_estabelecimento = @loja;", new { pedidoId, loja }, tx)
-            ?? throw new DeliveryDomainException(404, "PEDIDO_NOT_FOUND", "Pedido nao encontrado neste estabelecimento.");
-        if (pedido.Origem == APIBack.Model.Delivery.PedidoOrigem.Simulador) return null;
-
-        var chave = Chave(pedidoId);
-        await AcontecimentoSql.TravarChave(c, tx, loja, chave);
-        var existente = await VendaAtual(c, tx, loja, pedidoId);
-        if (existente != null) return existente.Id;
-
-        var ifood = await Existe(c, tx, "ifood_order_links") ? await c.QuerySingleOrDefaultAsync<IfoodVenda>(@"
+  FROM pedido p WHERE p.id = @pedidoId AND p.id_estabelecimento = @loja;
+SELECT pg_advisory_xact_lock(hashtextextended(@trava, 0))::text;" + SqlVendaAtual + SqlAdiantamentoAtual + @"
+SELECT timezone_iana FROM estabelecimentos WHERE id = @loja;
+SELECT id, subtipo FROM gestao_contas
+ WHERE estabelecimento_id = @loja AND tipo = 'recebivel' AND subtipo = ANY(@subtipos) AND ativo ORDER BY criado_em, id;"
+            + (temIfood ? @"
 SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tipo
   FROM ifood_order_links l JOIN ifood_order_snapshots s USING (merchant_id, external_order_id, estabelecimento_id)
- WHERE l.estabelecimento_id = @loja AND l.pedido_id = @pedidoId;", new { loja, pedidoId }, tx) : null;
+ WHERE l.estabelecimento_id = @loja AND l.pedido_id = @pedidoId;" : "")
+            // Caixa aberto é o do dia em operação: pode ter aberto ontem e passar da meia-noite (não só o do calendário de hoje).
+            + (temCaixa ? @"
+SELECT conta_gaveta_id, EXISTS (SELECT 1 FROM gestao_caixa_dias
+ WHERE estabelecimento_id = @loja AND fechado_em IS NULL AND (to_jsonb(gestao_caixa_dias)->>'envio_em') IS NULL)
+  FROM gestao_caixas WHERE estabelecimento_id = @loja;" : "")
+            // Cobrança online paga (Mercado Pago: cardápio ou chat).
+            + (temIntencao ? @"
+SELECT EXISTS (SELECT 1 FROM pagamento_intent
+ WHERE id_estabelecimento = @loja AND pedido_id = @pedidoId AND status IN ('pago', 'estornado_parcial') AND valor_pago > 0);" : ""),
+            new { loja, pedidoId, id = pedidoId.ToString(), tipo = TipoAdiantamento, trava = AcontecimentoSql.TravaDaChave(loja, chave),
+                subtipos = new[] { "maquininha", "ifood", SubtipoMotoboys, SubtipoAdiantamentos, SubtipoAConciliar } }, tx, cancellationToken: ct)))
+        {
+            pedido = await r.ReadSingleOrDefaultAsync<PedidoVenda>();
+            await r.ReadAsync<string>();
+            existente = await r.ReadSingleOrDefaultAsync<VendaRow>();
+            adiantamentoLido = await r.ReadSingleOrDefaultAsync<AdiantamentoRow>();
+            fusoLido = await r.ReadSingleOrDefaultAsync<string?>();
+            recebiveis = (await r.ReadAsync<(Guid, string)>()).ToList();
+            if (temIfood) ifood = await r.ReadSingleOrDefaultAsync<IfoodVenda>();
+            if (temCaixa) caixa = await r.ReadSingleOrDefaultAsync<(Guid?, bool)>();
+            if (temIntencao) pagoPorIntencao = await r.ReadSingleAsync<bool>();
+        }
+        if (pedido is null) throw new DeliveryDomainException(404, "PEDIDO_NOT_FOUND", "Pedido nao encontrado neste estabelecimento.");
+        if (pedido.Origem == APIBack.Model.Delivery.PedidoOrigem.Simulador) return null;
+        if (existente != null) return existente.Id;
+        // Mais de um recebivel do mesmo subtipo: vale o primeiro criado (decisao registrada no relatorio da 6C1-A).
+        Guid? Recebivel(string subtipo) => recebiveis.Where(k => k.Subtipo == subtipo).Select(k => (Guid?)k.Id).FirstOrDefault();
+        var contas = (Gaveta: caixa.Gaveta, CaixaAberto: caixa.Gaveta.HasValue && caixa.Aberto, Maquininha: Recebivel("maquininha"), Ifood: Recebivel("ifood"),
+            Motoboys: Recebivel(SubtipoMotoboys), Adiantamentos: Recebivel(SubtipoAdiantamentos), AConciliar: Recebivel(SubtipoAConciliar));
         var total = ifood?.Total ?? pedido.Total ?? conferidos?.Sum(p => p.Amount) ?? 0m;
-        var adiantamento = ifood == null ? await AdiantamentoAtual(c, tx, loja, pedidoId) : null;
+        var adiantamento = ifood == null ? adiantamentoLido : null;
         var partes = adiantamento != null
             ? VendaRegras.ComAdiantamento(total, adiantamento.Forma, adiantamento.Valor)
             : VendaRegras.Composicao(total, pedido.TipoPagamento, conferidos, ifood == null ? null : ifood.Prepago ?? 0m,
@@ -173,9 +211,8 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
         // Dinheiro já recebido antes não está com o motoboy: não entra na conta dele nem no acerto.
         var dinheiroComMotoboy = motoboyId.HasValue && !pagoAntes;
         var agora = new DateTimeOffset(DateTime.SpecifyKind(pedido.Agora, DateTimeKind.Utc));
-        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
+        var fuso = HorarioRegras.ResolverFuso(fusoLido);
         var hoje = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(agora, fuso).DateTime);
-        var contas = await Contas(c, tx, loja, hoje);
         // Pix/cartão pago sem nenhuma conta de maquininha: cria "Maquininha a conciliar" aqui mesmo (antes a venda ficava sem conta e o
         // pagamento sumia do esperado do fechamento). Se o banco não deixa (migração do Caixa faltando), o erro aparece no log e a pendência
         // sem_conta_maquininha continua marcando a venda (o Caixa mostra o aviso de saúde).
@@ -229,7 +266,7 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
         if (motoboyId.HasValue && (!pagoAntes || VendaRegras.PagoOnline(pedido.TipoPagamento))) dados["motoboyId"] = motoboyId.Value;
         if (pendencias.Count > 0) dados["pendencias"] = pendencias;
         // Pix/cartão pago online (link, integração, Pix cobrado pelo chat) não passou pela maquininha física: o fechamento não o confere.
-        if (VendaRegras.PagoOnline(pedido.TipoPagamento) || await PagoPorIntencao(c, tx, loja, pedidoId)) dados["canal"] = "online";
+        if (VendaRegras.PagoOnline(pedido.TipoPagamento) || pagoPorIntencao) dados["canal"] = "online";
 
         try
         {
@@ -297,13 +334,14 @@ SELECT s.order_amount AS Total, s.prepaid_amount AS Prepago, s.order_type AS Tip
 
     /// <summary>O adiantamento do pedido ainda de pé (não estornado), ou nulo.</summary>
     private static Task<AdiantamentoRow?> AdiantamentoAtual(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int pedidoId) =>
-        c.QuerySingleOrDefaultAsync<AdiantamentoRow?>(@"
+        c.QuerySingleOrDefaultAsync<AdiantamentoRow?>(SqlAdiantamentoAtual, new { loja, tipo = TipoAdiantamento, id = pedidoId.ToString() }, tx);
+
+    private const string SqlAdiantamentoAtual = @"
 SELECT a.id AS Id, a.dados->>'forma' AS Forma, (a.dados->>'valor')::numeric AS Valor
   FROM gestao_acontecimentos a
  WHERE a.estabelecimento_id = @loja AND a.tipo = @tipo AND a.origem_tipo = 'pedido' AND a.origem_id = @id AND a.corrige_id IS NULL
    AND NOT EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabelecimento_id = a.estabelecimento_id
-                   AND e.corrige_id = a.id AND e.correcao = 'estorno');",
-            new { loja, tipo = TipoAdiantamento, id = pedidoId.ToString() }, tx);
+                   AND e.corrige_id = a.id AND e.correcao = 'estorno');";
 
     private sealed class AdiantamentoRow
     {
@@ -313,12 +351,13 @@ SELECT a.id AS Id, a.dados->>'forma' AS Forma, (a.dados->>'valor')::numeric AS V
     }
 
     private static Task<VendaRow?> VendaAtual(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int pedidoId) =>
-        c.QuerySingleOrDefaultAsync<VendaRow?>(@"
+        c.QuerySingleOrDefaultAsync<VendaRow?>(SqlVendaAtual, new { loja, id = pedidoId.ToString() }, tx);
+
+    private const string SqlVendaAtual = @"
 SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabelecimento_id = a.estabelecimento_id
                            AND e.corrige_id = a.id AND e.correcao = 'estorno') AS Estornada
   FROM gestao_acontecimentos a
- WHERE a.estabelecimento_id = @loja AND a.tipo = 'venda' AND a.origem_tipo = 'pedido' AND a.origem_id = @id AND a.corrige_id IS NULL;",
-            new { loja, id = pedidoId.ToString() }, tx);
+ WHERE a.estabelecimento_id = @loja AND a.tipo = 'venda' AND a.origem_tipo = 'pedido' AND a.origem_id = @id AND a.corrige_id IS NULL;";
 
     /// <summary>Subtipo da conta recebivel onde fica o dinheiro das entregas ate o acerto do motoboy (criada na abertura do caixa).</summary>
     public const string SubtipoMotoboys = "motoboys";
@@ -339,26 +378,6 @@ SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabel
     public const string SubtipoAdiantamentos = "adiantamentos", TipoAdiantamento = "adiantamento_cliente";
 
     public static string ChaveAdiantamento(int pedidoId) => $"adiantamento:{pedidoId}";
-
-    private static async Task<(Guid? Gaveta, bool CaixaAberto, Guid? Maquininha, Guid? Ifood, Guid? Motoboys, Guid? Adiantamentos, Guid? AConciliar)> Contas(NpgsqlConnection c,
-        NpgsqlTransaction tx, Guid loja, DateOnly hoje)
-    {
-        Guid? gaveta = null;
-        var aberto = false;
-        if (await Existe(c, tx, "gestao_caixas"))
-        {
-            gaveta = await c.ExecuteScalarAsync<Guid?>("SELECT conta_gaveta_id FROM gestao_caixas WHERE estabelecimento_id = @loja;", new { loja }, tx);
-            // Caixa aberto é o do dia em operação: pode ter aberto ontem e passar da meia-noite (não só o do calendário de hoje).
-            aberto = gaveta.HasValue && await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM gestao_caixa_dias
- WHERE estabelecimento_id = @loja AND fechado_em IS NULL AND (to_jsonb(gestao_caixa_dias)->>'envio_em') IS NULL);",
-                new { loja }, tx);
-        }
-        // Mais de um recebivel do mesmo subtipo: vale o primeiro criado (decisao registrada no relatorio da 6C1-A).
-        async Task<Guid?> Recebivel(string subtipo) => await c.ExecuteScalarAsync<Guid?>(@"SELECT id FROM gestao_contas
- WHERE estabelecimento_id = @loja AND tipo = 'recebivel' AND subtipo = @subtipo AND ativo ORDER BY criado_em, id LIMIT 1;",
-            new { loja, subtipo }, tx);
-        return (gaveta, aberto, await Recebivel("maquininha"), await Recebivel("ifood"), await Recebivel(SubtipoMotoboys), await Recebivel(SubtipoAdiantamentos), await Recebivel(SubtipoAConciliar));
-    }
 
     /// <summary>
     /// Cria a conta "Maquininha a conciliar" dentro da transação da venda, sob um savepoint (uma violação de CHECK aborta a transação inteira
@@ -383,13 +402,8 @@ SELECT a.id AS Id, EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabel
         }
     }
 
-    /// <summary>O pedido tem uma cobrança online paga (Mercado Pago: cardápio ou chat). Sem a tabela, falso.</summary>
-    private static async Task<bool> PagoPorIntencao(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int pedidoId) =>
-        await Existe(c, tx, "pagamento_intent") && await c.ExecuteScalarAsync<bool>(@"SELECT EXISTS (SELECT 1 FROM pagamento_intent
- WHERE id_estabelecimento = @loja AND pedido_id = @pedidoId AND status IN ('pago', 'estornado_parcial') AND valor_pago > 0);", new { loja, pedidoId }, tx);
-
     private static Task<bool> Existe(NpgsqlConnection c, NpgsqlTransaction tx, string tabela) =>
-        c.ExecuteScalarAsync<bool>("SELECT to_regclass(@tabela) IS NOT NULL;", new { tabela }, tx);
+        APIBack.Repository.SondaDeEsquema.TabelaAsync(c, tx, tabela).AsTask();
 
     private static string Rotulo(string modalidade) => modalidade switch
     {

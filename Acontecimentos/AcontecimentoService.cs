@@ -51,49 +51,38 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     private DateTimeOffset Agora => _relogio.GetUtcNow();
 
     public Task<AcontecimentoPublicado> Publicar(Guid loja, int? responsavelId, PublicarAcontecimentoRequest request, CancellationToken ct) =>
-        Escrever(loja, request?.ChaveIdempotencia, ct, async (c, tx, fuso) =>
-        {
-            var contas = await AcontecimentoSql.ContasInfo(c, tx, loja);
-            return AcontecimentoRegras.PlanejarPublicacao(request, responsavelId, contas, fuso, Agora);
-        });
+        Escrever(loja, request?.ChaveIdempotencia, ct, (_, _, fuso, p) =>
+            Task.FromResult(AcontecimentoRegras.PlanejarPublicacao(request, responsavelId, p.Contas, fuso, Agora)));
 
     public async Task<AcontecimentoPublicado> Publicar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
         PublicarAcontecimentoRequest request, CancellationToken ct)
     {
         var fuso = await FusoNaTransacao(c, tx, loja);
-        var (resultado, _) = await EscreverNaTransacao(c, tx, loja, request?.ChaveIdempotencia, fuso, async () =>
-            AcontecimentoRegras.PlanejarPublicacao(request, responsavelId, await AcontecimentoSql.ContasInfo(c, tx, loja), fuso, Agora),
-            avisarNoCommit: true);
+        var (resultado, _) = await EscreverNaTransacao(c, tx, loja, request?.ChaveIdempotencia, fuso, p =>
+            Task.FromResult(AcontecimentoRegras.PlanejarPublicacao(request, responsavelId, p.Contas, fuso, Agora)), avisarNoCommit: true);
         return resultado;
     }
 
     public Task<AcontecimentoPublicado> Estornar(Guid loja, int? responsavelId, Guid acontecimentoId, EstornoRequest request,
         CancellationToken ct) =>
-        Escrever(loja, request?.ChaveIdempotencia, ct, (c, tx, fuso) => PlanejarEstorno(c, tx, loja, responsavelId, acontecimentoId, request, fuso));
+        Escrever(loja, request?.ChaveIdempotencia, ct, (_, _, fuso, p) => Task.FromResult(PlanejarEstorno(p, responsavelId, request, fuso)),
+            estornar: acontecimentoId);
 
     public async Task<AcontecimentoPublicado> Estornar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
         Guid acontecimentoId, EstornoRequest request, CancellationToken ct)
     {
         var fuso = await FusoNaTransacao(c, tx, loja);
         var (resultado, _) = await EscreverNaTransacao(c, tx, loja, request?.ChaveIdempotencia, fuso,
-            () => PlanejarEstorno(c, tx, loja, responsavelId, acontecimentoId, request, fuso), avisarNoCommit: true);
+            p => Task.FromResult(PlanejarEstorno(p, responsavelId, request, fuso)), avisarNoCommit: true, estornar: acontecimentoId);
         return resultado;
     }
 
-    private async Task<AcontecimentoPlano> PlanejarEstorno(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
-        Guid acontecimentoId, EstornoRequest? request, TimeZoneInfo fuso)
-    {
-        await AcontecimentoSql.TravarAlvo(c, tx, loja, acontecimentoId);
-        var original = await AcontecimentoSql.Atual(c, tx, loja, acontecimentoId) ?? throw NaoEncontrado("Acontecimento");
-        return AcontecimentoRegras.PlanejarEstorno(original,
-            await AcontecimentoSql.LancamentosAtuais(c, tx, loja, acontecimentoId),
-            await AcontecimentoSql.MovimentosAtuais(c, tx, loja, acontecimentoId, null),
-            await AcontecimentoSql.LiquidacoesAtuais(c, tx, loja, acontecimentoId),
+    private AcontecimentoPlano PlanejarEstorno(AcontecimentoSql.Preparo p, int? responsavelId, EstornoRequest? request, TimeZoneInfo fuso) =>
+        AcontecimentoRegras.PlanejarEstorno(p.Alvo ?? throw NaoEncontrado("Acontecimento"), p.Lancamentos, p.Movimentos, p.Liquidacoes,
             request, responsavelId, fuso, Agora);
-    }
 
     public Task<AcontecimentoPublicado> Ajustar(Guid loja, int? responsavelId, AjusteRequest request, CancellationToken ct) =>
-        Escrever(loja, request?.ChaveIdempotencia, ct, async (c, tx, fuso) =>
+        Escrever(loja, request?.ChaveIdempotencia, ct, async (c, tx, fuso, _) =>
         {
             if (request is null || (request.LancamentoId.HasValue == request.MovimentoId.HasValue))
                 throw new GestaoException("CAMPO_INVALIDO", "Ajuste um lançamento ou um movimento de estoque.", 422);
@@ -118,29 +107,26 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
         });
 
     public Task<AcontecimentoPublicado> Liquidar(Guid loja, int? responsavelId, LiquidarRequest request, CancellationToken ct) =>
-        Escrever(loja, request?.ChaveIdempotencia, ct, (c, tx, fuso) => PlanejarLiquidacao(c, tx, loja, responsavelId, request, fuso));
+        Escrever(loja, request?.ChaveIdempotencia, ct, (_, _, fuso, p) => Task.FromResult(PlanejarLiquidacao(p, responsavelId, request, fuso)),
+            liquidar: request?.LancamentoId);
 
     public async Task<AcontecimentoPublicado> Liquidar(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
         LiquidarRequest request, CancellationToken ct)
     {
-        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
+        var fuso = await FusoNaTransacao(c, tx, loja);
         var (resultado, _) = await EscreverNaTransacao(c, tx, loja, request?.ChaveIdempotencia, fuso,
-            () => PlanejarLiquidacao(c, tx, loja, responsavelId, request, fuso), avisarNoCommit: true);
+            p => Task.FromResult(PlanejarLiquidacao(p, responsavelId, request, fuso)), avisarNoCommit: true, liquidar: request?.LancamentoId);
         return resultado;
     }
 
-    private async Task<AcontecimentoPlano> PlanejarLiquidacao(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int? responsavelId,
-        LiquidarRequest? request, TimeZoneInfo fuso)
+    private AcontecimentoPlano PlanejarLiquidacao(AcontecimentoSql.Preparo p, int? responsavelId, LiquidarRequest? request, TimeZoneInfo fuso)
     {
         if (request is null) throw new GestaoException("CAMPO_INVALIDO", "Envie o pagamento.", 422);
-        var linhas = await AcontecimentoSql.LancamentoECorrecoes(c, tx, loja, request.LancamentoId);
+        var linhas = p.Lancamentos;
+        var contas = p.Contas;
         var alvo = linhas.SingleOrDefault(l => l.Id == request.LancamentoId) ?? throw NaoEncontrado("Lançamento");
-        await AcontecimentoSql.TravarAlvo(c, tx, loja, alvo.AcontecimentoId);
-        linhas = await AcontecimentoSql.LancamentoECorrecoes(c, tx, loja, request.LancamentoId);
-        alvo = linhas.Single(l => l.Id == request.LancamentoId);
-        var contas = await AcontecimentoSql.ContasInfo(c, tx, loja);
         var conta = contas.GetValueOrDefault(request.ContaId) ?? throw NaoEncontrado("Conta");
-        var original = await AcontecimentoSql.Atual(c, tx, loja, alvo.AcontecimentoId) ?? throw NaoEncontrado("Acontecimento");
+        var original = p.Alvo ?? throw NaoEncontrado("Acontecimento");
         var correcoesDoAlvo = linhas.Where(l => l.CorrigeLancamentoId == alvo.Id).ToList();
         var contaDoAlvo = alvo.ContaId is { } contaAlvo ? contas.GetValueOrDefault(contaAlvo) : null;
         return request is LiquidarParcialRequest parcial
@@ -150,7 +136,7 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
 
     public Task<AcontecimentoPublicado> PagarFatura(Guid loja, int? responsavelId, Guid cartaoId, DateOnly faturaMes,
         LiquidarRequest request, CancellationToken ct) =>
-        Escrever(loja, request?.ChaveIdempotencia, ct, async (c, tx, fuso) =>
+        Escrever(loja, request?.ChaveIdempotencia, ct, async (c, tx, fuso, _) =>
         {
             await AcontecimentoSql.TravarAlvo(c, tx, loja, cartaoId);
             var contas = await AcontecimentoSql.ContasInfo(c, tx, loja);
@@ -172,7 +158,7 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
 
     public Task<AcontecimentoPublicado> FecharMes(Guid loja, int? responsavelId, DateOnly mes, FecharMesRequest request,
         CancellationToken ct) =>
-        Escrever(loja, request?.ChaveIdempotencia, ct, (_, _, fuso) =>
+        Escrever(loja, request?.ChaveIdempotencia, ct, (_, _, fuso, _) =>
             Task.FromResult(AcontecimentoRegras.PlanejarFechamento(mes, request, responsavelId, fuso, Agora)),
             async (c, tx, id) => await AcontecimentoSql.RegistrarFechamento(c, tx, loja, mes, id, responsavelId!.Value));
 
@@ -186,6 +172,8 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
         lock (_fusos) _fusos[loja] = fuso;
         return fuso;
     }
+
+    private static Task<string?> FusoTexto(NpgsqlConnection c, Guid loja) => AcontecimentoSql.Fuso(c, null, loja);
 
     public async Task<TimeZoneInfo> Fuso(Guid loja, CancellationToken ct)
     {
@@ -211,19 +199,19 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     public async Task<IReadOnlyList<AcontecimentoDto>> LinhaDoTempo(Guid loja, PeriodoFiltro filtro, CancellationToken ct)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        return await AcontecimentoSql.Acontecimentos(c, null, loja, null, Periodo(filtro), await AcontecimentoSql.Fuso(c, null, loja));
+        return await AcontecimentoSql.Acontecimentos(c, null, loja, null, Periodo(filtro), await FusoTexto(c, loja));
     }
 
     public async Task<IReadOnlyList<AcontecimentoDto>> Janela(Guid loja, DateTimeOffset de, DateTimeOffset ate, CancellationToken ct)
     {
         const int pagina = 500;
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        var fuso = await AcontecimentoSql.Fuso(c, null, loja);
+        // A janela é por instante: não usa o fuso (só o filtro por dia usa).
         var todos = new List<AcontecimentoDto>();
         while (true)
         {
             var lote = await AcontecimentoSql.Acontecimentos(c, null, loja, null,
-                new PeriodoFiltro { De = de, AteEm = ate, Limite = pagina, Deslocamento = todos.Count }, fuso);
+                new PeriodoFiltro { De = de, AteEm = ate, Limite = pagina, Deslocamento = todos.Count }, null);
             todos.AddRange(lote);
             if (lote.Count < pagina) return todos;
         }
@@ -232,13 +220,13 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     public async Task<IReadOnlyList<LancamentoDto>> Lancamentos(Guid loja, PeriodoFiltro filtro, CancellationToken ct)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        return await AcontecimentoSql.Lancamentos(c, loja, Periodo(filtro), await AcontecimentoSql.Fuso(c, null, loja));
+        return await AcontecimentoSql.Lancamentos(c, loja, Periodo(filtro), await FusoTexto(c, loja));
     }
 
     public async Task<IReadOnlyList<MovimentoDto>> Movimentos(Guid loja, PeriodoFiltro filtro, CancellationToken ct)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
-        return await AcontecimentoSql.Movimentos(c, loja, Periodo(filtro), await AcontecimentoSql.Fuso(c, null, loja));
+        return await AcontecimentoSql.Movimentos(c, loja, Periodo(filtro), await FusoTexto(c, loja));
     }
 
     public async Task<IReadOnlyList<ContaDto>> Contas(Guid loja, CancellationToken ct)
@@ -261,31 +249,29 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
     // ------------------------------------------------------------------ nucleo de escrita
 
     private async Task<AcontecimentoPublicado> Escrever(Guid loja, string? chave, CancellationToken ct,
-        Func<NpgsqlConnection, NpgsqlTransaction, TimeZoneInfo, Task<AcontecimentoPlano>> planejar,
-        Func<NpgsqlConnection, NpgsqlTransaction, Guid, Task>? depois = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, TimeZoneInfo, AcontecimentoSql.Preparo, Task<AcontecimentoPlano>> planejar,
+        Func<NpgsqlConnection, NpgsqlTransaction, Guid, Task>? depois = null, Guid? estornar = null, Guid? liquidar = null)
     {
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
-        var fuso = HorarioRegras.ResolverFuso(await AcontecimentoSql.Fuso(c, tx, loja));
-        var (resultado, novo) = await EscreverNaTransacao(c, tx, loja, chave, fuso, () => planejar(c, tx, fuso), depois);
+        var fuso = await FusoNaTransacao(c, tx, loja);
+        var (resultado, novo) = await EscreverNaTransacao(c, tx, loja, chave, fuso, p => planejar(c, tx, fuso, p), depois,
+            estornar: estornar, liquidar: liquidar);
         await tx.CommitAsync(ct);
         if (novo) await Notificar(loja, resultado.Acontecimento, ct);
         return resultado;
     }
 
     private static async Task<(AcontecimentoPublicado, bool Novo)> EscreverNaTransacao(NpgsqlConnection c, NpgsqlTransaction tx,
-        Guid loja, string? chave, TimeZoneInfo fuso, Func<Task<AcontecimentoPlano>> planejar,
-        Func<NpgsqlConnection, NpgsqlTransaction, Guid, Task>? depois = null, bool avisarNoCommit = false)
+        Guid loja, string? chave, TimeZoneInfo fuso, Func<AcontecimentoSql.Preparo, Task<AcontecimentoPlano>> planejar,
+        Func<NpgsqlConnection, NpgsqlTransaction, Guid, Task>? depois = null, bool avisarNoCommit = false, Guid? estornar = null, Guid? liquidar = null)
     {
         var chaveLimpa = chave?.Trim();
-        (Guid Id, string Hash)? existente = null;
-        if (!string.IsNullOrEmpty(chaveLimpa))
-        {
-            await AcontecimentoSql.TravarChave(c, tx, loja, chaveLimpa);
-            existente = await AcontecimentoSql.PorChave(c, tx, loja, chaveLimpa);
-        }
+        // Travas e leituras numa ida; gravação, aviso e releitura em outra. Eram 12 a 14 idas por acontecimento (prompt 30).
+        var preparo = await AcontecimentoSql.Preparar(c, tx, loja, string.IsNullOrEmpty(chaveLimpa) ? null : chaveLimpa, estornar, liquidar);
+        var existente = preparo.Existente;
         AcontecimentoPlano plano;
-        try { plano = await planejar(); }
+        try { plano = await planejar(preparo); }
         // Replay de uma correcao ja aplicada (ja estornado, valor ja igual, ja pago): o estado mudou, a chave nao.
         catch (GestaoException) when (existente is { } e) { return (await Replay(c, tx, loja, e.Id), false); }
         if (existente is { } gravado)
@@ -294,25 +280,16 @@ public sealed class AcontecimentosService(NpgsqlDataSource dataSource, IEnumerab
                 throw new GestaoException("IDEMPOTENCIA_CONFLITO", "Esta chave já foi usada com outro conteúdo.", 409);
             return (await Replay(c, tx, loja, gravado.Id), false);
         }
-        AcontecimentoRegras.ValidarMesesFechados(plano, await AcontecimentoSql.MesesFechados(c, tx, loja));
+        AcontecimentoRegras.ValidarMesesFechados(plano, preparo.MesesFechados);
 
-        Guid id;
-        try
-        {
-            await c.ExecuteAsync("SAVEPOINT gestao_escrita;", transaction: tx);
-            id = await AcontecimentoSql.Inserir(c, tx, loja, plano);
-            if (depois != null) await depois(c, tx, id);
-            // Transacao de outro modulo: o PostgreSQL so entrega no commit dela (rollback descarta). Replay nao chega aqui.
-            if (avisarNoCommit) await GestaoTempoReal.AvisarAcontecimentoNoCommit(c, tx, loja, id);
-            await c.ExecuteAsync("RELEASE SAVEPOINT gestao_escrita;", transaction: tx);
-        }
+        AcontecimentoDto dto;
+        try { dto = await AcontecimentoSql.Gravar(c, tx, loja, plano, avisarNoCommit, depois is null ? null : id => depois(c, tx, id)); }
         catch (PostgresException ex)
         {
             await c.ExecuteAsync("ROLLBACK TO SAVEPOINT gestao_escrita;", transaction: tx);
             throw Traduzir(ex);
         }
-        var dto = (await AcontecimentoSql.Acontecimentos(c, tx, loja, new[] { id }, null, null)).Single();
-        return (new AcontecimentoPublicado(id, false, dto), true);
+        return (new AcontecimentoPublicado(dto.Id, false, dto), true);
     }
 
     /// <summary>Mesma chave e mesmo conteudo: devolve o que ja foi gravado, sem gravar nada.</summary>
