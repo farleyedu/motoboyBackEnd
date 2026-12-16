@@ -47,6 +47,19 @@ public sealed class GestaoTestesController : GestaoControllerBase
     public Task<IActionResult> Apagar(string modulo, string caminho) =>
         Plataforma(() => _store.ApagarAsync(modulo, caminho, HttpContext.RequestAborted));
 
+    /// <summary>Baterias de teste que já acabaram (todas, ou as de um módulo).</summary>
+    [HttpGet("api/gestao/testes/baterias")]
+    public Task<IActionResult> ListarBaterias([FromQuery] string? modulo) => Plataforma(() =>
+    {
+        if (modulo is not null && !TesteResultadoRegras.IdValido(modulo)) throw new TesteResultadoException("Módulo inválido.");
+        return _store.ListarBateriasAsync(modulo, HttpContext.RequestAborted);
+    });
+
+    /// <summary>Encerra a bateria atual do módulo (todos os caminhos precisam ter passado) e abre outra, do zero.</summary>
+    [HttpPost("api/gestao/testes/baterias/{modulo}/nova")]
+    public Task<IActionResult> NovaBateria(string modulo, [FromBody] NovaBateriaRequest? body) =>
+        Plataforma(() => _store.NovaBateriaAsync(modulo, body?.Total ?? 0, CurrentUserId, HttpContext.RequestAborted));
+
     private async Task<IActionResult> Plataforma<T>(Func<Task<T>> acao)
     {
         if (!CurrentUserId.HasValue) return UnauthorizedResponse();

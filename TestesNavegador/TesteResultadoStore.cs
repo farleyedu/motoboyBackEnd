@@ -166,4 +166,56 @@ RETURNING {Colunas}
             "DELETE FROM teste_resultado WHERE modulo = @Modulo AND caminho = @Caminho",
             new { Modulo = modulo, Caminho = caminho }, cancellationToken: ct)) > 0;
     }
+
+    /// <summary>Baterias que já acabaram, da mais antiga para a mais nova (sem a cópia dos resultados).</summary>
+    public async Task<IReadOnlyList<TesteBateriaDto>> ListarBateriasAsync(string? modulo, CancellationToken ct)
+    {
+        await using var connection = await source.OpenConnectionAsync(ct);
+        var linhas = await connection.QueryAsync<BateriaLinha>(new CommandDefinition(
+            $"SELECT {ColunasBateria} FROM teste_bateria WHERE (@Modulo::text IS NULL OR modulo = @Modulo) ORDER BY modulo, numero",
+            new { Modulo = modulo }, cancellationToken: ct));
+        return linhas.Select(l => l.Dto()).ToList();
+    }
+
+    /// <summary>
+    /// Encerra a bateria atual do módulo (só se todos os caminhos passaram), guarda uma cópia dos resultados dela e volta o
+    /// módulo para "falta testar". O histórico fica; o ok do dono vai junto na cópia.
+    /// </summary>
+    public async Task<TesteBateriaDto> NovaBateriaAsync(string modulo, int totalDoPlano, int? usuario, CancellationToken ct)
+    {
+        if (!TesteResultadoRegras.IdValido(modulo)) throw new TesteResultadoException("Módulo inválido.");
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        // Dois cliques ao mesmo tempo: o segundo espera o primeiro e então vê o módulo vazio (e é recusado).
+        await connection.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtextextended(@Chave, 0))", new { Chave = $"teste_bateria:{modulo}" }, tx, cancellationToken: ct));
+        var vivos = (await connection.QueryAsync<Linha>(new CommandDefinition(
+            $"SELECT {Colunas} FROM teste_resultado WHERE modulo = @Modulo ORDER BY caminho FOR UPDATE",
+            new { Modulo = modulo }, tx, cancellationToken: ct))).ToList();
+        var motivo = TesteBateriaRegras.MotivoDeRecusa(totalDoPlano, vivos.Select(v => v.Situacao).ToList());
+        if (motivo is not null) throw new TesteResultadoException(motivo, 409);
+
+        var copia = JsonSerializer.Serialize(vivos.Select(v => v.Dto()).ToList(), new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var salva = await connection.QuerySingleAsync<BateriaLinha>(new CommandDefinition($"""
+INSERT INTO teste_bateria (modulo, numero, iniciada_em, encerrada_em, encerrada_por, total, com_ok, resultados)
+SELECT CAST(@Modulo AS text), COALESCE(MAX(numero), 0) + 1, MAX(encerrada_em), NOW(), CAST(@Usuario AS integer), CAST(@Total AS integer), CAST(@ComOk AS integer), CAST(@Resultados AS jsonb)
+  FROM teste_bateria WHERE modulo = @Modulo
+RETURNING {ColunasBateria}
+""", new { Modulo = modulo, Usuario = usuario, Total = vivos.Count, ComOk = vivos.Count(v => v.OkDoDonoEm is not null), Resultados = copia }, tx, cancellationToken: ct));
+        await connection.ExecuteAsync(new CommandDefinition("DELETE FROM teste_resultado WHERE modulo = @Modulo", new { Modulo = modulo }, tx, cancellationToken: ct));
+        await tx.CommitAsync(ct);
+        return salva.Dto();
+    }
+
+    private const string ColunasBateria = "modulo AS Modulo, numero AS Numero, iniciada_em AS IniciadaEm, encerrada_em AS EncerradaEm, total AS Total, com_ok AS ComOk";
+
+    private sealed class BateriaLinha
+    {
+        public string Modulo { get; set; } = "";
+        public int Numero { get; set; }
+        public DateTime? IniciadaEm { get; set; }
+        public DateTime EncerradaEm { get; set; }
+        public int Total { get; set; }
+        public int ComOk { get; set; }
+        public TesteBateriaDto Dto() => new() { Modulo = Modulo, Numero = Numero, IniciadaEm = Utc(IniciadaEm), EncerradaEm = Utc(EncerradaEm)!.Value, Total = Total, ComOk = ComOk };
+    }
 }

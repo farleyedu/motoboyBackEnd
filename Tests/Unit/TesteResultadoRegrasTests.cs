@@ -71,3 +71,30 @@ public sealed class TesteResultadoRegrasTests
     public void Ok_do_dono_vale_para_o_teste_que_ele_viu(string antes, string versaoAntes, string nova, string versaoNova, bool mantem) =>
         Assert.Equal(mantem, TesteResultadoRegras.MantemOk(antes, versaoAntes, nova, versaoNova));
 }
+
+/// <summary>Gestão > Testes: quando dá para abrir uma nova bateria de um módulo.</summary>
+public sealed class TesteBateriaRegrasTests
+{
+
+    [Fact]
+    public void Abre_quando_todos_os_caminhos_do_plano_passaram() =>
+        Assert.Null(TesteBateriaRegras.MotivoDeRecusa(3, new[] { "passou", "passou", "passou" }));
+
+    [Fact]
+    public void Recusa_quando_falta_caminho_sem_resultado() =>
+        Assert.Contains("Faltam 1", TesteBateriaRegras.MotivoDeRecusa(3, new[] { "passou", "passou" }));
+
+    [Theory]
+    [InlineData("defeito")]
+    [InlineData("testando")]
+    [InlineData("bloqueado")]
+    public void Recusa_quando_algum_nao_passou(string situacao) =>
+        Assert.Contains("1 caminho(s) ainda não passaram", TesteBateriaRegras.MotivoDeRecusa(2, new[] { "passou", situacao }));
+
+    [Fact]
+    public void Recusa_total_invalido_e_resultado_demais()
+    {
+        Assert.NotNull(TesteBateriaRegras.MotivoDeRecusa(0, Array.Empty<string>()));
+        Assert.NotNull(TesteBateriaRegras.MotivoDeRecusa(1, new[] { "passou", "passou" }));
+    }
+}
