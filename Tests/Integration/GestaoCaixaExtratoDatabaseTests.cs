@@ -111,6 +111,23 @@ INSERT INTO pedido(id, id_estabelecimento, status_pedido, value, nome_cliente, d
         Assert.Equal(("devolvido", -40m), (comDevolucao.Vendas.Single(v => v.PedidoId == 26).Situacao, comDevolucao.Vendas.Single(v => v.PedidoId == 26).Partes.Single(p => p.Tipo == "devolucao").Valor));
         var parcial = comDevolucao.Vendas.Single(v => v.PedidoId == 23);
         Assert.Equal(("devolvido_parte", 1, 2), (parcial.Situacao, parcial.Turno, parcial.Partes.Single(p => p.Tipo == "devolucao").Turno));
+        // Devolução não aponta a venda: o painel não tira do Vendido.
+        Assert.All((await caixa.CarregarDia(db.StoreId, hoje, default))!.FitaDoDia!.Where(l => l.Tipo == "canc"), l => Assert.Null(l.CorrigeVendaId));
+
+        // Desfazer um recebimento (Pix na maquininha) ou uma venda (dinheiro + Pix) aponta a linha de venda que desfez: sai do Vendido.
+        await caixa.Receber(db.StoreId, 7, P5Operador, new RecebimentoRequest("ext-r27", hoje, 27, FormaCaixa.Pix, 30m), default);
+        var antes = (await caixa.CarregarDia(db.StoreId, hoje, default))!.FitaDoDia!;
+        var recebido = antes.Single(l => l.Tipo == "venda" && l.PedidoId == 27);
+        var venda23 = antes.Where(l => l.Tipo == "venda" && l.PedidoId == 23).ToList();
+        await caixa.EstornarMovimento(db.StoreId, 7, P5Gerente, Guid.Parse(recebido.Id.Split(':')[0]), new EstornarMovimentoRequest("ext-x27", "lançado errado"), default);
+        await caixa.EstornarMovimento(db.StoreId, 7, P5Gerente, Guid.Parse(venda23[0].Id.Split(':')[0]), new EstornarMovimentoRequest("ext-x23", "lançado errado"), default);
+        var desfeitos = (await caixa.CarregarDia(db.StoreId, hoje, default))!.FitaDoDia!.Where(l => l.CorrigeVendaId is not null).ToList();
+        Assert.Equal(new[] { recebido.Id }.Concat(venda23.Select(v => v.Id)).OrderBy(x => x), desfeitos.Select(l => l.CorrigeVendaId!).OrderBy(x => x));
+        Assert.All(desfeitos, l => Assert.Equal(-antes.Single(v => v.Id == l.CorrigeVendaId).Valor, l.Valor));
+        var semOsDesfeitos = (await caixa.Extrato(db.StoreId, hoje, default))!;
+        Assert.Equal(Vendido(comDevolucao) - 14.50m, Vendido(semOsDesfeitos));
+        Assert.Equal("a_receber", semOsDesfeitos.Vendas.Single(v => v.PedidoId == 27).Situacao);
+        Assert.Equal(-5m, semOsDesfeitos.Vendas.Single(v => v.PedidoId == 23).Partes.Single().Valor);
 
         // Uma leitura por tela, sem ir pedido a pedido: o número não cresce com as vendas.
         Assert.True(idas <= 18, $"o extrato fez {idas} idas ao banco");

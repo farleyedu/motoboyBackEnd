@@ -332,7 +332,7 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
             if (!acesso.PodeLancar) throw new GestaoException("SEM_PERMISSAO", "Você não pode registrar no caixa.", 403);
             await livro.Estornar(loja, usuario, venda, new EstornoRequest
             {
-                ChaveIdempotencia = req.ChaveIdempotencia.Trim(), Motivo = Cortar($"Devolução: {motivo ?? "pedido devolvido"}", 300),
+                ChaveIdempotencia = req.ChaveIdempotencia.Trim(), Motivo = Cortar($"{PrefixoDaDevolucao}{motivo ?? "pedido devolvido"}", 300),
                 ConfirmacaoHumana = true,
             }, ct);
             return;
@@ -611,6 +611,10 @@ UPDATE gestao_caixa_dias SET fechado_por = @fechadoPor, fechado_em = @agora, fec
         // Com chave, o id do ajuste sai dela: o reenvio acha o mesmo ajuste. Sem chave (painel antigo), um id novo.
         var ajusteId = chave is null ? Guid.NewGuid() : CaixaRegras.IdDaChave($"ajuste:{loja}:{dia:yyyy-MM-dd}:{chave}");
         var hoje = await Hoje(loja, ct);
+        // A recontagem fala do dia do fechamento: entra no Financeiro com a data dele, para a quebra daquele dia já sair corrigida
+        // (antes caía no dia do ajuste e o dia do fechamento seguia com a quebra velha). Mês já fechado só aceita correção: aí fica hoje.
+        var mesesFechados = await livro.MesesFechados(loja, ct);
+        var dataDaRecontagem = CaixaRegras.DataDaRecontagem(dia, hoje, mesesFechados);
         // O fechamento nunca é reescrito: a diferença da recontagem vira mais sobra ou mais quebra, com motivo.
         await using var tx = await c.BeginTransactionAsync(ct);
         // Um ajuste por vez no mesmo dia: o segundo clique espera o primeiro e lê o contado já ajustado.
@@ -642,9 +646,9 @@ UPDATE gestao_caixa_dias SET fechado_por = @fechadoPor, fechado_em = @agora, fec
             Lancamentos = new()
             {
                 delta < 0
-                    ? Saida(Natureza.Despesa, -delta, contas.Cofre, hoje, "quebra_de_caixa", "Quebra de caixa (recontagem)")
-                    : new LancamentoRequest { Natureza = Natureza.Receita, Valor = delta, ContaId = contas.Cofre, DataPagamento = hoje,
-                        Categoria = "sobra_de_caixa", Descricao = "Sobra de caixa (recontagem)" },
+                    ? Recontagem(Saida(Natureza.Despesa, -delta, contas.Cofre, dataDaRecontagem, "quebra_de_caixa", "Quebra de caixa (recontagem)"))
+                    : Recontagem(new LancamentoRequest { Natureza = Natureza.Receita, Valor = delta, ContaId = contas.Cofre, DataPagamento = dataDaRecontagem,
+                        Categoria = "sobra_de_caixa", Descricao = "Sobra de caixa (recontagem)" }),
             },
         }, ct);
         await c.ExecuteAsync(@"
@@ -868,7 +872,8 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
                         var fv = FormaTrocada(LinhaDoLancamento(alvoOriginal, l),
                             FormaDigital(FormaDestino.Maquininha, formaV, partesV, Math.Abs(l.Valor), a.Descricao));
                         fita.Add(new LinhaFita($"{a.Id}:{l.Linha}", hora, tipoCorr, a.Descricao, fv, l.Valor, PedidoId: PedidoDaOrigem(alvoOriginal),
-                            Destino: FormaDestino.Maquininha, Canal: canalV, Pendencia: fv == FormaCaixa.Outro ? "forma_desconhecida" : null));
+                            Destino: FormaDestino.Maquininha, Canal: canalV, Pendencia: fv == FormaCaixa.Outro ? "forma_desconhecida" : null,
+                            CorrigeVendaId: LinhaDoLancamento(alvoOriginal, l)));
                     }
                 }
                 else if (alvoOriginal.Tipo == "pagamento" && FormaDoRecebimento(alvoOriginal) is { } formaP && FormaCaixa.Maquininha.Contains(formaP))
@@ -877,7 +882,8 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
                         fita.Add(new LinhaFita($"{a.Id}:q:{q.Id}", hora, tipoCorr, a.Descricao,
                             FormaTrocada($"{alvoOriginal.Id}:q:{q.CorrigeLiquidacaoId}", formaP), q.Valor,
                             PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pc) ? pc : null, Destino: FormaDestino.Maquininha,
-                            Canal: CanalDaLinha.Maquininha));
+                            Canal: CanalDaLinha.Maquininha,
+                            CorrigeVendaId: $"{alvoOriginal.Id}:q:{q.CorrigeLiquidacaoId}"));
                 }
             }
             var tipo = a.Tipo switch
@@ -894,12 +900,17 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
             var anula = a.Correcao == Correcao.Estorno && a.CorrigeId is { } anulado && porId.TryGetValue(anulado, out var doAnulado)
                 ? doAnulado.Tipo switch { TipoSuprimento => "sup", TipoSangria => "sang", TipoPagamento => "pag", TipoDevolucao => "canc", _ => null }
                 : null;
+            // Estorno/ajuste de uma venda em dinheiro: aponta a venda corrigida (o "Vendido" desconta). Devolução não aponta: o Vendido não muda.
+            var vendaCorrigida = a.Correcao is Correcao.Estorno or Correcao.Ajuste && a.CorrigeId is { } corrigida
+                && porId.TryGetValue(corrigida, out var daVenda) && daVenda.Tipo == "venda"
+                && a.Motivo?.StartsWith(PrefixoDaDevolucao, StringComparison.Ordinal) != true ? daVenda : null;
             foreach (var l in a.Lancamentos.Where(l => l.ContaId == gaveta))
                 fita.Add(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, tipo, a.Descricao, FormaCaixa.Dinheiro,
                     l.Sentido == Sentido.Entrada ? l.Valor : -l.Valor,
                     // Estorno de venda: o pedido é o da venda estornada. Os demais movimentos de gaveta não são de pedido.
                     PedidoId: a.Correcao == Correcao.Estorno && a.CorrigeId is { } orig && pedidoDaVenda.TryGetValue(orig, out var pe) ? pe : null,
-                    Destino: FormaDestino.Gaveta, Anula: anula, AnulaId: anula is null ? null : LinhaDoLancamento(porId[a.CorrigeId!.Value], l)), a));
+                    Destino: FormaDestino.Gaveta, Anula: anula, AnulaId: anula is null ? null : LinhaDoLancamento(porId[a.CorrigeId!.Value], l),
+                    CorrigeVendaId: vendaCorrigida is null ? null : LinhaDoLancamento(vendaCorrigida, l)), a));
             // Algo que estava a pagar (diária, compra) quitado com dinheiro da gaveta: o esperado já conta, a fita mostra.
             foreach (var q in a.Liquidacoes.Where(q => q.ContaId == gaveta))
             {
@@ -911,11 +922,17 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
                 fita.Add(Marca(new LinhaFita($"{a.Id}:q:{q.Id}", hora, q.CorrigeLiquidacaoId is null ? (entra ? "venda" : "pag") : "canc", a.Descricao,
                     FormaCaixa.Dinheiro, valor, PedidoId: pedidoDoLancamento.TryGetValue(q.LancamentoId, out var pq) ? pq : null,
                     Destino: FormaDestino.Gaveta, Anula: anulaPagamento ? "pag" : null,
-                    AnulaId: anulaPagamento && a.CorrigeId is { } pago ? $"{pago}:q:{q.CorrigeLiquidacaoId}" : null), a));
+                    AnulaId: anulaPagamento && a.CorrigeId is { } pago ? $"{pago}:q:{q.CorrigeLiquidacaoId}" : null,
+                    // Desfazer um recebimento em dinheiro: aponta a linha de venda que ele desfaz.
+                    CorrigeVendaId: entra && q.CorrigeLiquidacaoId is not null && a.CorrigeId is { } recebido ? $"{recebido}:q:{q.CorrigeLiquidacaoId}" : null), a));
             }
         }
         return fita;
     }
+
+    /// <summary>Motivo do estorno que a janela de Devolução grava ao devolver o pedido inteiro: distingue a devolução (o Vendido não muda)
+    /// de desfazer um recebimento lançado errado (sai do Vendido).</summary>
+    internal const string PrefixoDaDevolucao = "Devolução: ";
 
     /// <summary>A venda do pedido, em dinheiro na gaveta, com o mesmo valor: devolver tudo = estornar a venda.</summary>
     private async Task<Guid?> VendaParaEstornar(Guid loja, DateOnly dia, string? referencia, decimal valor, Guid gaveta, CancellationToken ct)
@@ -1024,6 +1041,12 @@ INSERT INTO gestao_caixas (estabelecimento_id, conta_gaveta_id, conta_cofre_id) 
         new LancamentoRequest { Natureza = Natureza.Transferencia, Sentido = Sentido.Saida, Valor = valor, ContaId = de, DataPagamento = dia, Descricao = descricao },
         new LancamentoRequest { Natureza = Natureza.Transferencia, Sentido = Sentido.Entrada, Valor = valor, ContaId = para, DataPagamento = dia, Descricao = descricao },
     };
+
+    private static LancamentoRequest Recontagem(LancamentoRequest l)
+    {
+        l.MesReferencia = AcontecimentoRegras.Mes(l.DataPagamento!.Value);
+        return l;
+    }
 
     private static LancamentoRequest Saida(string natureza, decimal valor, Guid conta, DateOnly dia, string categoria, string descricao) =>
         new() { Natureza = natureza, Valor = valor, ContaId = conta, DataPagamento = dia, Categoria = categoria, Descricao = descricao };

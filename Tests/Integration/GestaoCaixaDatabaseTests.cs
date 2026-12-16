@@ -142,6 +142,9 @@ INSERT INTO estabelecimentos VALUES (@loja, 'America/Sao_Paulo'); INSERT INTO us
             Assert.Equal("IDEMPOTENCIA_CONFLITO", (await Assert.ThrowsAsync<GestaoException>(() =>
                 caixa.AjustarFechamento(loja, 7, hoje, new AjustarFechamentoRequest(30, "outra coisa", "aj-1"), default))).Codigo);
             Assert.Equal(2m, await Scalar<decimal>(fonte, "SELECT sum(valor) FROM gestao_lancamentos WHERE categoria = 'sobra_de_caixa'"));
+            // A recontagem tem a data do fechamento (teste de 15/12: caía no dia do ajuste e o dia do fechamento seguia com a quebra velha).
+            Assert.Equal(hoje.ToDateTime(TimeOnly.MinValue), await Scalar<DateTime>(fonte,
+                "SELECT data_pagamento FROM gestao_lancamentos WHERE categoria = 'sobra_de_caixa'"));
             // Teste de 11/12 (regularizar-atrasado): a recontagem de um caixa fechado entra no cofre. A gaveta continua com o troco
             // que ficou, e o próximo caixa não espera R$ 2 que a fita dele não mostra.
             saldos = (await livro.Contas(loja, default)).ToDictionary(x => x.Nome, x => x.Saldo);

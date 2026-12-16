@@ -7,6 +7,22 @@ namespace APIBack.Tests.Unit;
 /// <summary>Contagem por cédula, diferença, troco que fica, movimentos de gaveta e justificativa.</summary>
 public class GestaoCaixaRegrasTests
 {
+    [Fact]
+    public void Recontagem_entra_no_dia_do_fechamento()
+    {
+        var fechamento = new DateOnly(2026, 12, 14);
+        var hoje = new DateOnly(2026, 12, 16);
+        Assert.Equal(fechamento, CaixaRegras.DataDaRecontagem(fechamento, hoje, Array.Empty<DateOnly>()));
+    }
+
+    [Fact]
+    public void Recontagem_de_mes_fechado_entra_hoje()
+    {
+        var fechamento = new DateOnly(2026, 11, 30);
+        var hoje = new DateOnly(2026, 12, 2);
+        Assert.Equal(hoje, CaixaRegras.DataDaRecontagem(fechamento, hoje, new[] { new DateOnly(2026, 11, 1) }));
+    }
+
     [Theory]
     [InlineData(64, 0, 64)] // nada recebido
     [InlineData(64, 20, 44)] // recebeu uma parte: o resto continua a receber

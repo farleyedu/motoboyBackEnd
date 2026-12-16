@@ -103,8 +103,16 @@ public sealed partial class CaixaService : IExtratoDoCaixa
             var id = pedido is { } p ? $"p{p}" : acontecimento.ToString();
             return grupos.TryGetValue(id, out var g) ? g : grupos[id] = new Grupo(id, pedido);
         }
-        foreach (var l in fita)
+        // Recebimento ou venda desfeita (estorno lançado por engano): a correção some e a venda fica com o que sobrou; toda desfeita sai.
+        // Devolução não aponta a venda (CorrigeVendaId nulo) e continua aparecendo como devolução.
+        var vendasNaFita = fita.Where(l => l.Tipo == "venda").Select(l => l.Id).ToHashSet();
+        var correcoesDaVenda = fita.Where(l => l.CorrigeVendaId is { } v && vendasNaFita.Contains(v))
+            .GroupBy(l => l.CorrigeVendaId!).ToDictionary(g => g.Key, g => g.Sum(l => l.Valor));
+        foreach (var linha in fita)
         {
+            if (linha.CorrigeVendaId is { } corrigida && vendasNaFita.Contains(corrigida)) continue;
+            var l = linha.Tipo == "venda" && correcoesDaVenda.TryGetValue(linha.Id, out var corr) ? linha with { Valor = CaixaRegras.R2(linha.Valor + corr) } : linha;
+            if (l.Tipo == "venda" && l.Valor <= 0) continue;
             var tipo = l.Tipo switch
             {
                 "venda" => ParteVenda,

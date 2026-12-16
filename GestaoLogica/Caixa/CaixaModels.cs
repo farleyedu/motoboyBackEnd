@@ -38,7 +38,10 @@ public sealed record LinhaFita(string Id, string Hora, string Tipo, string Descr
     // Estorno de um movimento de gaveta (sup, sang, pag, canc): o tipo da linha que ele desfaz. Não é devolução nem saída.
     string? Anula = null,
     // Id da linha que o estorno desfaz. Pode ser de um turno anterior do mesmo dia: aí ela não está na fita do turno, só na do dia.
-    string? AnulaId = null);
+    string? AnulaId = null,
+    // Estorno ou ajuste de uma venda (ou de um recebimento que entrou como venda): id da linha de venda corrigida. O "Vendido" soma
+    // a venda com as correções dela; devolução avulsa não tem este campo e não mexe no vendido.
+    string? CorrigeVendaId = null);
 
 /// <summary><c>Canal</c> de uma linha digital: maquininha física ou online (link/integração/Pix do chat), que não entra no esperado da maquininha.</summary>
 public static class CanalDaLinha

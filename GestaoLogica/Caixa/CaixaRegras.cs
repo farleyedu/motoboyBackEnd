@@ -218,6 +218,13 @@ public static class CaixaRegras
 
     public static decimal R2(decimal v) => Math.Round(v, 2, MidpointRounding.AwayFromZero);
 
+    /// <summary>
+    /// Data da sobra ou quebra da recontagem: o dia do fechamento, para a quebra daquele dia sair corrigida no Financeiro.
+    /// Se o mês do fechamento já foi fechado (só aceita estorno ou ajuste), cai no dia de hoje.
+    /// </summary>
+    public static DateOnly DataDaRecontagem(DateOnly diaDoFechamento, DateOnly hoje, IEnumerable<DateOnly> mesesFechados) =>
+        mesesFechados.Contains(new DateOnly(diaDoFechamento.Year, diaDoFechamento.Month, 1)) ? hoje : diaDoFechamento;
+
     /// <summary>O que ainda falta numa linha de venda: o valor líquido menos o que já entrou. Nunca negativo.</summary>
     public static decimal SaldoDaLinha(decimal liquido, decimal jaLiquidado) => Math.Max(0m, R2(liquido - jaLiquidado));
 
