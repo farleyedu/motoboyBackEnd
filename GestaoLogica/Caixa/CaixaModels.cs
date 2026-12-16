@@ -358,9 +358,11 @@ public sealed record ParteDoRecebimento(string? Forma, decimal Valor, decimal? V
 /// <summary>
 /// Venda de balcão pelo Caixa (6C5): vira pedido sem endereço. Dinheiro exige <c>ValorRecebido</c>. <c>Concluir</c> (padrão true): entregue
 /// e pago na hora; false: segue o fluxo da loja e, sem <c>Forma</c>, o cliente paga na retirada (a venda fica a receber).
+/// <c>Pagamentos</c> (2 a 4 partes, só com a venda entregue na hora): paga em mais de uma forma, no mesmo passo da venda de uma forma só.
 /// </summary>
 public sealed record VendaBalcaoRequest(string? ChaveIdempotencia, DateOnly Dia, List<APIBack.DTOs.Delivery.PedidoItemRequest>? Itens, string? Forma,
-    decimal? ValorRecebido, string? Cliente = null, string? Telefone = null, string? Observacao = null, bool? Concluir = null, string? Modalidade = null);
+    decimal? ValorRecebido, string? Cliente = null, string? Telefone = null, string? Observacao = null, bool? Concluir = null, string? Modalidade = null,
+    IReadOnlyList<ParteDoRecebimento>? Pagamentos = null);
 
 /// <param name="JaExistia">Reenvio com a mesma chave: o pedido e a venda já existiam (nada foi duplicado).</param>
 /// <param name="Status">Situação do pedido criado: "concluido" (entregue na hora) ou "pendente" (segue o fluxo).</param>

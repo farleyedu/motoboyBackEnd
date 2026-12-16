@@ -8,6 +8,7 @@ using APIBack.DTOs.Delivery;
 using APIBack.GestaoLogica.Caixa;
 using APIBack.Model.Delivery;
 using APIBack.Repository.Interface;
+using APIBack.Security;
 using APIBack.Service;
 using APIBack.Service.Interface;
 using Moq;
@@ -61,6 +62,50 @@ public class GestaoCaixaBalcaoTests
         // Nada de autoatribuição de motoboy no balcão.
         queue.Verify(q => q.AssignAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<int>()), Times.Never);
         queue.Verify(q => q.GetSettingsAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    /// <summary>Teste de 15/12, item 13: venda dividida se resolve no mesmo passo da venda de uma forma só, sem a rota de entrega do Delivery.</summary>
+    [Fact]
+    public async Task Venda_dividida_entrega_e_recebe_as_partes_no_proprio_caixa()
+    {
+        var (pedidos, queue) = Criar();
+        var hoje = new DateOnly(2026, 12, 15);
+        var caixa = new Mock<ICaixaService>();
+        RecebimentoRequest? recebido = null;
+        caixa.Setup(c => c.Receber(Loja, 7, It.IsAny<GestaoPapeis.Acesso>(), It.IsAny<RecebimentoRequest>(), It.IsAny<System.Threading.CancellationToken>()))
+            .Callback((Guid _, int _, GestaoPapeis.Acesso _, RecebimentoRequest r, System.Threading.CancellationToken _) => recebido = r)
+            .ReturnsAsync((CaixaDoDia)null!);
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        (http.Items["EstabelecimentoId"], http.Items["UserId"], http.Items["IsSuperAdmin"]) = (Loja, 7, true);
+        var controller = new APIBack.Controllers.GestaoCaixaController(caixa.Object, pedidos)
+        { ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = http } };
+        var partes = new[] { new ParteDoRecebimento(FormaCaixa.Dinheiro, 30m, 50m), new ParteDoRecebimento(FormaCaixa.Pix, 27.80m) };
+
+        var resposta = await controller.Balcao(new VendaBalcaoRequest("v9", hoje, new() { new PedidoItemRequest { ProdutoId = P1, Quantidade = 2 } }, null, null,
+            Pagamentos: partes), default);
+
+        Assert.Equal(200, Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(resposta).StatusCode);
+        queue.Verify(q => q.MarcarEntregueManualAsync(Loja, 7, 77, EncerramentoRules.OrigemBalcao, null), Times.Once);
+        Assert.Equal((77, "v9", 2), (recebido!.PedidoId, recebido.ChaveIdempotencia, recebido.Pagamentos!.Count));
+        // As duas rotas do Caixa usadas aqui valem em loja que ainda não começou a operar.
+        Assert.False(SituacaoComercialRules.OperacaoExigeInicio("/api/gestao/caixa/balcao", "POST"));
+    }
+
+    [Fact]
+    public async Task Venda_dividida_que_nao_fecha_a_conta_nao_cria_pedido()
+    {
+        var din = new ParteDoRecebimento(FormaCaixa.Dinheiro, 30m, 50m);
+        Assert.Equal((57.80m, 20m), BalcaoRegras.Partes(new[] { din, new ParteDoRecebimento(FormaCaixa.Pix, 27.80m) }, true));
+        Assert.Null(BalcaoRegras.Partes(null, true));
+        Assert.Throws<GestaoException>(() => BalcaoRegras.Partes(new[] { din }, true));
+        Assert.Throws<GestaoException>(() => BalcaoRegras.Partes(new[] { din, din }, true));
+        Assert.Throws<GestaoException>(() => BalcaoRegras.Partes(new[] { din, new ParteDoRecebimento(FormaCaixa.Pix, 0m) }, true));
+        Assert.Throws<GestaoException>(() => BalcaoRegras.Partes(new[] { din with { ValorRecebido = 10m }, new ParteDoRecebimento(FormaCaixa.Pix, 1m) }, true));
+        Assert.Throws<GestaoException>(() => BalcaoRegras.Partes(new[] { din, new ParteDoRecebimento(FormaCaixa.Pix, 1m) }, false));
+
+        var (service, queue) = Criar();
+        await Assert.ThrowsAsync<DeliveryDomainException>(() => service.CreateBalcaoAsync(Loja, 7, Venda(null) with { TipoPagamento = null, TotalEsperado = 50m }));
+        queue.Verify(q => q.CreatePedidoAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<ManualOrder>()), Times.Never);
     }
 
     [Fact]

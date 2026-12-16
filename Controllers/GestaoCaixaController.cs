@@ -227,7 +227,9 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         var chave = BalcaoRegras.Chave(r.ChaveIdempotencia);
         var concluir = r.Concluir ?? true;
         // Seguindo o fluxo, a forma pode ficar para a retirada: a venda fica a receber no Caixa quando o pedido for concluído.
-        var pagaDepois = !concluir && string.IsNullOrWhiteSpace(r.Forma);
+        // Dividida: nasce sem forma, é entregue e recebida em partes aqui mesmo, sem depender da rota de entrega do Delivery.
+        var dividida = BalcaoRegras.Partes(r.Pagamentos, concluir);
+        var pagaDepois = dividida != null || (!concluir && string.IsNullOrWhiteSpace(r.Forma));
         var tipoPagamento = pagaDepois ? null : BalcaoRegras.TipoPagamento(r.Forma);
         var recebido = pagaDepois ? null : BalcaoRegras.ValorRecebido(r.Forma!, r.ValorRecebido);
         // Venda nova não entra em caixa de expediente que já passou: antes de criar o pedido, o servidor recusa (CAIXA_ATRASADO).
@@ -237,10 +239,17 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         try
         {
             pedido = await pedidos.CreateBalcaoAsync(loja, usuario,
-                new PedidoBalcao(chave, r.Itens ?? new(), tipoPagamento, recebido, r.Cliente, r.Telefone, r.Observacao, concluir));
+                new PedidoBalcao(chave, r.Itens ?? new(), tipoPagamento, recebido, r.Cliente, r.Telefone, r.Observacao, concluir, dividida?.Soma));
         }
         catch (DeliveryDomainException ex) { throw new GestaoException(ex.Code, ex.Message, ex.StatusCode); }
         var total = pedido.Total ?? 0m;
+        // A mesma chave cobre o reenvio: pedido, entrega e partes que já existem não se repetem.
+        if (dividida is { } d)
+        {
+            var dia = await service.Receber(loja, usuario, acesso,
+                new RecebimentoRequest(chave, hoje, pedido.Id, null, 0m, r.Pagamentos), ct);
+            return new VendaBalcaoResposta(pedido.Id, total, d.Troco, pedido.JaExistia, dia, pedido.Status);
+        }
         // Pago agora e entregue depois: o dinheiro já entrou, então entra no livro agora. A venda nasce na conclusão.
         if (!concluir && tipoPagamento != null) await service.RegistrarAdiantamentoDoBalcao(loja, usuario, pedido.Id, r.Forma!.Trim(), total, hoje, ct);
         return new VendaBalcaoResposta(pedido.Id, total, recebido is { } v ? CaixaRegras.R2(v - total) : 0m, pedido.JaExistia,

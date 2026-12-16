@@ -292,4 +292,27 @@ public static class BalcaoRegras
             throw new GestaoException("CAMPO_INVALIDO", "Informe quanto recebeu em dinheiro (até 2 casas).", 422);
         return v;
     }
+
+    /// <summary>
+    /// Venda paga em mais de uma forma: confere as partes ANTES de criar o pedido, para uma divisão inválida nunca deixar pedido pela metade.
+    /// Nulo = venda de uma forma só. Devolve a soma (o total que a tela mostrou) e o troco da parte em dinheiro.
+    /// </summary>
+    public static (decimal Soma, decimal Troco)? Partes(IReadOnlyList<ParteDoRecebimento>? partes, bool concluir)
+    {
+        if (partes is not { Count: > 0 }) return null;
+        static GestaoException Invalido(string m) => new("CAMPO_INVALIDO", m, 422);
+        if (!concluir) throw Invalido("Dividir o pagamento vale só para a venda entregue na hora.");
+        if (partes.Count is < 2 or > 4 || partes.Select(p => p.Forma?.Trim()).Distinct().Count() != partes.Count)
+            throw Invalido("Uma parte por forma de pagamento (de 2 a 4).");
+        var troco = 0m;
+        foreach (var p in partes)
+        {
+            TipoPagamento(p.Forma);
+            if (p.Valor <= 0 || decimal.Round(p.Valor, 2) != p.Valor) throw Invalido("Cada parte: valor maior que zero, até 2 casas.");
+            if (p.Forma!.Trim() != FormaCaixa.Dinheiro || p.ValorRecebido is not { } recebido) continue;
+            if (recebido < p.Valor) throw Invalido($"Dinheiro: recebeu menos que a parte de R$ {p.Valor:N2}.");
+            troco = CaixaRegras.R2(recebido - p.Valor);
+        }
+        return (CaixaRegras.R2(partes.Sum(p => p.Valor)), troco);
+    }
 }

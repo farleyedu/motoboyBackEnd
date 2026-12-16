@@ -208,5 +208,5 @@ namespace APIBack.Service
     /// </summary>
     public sealed record PedidoBalcao(string Chave, System.Collections.Generic.IReadOnlyList<APIBack.DTOs.Delivery.PedidoItemRequest> Itens,
         string? TipoPagamento, decimal? ValorRecebido, string? NomeCliente = null, string? TelefoneCliente = null, string? Observacoes = null,
-        bool Concluir = true);
+        bool Concluir = true, decimal? TotalEsperado = null);
 }

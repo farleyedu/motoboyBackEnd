@@ -66,7 +66,7 @@ namespace APIBack.Service
                 if (radius > 0 && distance.Value > (double)radius)
                 {
                     Violation(ErrosOperacionais.OutOfDeliveryRange,
-                        $"Endereco fora do raio de entrega ({distance.Value:0.0} km, maximo {radius:0.0} km).",
+                        $"Endereço fora do raio de entrega ({APIBack.Service.Endereco.CoberturaRules.Km(distance.Value)} km, máximo {APIBack.Service.Endereco.CoberturaRules.Km(radius)} km).",
                         new Dictionary<string, object?> { ["raioKm"] = radius, ["distanciaKm"] = Math.Round(distance.Value, 1) });
                 }
                 else if (radius <= 0 && APIBack.Service.Endereco.CoberturaRules.ForaDaArea(null, zonas, distance))

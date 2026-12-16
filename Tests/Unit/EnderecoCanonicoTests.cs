@@ -312,6 +312,15 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
+        public void Fora_do_raio_mostra_os_quilometros_com_virgula()
+        {
+            var msg = CoberturaRules.Mensagem(new CoberturaResultado(CoberturaCodigo.ForaDoRaio, false, true, false, 544.1, 7m, null, 0m, false));
+            Assert.Contains("544,1 km", msg);
+            Assert.Contains("7,0 km", msg);
+            Assert.DoesNotContain("544.1", msg);
+        }
+
+        [Fact]
         public void Todo_codigo_de_cobertura_tem_mensagem_propria()
         {
             foreach (var codigo in new[]

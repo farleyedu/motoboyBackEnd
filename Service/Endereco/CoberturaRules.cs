@@ -80,13 +80,19 @@ namespace APIBack.Service.Endereco
             return new(codigo, codigo == CoberturaCodigo.DentroDaArea, fora, taxaCalculada, distancia, raio, zona?.Nome, taxa, gratis);
         }
 
+        private static readonly System.Globalization.CultureInfo PtBr = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
+
+        /// <summary>Distancia como se le em portugues: "544,1". O servidor roda em cultura neutra e escreveria com ponto.</summary>
+        public static string Km(double km) => km.ToString("0.0", PtBr);
+        public static string Km(decimal km) => km.ToString("0.0", PtBr);
+
         /// <summary>Mensagem para o usuario (portugues simples), uma por codigo.</summary>
         public static string Mensagem(CoberturaResultado r) => r.Codigo switch
         {
             CoberturaCodigo.DentroDaArea => "O endereço está dentro da área de entrega.",
             CoberturaCodigo.NaoSeAplica => "Retirada não tem área de entrega.",
             CoberturaCodigo.ForaDoRaio => r.DistanciaKm is { } d && r.RaioKm is { } k
-                ? $"O endereço está fora do raio de entrega ({d:0.0} km, máximo {k:0.0} km)."
+                ? $"O endereço está fora do raio de entrega ({Km(d)} km, máximo {Km(k)} km)."
                 : "O endereço está fora do raio de entrega.",
             CoberturaCodigo.ForaDasZonas => "O endereço está fora das zonas de entrega.",
             CoberturaCodigo.SemPonto => "Confirme o ponto do endereço no mapa para calcular a entrega.",

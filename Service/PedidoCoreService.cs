@@ -104,6 +104,9 @@ namespace APIBack.Service
             var total = priced.Subtotal;
             if (total <= 0 || total > OrderCoreRules.MaxMoney)
                 throw new DeliveryDomainException(422, "INVALID_ORDER", "Valor da venda inválido.");
+            // Pagamento dividido: as partes têm de cobrir o total de agora; se o preço mudou, recusa antes de criar o pedido.
+            if (balcao.TotalEsperado is { } esperado && esperado != total)
+                throw new DeliveryDomainException(422, "INVALID_ORDER", $"As partes somam R$ {esperado:N2}, mas a venda é de R$ {total:N2}. Confira os preços e divida de novo.");
             if (balcao.ValorRecebido is { } recebido && recebido < total)
                 throw new DeliveryDomainException(422, "INVALID_ORDER", $"Valor recebido menor que o total (R$ {total:N2}).");
 
