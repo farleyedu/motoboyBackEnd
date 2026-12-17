@@ -181,11 +181,11 @@ namespace APIBack.Tests.Unit
             {
                 d.TaxaEntregaFixa = 0; d.TaxaEntregaPorKm = 0; d.ZonasAtivas = 0; d.TempoPreparoMin = null; d.PedidoMinimo = null;
                 d.Categorias = 0; d.UrlLogo = null; d.Telefone = null; d.Cnpj = null; d.IfoodAutorizado = false; d.ImpressaoOnline = false;
-                d.Atendentes = 0; d.MotoboysVinculados = 0; d.RemuneracaoPadraoDefinida = false;
+                d.Atendentes = 0; d.MotoboysVinculados = 0;
             }), false, Agora);
 
             var avisos = p.Itens.Where(i => !i.Bloqueia && i.Status == "aviso").Select(i => i.Codigo).ToList();
-            foreach (var esperado in new[] { "taxa_entrega", "tempo_preparo", "pedido_minimo", "categorias_imagens", "marca", "contato", "cnpj", "ifood", "impressao", "equipe", "motoboys", "remuneracao_padrao" })
+            foreach (var esperado in new[] { "taxa_entrega", "tempo_preparo", "pedido_minimo", "categorias_imagens", "marca", "contato", "cnpj", "ifood", "impressao", "equipe", "motoboys" })
                 Assert.Contains(esperado, avisos);
             Assert.True(p.PodeComecarAOperar);
             Assert.Equal(100, p.Percentual);
@@ -197,7 +197,11 @@ namespace APIBack.Tests.Unit
             Assert.Equal("nao_se_aplica", Item(ProntidaoRegras.Avaliar(Pronta(d => d.Modulos = new[] { "DELIVERY" }), false, Agora), "remuneracao_padrao").Status);
             Assert.Equal("nao_se_aplica", Item(ProntidaoRegras.Avaliar(Pronta(d => d.Modulos = new[] { "REMUNERACAO" }), false, Agora), "remuneracao_padrao").Status);
             Assert.Equal("ok", Item(ProntidaoRegras.Avaliar(Pronta(d => { d.RemuneracaoPadraoDefinida = false; d.MotoboysVinculados = 2; d.MotoboysComPlano = 2; }), false, Agora), "remuneracao_padrao").Status);
-            Assert.Equal("aviso", Item(ProntidaoRegras.Avaliar(Pronta(d => { d.RemuneracaoPadraoDefinida = false; d.MotoboysVinculados = 2; d.MotoboysComPlano = 1; }), false, Agora), "remuneracao_padrao").Status);
+            // Rodada loja nova (#11): sem remuneração é pendência obrigatória, não só aviso; a loja não começa a operar sem ela.
+            var semRemuneracao = ProntidaoRegras.Avaliar(Pronta(d => { d.RemuneracaoPadraoDefinida = false; d.MotoboysVinculados = 2; d.MotoboysComPlano = 1; }), false, Agora);
+            Assert.Equal("pendente", Item(semRemuneracao, "remuneracao_padrao").Status);
+            Assert.True(Item(semRemuneracao, "remuneracao_padrao").Bloqueia);
+            Assert.False(semRemuneracao.PodeComecarAOperar);
             Assert.Equal("ok", Item(ProntidaoRegras.Avaliar(Pronta(d => { d.RemuneracaoPadraoDefinida = true; d.MotoboysVinculados = 0; }), false, Agora), "remuneracao_padrao").Status);
         }
 

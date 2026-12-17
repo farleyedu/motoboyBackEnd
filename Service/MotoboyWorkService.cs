@@ -7,28 +7,31 @@ namespace APIBack.Service;
 
 public sealed class MotoboyWorkService(NpgsqlDataSource source)
 {
+    private const string SqlPlanoProprio = """
+SELECT x.id,x.mode,x.rate,x.created_at_utc AS CreatedAtUtc
+ FROM (SELECT id,mode,rate,created_at_utc FROM delivery_rider_pay_plans WHERE estabelecimento_id=@Store AND motoboy_id=@Rider ORDER BY created_at_utc DESC,id DESC LIMIT 1) x
+ WHERE NOT EXISTS(SELECT 1 FROM delivery_rider_plan_resets r WHERE r.estabelecimento_id=@Store AND r.motoboy_id=@Rider AND r.created_at_utc>x.created_at_utc)
+""";
+    private const string SqlPlanoProprioAntigo = "SELECT id,mode,rate,created_at_utc AS CreatedAtUtc FROM delivery_rider_pay_plans WHERE estabelecimento_id=@Store AND motoboy_id=@Rider ORDER BY created_at_utc DESC,id DESC LIMIT 1";
+    private const string SqlPlanoPadrao = "SELECT id,mode,rate,created_at_utc AS CreatedAtUtc FROM delivery_rider_pay_plans WHERE estabelecimento_id=@Store AND motoboy_id IS NULL ORDER BY created_at_utc DESC,id DESC LIMIT 1";
     public static Task<bool> Available(NpgsqlConnection c, NpgsqlTransaction? tx = null, CancellationToken ct = default) =>
-        c.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('delivery_rider_work_entries') IS NOT NULL", transaction: tx, cancellationToken: ct));
+        APIBack.Repository.SondaDeEsquema.TabelaAsync(c, tx, "delivery_rider_work_entries", ct).AsTask();
     public static Task Lock(NpgsqlConnection c, NpgsqlTransaction tx, Guid store, int rider, CancellationToken ct = default) =>
         c.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtextextended(@Key,0))", new { Key = $"rider-work:{store}:{rider}" }, tx, cancellationToken: ct));
     /// <summary>Esquema do padrão da loja (20261026_01): sem ele só existe a regra individual, como antes.</summary>
     public static Task<bool> DefaultSchema(NpgsqlConnection c, NpgsqlTransaction? tx = null, CancellationToken ct = default) =>
-        c.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('delivery_rider_plan_resets') IS NOT NULL", transaction: tx, cancellationToken: ct));
+        APIBack.Repository.SondaDeEsquema.TabelaAsync(c, tx, "delivery_rider_plan_resets", ct).AsTask();
     /// <summary>
     /// Exceção individual ATIVA do motoboy: o plano mais recente dele, a não ser que "voltar ao padrão" seja posterior.
     /// Quem nunca teve exceção (ou voltou ao padrão) devolve nulo e segue o padrão da loja.
     /// </summary>
     public static async Task<RiderPayPlan?> Plan(NpgsqlConnection c, NpgsqlTransaction? tx, Guid store, int rider, CancellationToken ct = default) =>
         await DefaultSchema(c, tx, ct)
-            ? await c.QuerySingleOrDefaultAsync<RiderPayPlan>(new CommandDefinition("""
-SELECT x.id,x.mode,x.rate,x.created_at_utc AS CreatedAtUtc
- FROM (SELECT id,mode,rate,created_at_utc FROM delivery_rider_pay_plans WHERE estabelecimento_id=@Store AND motoboy_id=@Rider ORDER BY created_at_utc DESC,id DESC LIMIT 1) x
- WHERE NOT EXISTS(SELECT 1 FROM delivery_rider_plan_resets r WHERE r.estabelecimento_id=@Store AND r.motoboy_id=@Rider AND r.created_at_utc>x.created_at_utc)
-""",new { Store=store,Rider=rider },tx,cancellationToken:ct))
-            : await c.QuerySingleOrDefaultAsync<RiderPayPlan>(new CommandDefinition("SELECT id,mode,rate,created_at_utc AS CreatedAtUtc FROM delivery_rider_pay_plans WHERE estabelecimento_id=@Store AND motoboy_id=@Rider ORDER BY created_at_utc DESC,id DESC LIMIT 1",new { Store=store,Rider=rider },tx,cancellationToken:ct));
+            ? await c.QuerySingleOrDefaultAsync<RiderPayPlan>(new CommandDefinition(SqlPlanoProprio,new { Store=store,Rider=rider },tx,cancellationToken:ct))
+            : await c.QuerySingleOrDefaultAsync<RiderPayPlan>(new CommandDefinition(SqlPlanoProprioAntigo,new { Store=store,Rider=rider },tx,cancellationToken:ct));
     /// <summary>Padrão vigente da loja (plano mais recente sem motoboy). Nulo enquanto a loja não definiu o padrão.</summary>
     public static Task<RiderPayPlan?> DefaultPlan(NpgsqlConnection c, NpgsqlTransaction? tx, Guid store, CancellationToken ct = default) =>
-        c.QuerySingleOrDefaultAsync<RiderPayPlan>(new CommandDefinition("SELECT id,mode,rate,created_at_utc AS CreatedAtUtc FROM delivery_rider_pay_plans WHERE estabelecimento_id=@Store AND motoboy_id IS NULL ORDER BY created_at_utc DESC,id DESC LIMIT 1",new { Store=store },tx,cancellationToken:ct));
+        c.QuerySingleOrDefaultAsync<RiderPayPlan>(new CommandDefinition(SqlPlanoPadrao,new { Store=store },tx,cancellationToken:ct));
     /// <summary>Regra que vale para o motoboy: a exceção ativa dele; senão o padrão da loja. Source: "rider" | "default" | "none".</summary>
     public static async Task<(RiderPayPlan? Plan,string Source)> EffectivePlan(NpgsqlConnection c, NpgsqlTransaction? tx, Guid store, int rider, CancellationToken ct = default)
     {
@@ -39,6 +42,31 @@ SELECT x.id,x.mode,x.rate,x.created_at_utc AS CreatedAtUtc
     }
     public static Task LockDefault(NpgsqlConnection c, NpgsqlTransaction tx, Guid store, CancellationToken ct = default) =>
         c.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtextextended(@Key,0))", new { Key = $"rider-work-default:{store}" }, tx, cancellationToken: ct));
+    /// <summary>
+    /// A mesma trava e a mesma regra de <see cref="EffectivePlan"/> numa ida só, para a rota com vários pedidos. Nulo = sem esquema ou
+    /// sem remuneração definida: a entrega sai sem ganho registrado (P19).
+    /// </summary>
+    public static async Task<RiderPayPlan?> LockAndReadPlan(NpgsqlConnection c,NpgsqlTransaction tx,Guid store,int rider,CancellationToken ct=default)
+    {
+        if (!await Available(c,tx,ct)) return null;
+        var proprio=await DefaultSchema(c,tx,ct)?SqlPlanoProprio:SqlPlanoProprioAntigo;
+        await using var leitura=await c.QueryMultipleAsync(new CommandDefinition(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@Key,0))::text; "+proprio+"; "+SqlPlanoPadrao+";",
+            new { Key=$"rider-work:{store}:{rider}",Store=store,Rider=rider },tx,cancellationToken:ct));
+        await leitura.ReadAsync<string?>();
+        var own=await leitura.ReadSingleOrDefaultAsync<RiderPayPlan>();
+        var standard=await leitura.ReadSingleOrDefaultAsync<RiderPayPlan>();
+        return own??standard;
+    }
+    /// <summary>Cotação de um pedido; recusa quando o plano é por distância e o pedido não tem distância calculada.</summary>
+    public static RiderPayQuote QuoteOrThrow(RiderPayPlan plan,string? distanciaKm)
+    {
+        decimal? distance=decimal.TryParse(distanciaKm,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var km)?km:null;
+        var quote=RiderPayRules.Quote(plan,distance);
+        if (plan.Mode=="distance" && quote.Amount==null)
+            throw new DeliveryDomainException(422,"RIDER_DISTANCE_MISSING","A distância deste pedido não foi calculada. Corrija o pedido antes de oferecê-lo com remuneração por distância.");
+        return quote;
+    }
     public static async Task CaptureQuote(NpgsqlConnection c,NpgsqlTransaction tx,Guid store,int rider,int pedido,long stop,CancellationToken ct=default)
     {
         if (!await Available(c,tx,ct)) return;
@@ -49,10 +77,7 @@ SELECT x.id,x.mode,x.rate,x.created_at_utc AS CreatedAtUtc
         // "Aplicar a regra a pedidos antigos" precifica depois.
         if(plan==null) return;
         var raw=await c.ExecuteScalarAsync<string?>(new CommandDefinition("SELECT to_jsonb(p)->>'distancia_km' FROM pedido p WHERE id=@Pedido AND id_estabelecimento=@Store",new { Pedido=pedido,Store=store },tx,cancellationToken:ct));
-        decimal? distance=decimal.TryParse(raw,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var km)?km:null;
-        var quote=RiderPayRules.Quote(plan,distance);
-        if (plan.Mode=="distance" && quote.Amount==null)
-            throw new DeliveryDomainException(422,"RIDER_DISTANCE_MISSING","A distância deste pedido não foi calculada. Corrija o pedido antes de oferecê-lo com remuneração por distância.");
+        var quote=QuoteOrThrow(plan,raw);
         await c.ExecuteAsync(new CommandDefinition("INSERT INTO delivery_rider_quotes(stop_id,quote) VALUES(@Stop,CAST(@Quote AS jsonb))",new { Stop=stop,Quote=JsonSerializer.Serialize(quote) },tx,cancellationToken:ct));
     }
     public static async Task RecordDelivery(NpgsqlConnection c,NpgsqlTransaction tx,Guid store,int rider,long stop,int pedido,CancellationToken ct=default)

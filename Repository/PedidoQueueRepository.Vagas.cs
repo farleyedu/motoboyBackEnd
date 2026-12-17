@@ -23,7 +23,11 @@ public sealed partial class PedidoQueueRepository
         if (await PedidoIsentoDeCreditoAsync(connection, transaction, pedidoId)) return;
         var situacao = await TurnoEntregaStore.SincronizarAsync(connection, transaction, estabelecimentoId, TimeProvider.System);
         if (situacao == null) return;
-        var canonico = await TurnoEntregaStore.CanonicoAsync(connection, transaction, motoboyId);
+        ExigirCreditoLivre(situacao, await TurnoEntregaStore.CanonicoAsync(connection, transaction, motoboyId));
+    }
+
+    private static void ExigirCreditoLivre(SituacaoDoTurno situacao, int canonico)
+    {
         if (situacao.PodeReceber(canonico)) return;
         var reservados = situacao.Reservados.Count > 0 ? $" e {situacao.Reservados.Count} reservado(s)" : string.Empty;
         throw ErrosOperacionais.Excecao(ErrosOperacionais.VagasMotoboyEsgotadas,

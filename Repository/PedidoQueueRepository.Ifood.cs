@@ -7,7 +7,7 @@ namespace APIBack.Repository;
 public sealed partial class PedidoQueueRepository
 {
     private static Task<bool> HasIfoodRoutingAsync(NpgsqlConnection c, NpgsqlTransaction? tx) =>
-        c.ExecuteScalarAsync<bool>("SELECT to_regprocedure('ifood_delivery_blocked_code(uuid,integer,boolean)') IS NOT NULL", transaction: tx);
+        APIBack.Integrations.Ifood.Orders.IfoodSchemaProbe.BlockedCodeAsync(c, tx);
 
     private static async Task<string?> IfoodRoutingBlockAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid store, int pedido, bool departure)
     {

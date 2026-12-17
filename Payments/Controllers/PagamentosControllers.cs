@@ -33,6 +33,11 @@ namespace APIBack.Payments.Controllers
                 if (ex.Http >= 500) logger.LogWarning("[pag.api] ev=erro rota={Rota} codigo={Codigo}", Request.Path.Value, ex.Codigo);
                 return StatusCode(ex.Http, ApiResponse<object>.Fail(ex.Message, ex.Codigo, ex.Detalhes));
             }
+            catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                // O painel desistiu da chamada (troca de loja, saiu da tela): não é erro do servidor.
+                return StatusCode(499);
+            }
             catch (Exception ex)
             {
                 logger.LogError(ex, "[pag.api] ev=erro_inesperado rota={Rota}", Request.Path.Value);

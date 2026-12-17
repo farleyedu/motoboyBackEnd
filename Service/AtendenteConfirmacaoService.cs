@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using APIBack.DTOs.Atendimento;
 using APIBack.Repository.Interface;
 using Microsoft.Extensions.Logging;
 
@@ -44,8 +45,17 @@ namespace APIBack.Service
                 var reserved = await _rastreio.TryReserveAsync(pedidoId, NoticeTypes.ConfirmacaoAtendente);
                 if (!reserved.HasValue) return; // ja enviada para este pedido
 
-                var conversa = await _atendimento.AbrirConversaDoPedidoAsync(estabelecimentoId, pedidoId);
-                if (conversa.ConversaId == null)
+                ConversaDoPedidoDto? conversa;
+                try
+                {
+                    conversa = await _atendimento.AbrirConversaDoPedidoAsync(estabelecimentoId, pedidoId);
+                }
+                catch (DeliveryDomainException ex) when (ex.Code == "PEDIDO_SEM_TELEFONE")
+                {
+                    // Pedido sem telefone nao tem para quem avisar: e o esperado, nao um erro.
+                    conversa = null;
+                }
+                if (conversa?.ConversaId == null)
                 {
                     await _rastreio.MarkAsync(reserved.Value, NoticeStatuses.Ignored, "sem_telefone_valido", null);
                     return;

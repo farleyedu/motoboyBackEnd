@@ -237,9 +237,21 @@ namespace APIBack.Tests.Unit
             var store = CoreFixtures.Restaurant(fixedFee: 5m, perKm: 1.5m, lat: -18.90, lon: -48.27);
             var result = OrderCoreRules.Evaluate(store, 50m, -18.91, -48.27, Strict, null);
 
-            var expected = decimal.Round(5m + 1.5m * (decimal)result.DistanceKm!.Value, 2);
+            var expected = OrderCoreRules.ArredondarTaxa(5m + 1.5m * (decimal)result.DistanceKm!.Value);
             Assert.Equal(expected, result.DeliveryFee);
-            Assert.InRange(result.DeliveryFee, 6.5m, 7.1m);
+            Assert.InRange(result.DeliveryFee, 6.5m, 7.5m);
+            Assert.Equal(0m, result.DeliveryFee % 0.5m);
+        }
+
+        [Theory]
+        [InlineData(5.06, 5.50)]
+        [InlineData(5.00, 5.00)]
+        [InlineData(5.50, 5.50)]
+        [InlineData(5.51, 6.00)]
+        [InlineData(0.004, 0.00)]
+        public void TaxaPorKm_SobeParaMultiploDeCinquentaCentavos(double bruto, double esperado)
+        {
+            Assert.Equal((decimal)esperado, OrderCoreRules.ArredondarTaxa((decimal)bruto));
         }
 
         [Fact]

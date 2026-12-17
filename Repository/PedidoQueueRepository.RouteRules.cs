@@ -185,7 +185,15 @@ SELECT auto_confirmar_pedidos AS AutoConfirmar, autoatribuir_motoboy AS Autoatri
        retirada_tempo_preparo_min AS RetiradaTempoPreparoMin
   FROM delivery_settings WHERE estabelecimento_id = @EstabelecimentoId;",
                 new { EstabelecimentoId = estabelecimentoId });
-            if (row == null) return;
+            if (row == null)
+            {
+                // Loja que nunca salvou o Delivery: a retirada mostrada e a mesma que o cardapio e a cotacao usam
+                // (a do cardapio web, ligada por padrao), para as duas telas nao dizerem coisas diferentes.
+                settings.RetiradaBalcaoAtiva = await connection.ExecuteScalarAsync<bool?>(
+                    "SELECT aceita_retirada FROM cardapio_web_config WHERE id_estabelecimento = @EstabelecimentoId;",
+                    new { EstabelecimentoId = estabelecimentoId }) ?? true;
+                return;
+            }
             settings.AutoConfirmarPedidos = row.AutoConfirmar;
             settings.AutoatribuirMotoboy = row.AutoatribuirMotoboy;
             settings.BloquearPedidosForaHorario = row.BloquearForaHorario;
@@ -218,12 +226,14 @@ UPDATE delivery_settings
                 }, transaction);
         }
 
+        private const string SqlRouteState =
+            "SELECT route_state AS State, returning_since_utc AS Since FROM delivery_motoboy_route WHERE motoboy_id = @MotoboyId AND estabelecimento_id = @EstabelecimentoId;";
+
         private static async Task<(string State, DateTimeOffset? Since)> ReadRouteStateAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId, int motoboyId, bool rules, CancellationToken cancellationToken = default)
         {
             if (!rules) return (RouteStates.Idle, null);
-            var row = await connection.QuerySingleOrDefaultAsync<RouteStateRow>(new CommandDefinition(
-                "SELECT route_state AS State, returning_since_utc AS Since FROM delivery_motoboy_route WHERE motoboy_id = @MotoboyId AND estabelecimento_id = @EstabelecimentoId;",
+            var row = await connection.QuerySingleOrDefaultAsync<RouteStateRow>(new CommandDefinition(SqlRouteState,
                 new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId }, transaction, commandTimeout: 10, cancellationToken: cancellationToken));
             return row == null ? (RouteStates.Idle, null) : (row.State, row.Since);
         }

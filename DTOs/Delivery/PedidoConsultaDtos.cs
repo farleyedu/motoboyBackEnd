@@ -71,6 +71,8 @@ namespace APIBack.DTOs.Delivery
         public string? StatusPagamento { get; set; }
         public DateTime? PrevisaoEntrega { get; set; }
         public string? CodigoEntrega { get; set; }
+        /// <summary>Nome do cliente no cadastro (o pedido guarda o nome que veio nele). Diferente = o painel avisa.</summary>
+        public string? NomeNoCadastro { get; set; }
         public List<PedidoItemDto> Itens { get; set; } = new();
         /// <summary>Chat novo: quando a loja marcou pronto (pedido próprio); nulo sem marca ou sem a migração 20261221_01.</summary>
         public DateTimeOffset? ProntoEm { get; set; }

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using APIBack.Repository;
 using APIBack.Service;
 using Dapper;
 using Npgsql;
@@ -56,47 +57,68 @@ public static class TurnoEntregaStore
     }
 
     public static Task<bool> SchemaProntoAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken ct = default) =>
-        connection.ExecuteScalarAsync<bool>(new CommandDefinition(
-            "SELECT to_regclass('delivery_turno_entrega') IS NOT NULL AND to_regclass('delivery_turno_estado') IS NOT NULL AND to_regclass('delivery_turno_credito') IS NOT NULL;",
-            transaction: transaction, cancellationToken: ct));
+        SondaDeEsquema.TabelasAsync(connection, transaction, ct, "delivery_turno_entrega", "delivery_turno_estado", "delivery_turno_credito").AsTask();
 
     /// <summary>Traz os turnos da loja até agora, grava o que mudou e devolve a situação. Nulo = sem migração ou loja inexistente.</summary>
     public static async Task<SituacaoDoTurno?> SincronizarAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Guid estabelecimentoId, TimeProvider clock, CancellationToken ct = default)
     {
         if (!await SchemaProntoAsync(connection, transaction, ct)) return null;
-        var p = new { Id = estabelecimentoId };
         // Ordem fixa para não travar em círculo: primeiro a linha da loja (a mesma trava que uma chave estrangeira pediria
         // depois), só então o lock do turno.
-        await connection.ExecuteAsync(new CommandDefinition("SELECT 1 FROM estabelecimentos WHERE id = @Id FOR KEY SHARE;", p, transaction, cancellationToken: ct));
-        await connection.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtextextended(@Chave, 0));",
-            new { Chave = "turno-entrega:" + estabelecimentoId }, transaction, cancellationToken: ct));
+        await connection.ExecuteAsync(new CommandDefinition(
+            "SELECT 1 FROM estabelecimentos WHERE id = @Id FOR KEY SHARE; SELECT pg_advisory_xact_lock(hashtextextended(@Chave, 0));",
+            new { Id = estabelecimentoId, Chave = "turno-entrega:" + estabelecimentoId }, transaction, cancellationToken: ct));
         // O relógio é lido depois da trava: quem esperou na fila nunca volta no tempo.
         var agora = clock.GetUtcNow().ToUniversalTime();
 
-        var loja = await connection.QuerySingleOrDefaultAsync<LojaRow>(new CommandDefinition(
-            "SELECT to_jsonb(e)->>'timezone_iana' AS Fuso, " + MotoboyLimites.SqlContratados +
-            " AS Contratados FROM estabelecimentos e WHERE e.id = @Id;", p, transaction, cancellationToken: ct));
+        // Tudo o que a conta precisa vem numa ida só (o banco fica longe do servidor). Feriados e turnos por dia são lidos com folga e
+        // cortados aqui, porque o ponto de partida depende do estado salvo, que chega na mesma leitura.
+        var comHorario = await SondaDeEsquema.TabelasAsync(connection, transaction, ct, "estabelecimento_horario", "estabelecimento_horario_especial");
+        var limite = DateOnly.FromDateTime(agora.UtcDateTime - TurnoEntregaRegras.ReconstrucaoMaxima).AddDays(-4);
+        LojaRow? loja;
+        EstadoRow? salvo;
+        TurnoRow? turnoSalvo;
+        List<(string Dia, int Quantidade)> dias;
+        List<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)> semanal = new();
+        List<(string Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)> especiais = new();
+        await using (var leitura = await connection.QueryMultipleAsync(new CommandDefinition(
+            "SELECT to_jsonb(e)->>'timezone_iana' AS Fuso, " + MotoboyLimites.SqlContratados + @" AS Contratados FROM estabelecimentos e WHERE e.id = @Id;
+SELECT avaliado_em AS AvaliadoEm, aberta AS Aberta, fechada_desde AS FechadaDesde, turno_id AS TurnoId
+  FROM delivery_turno_estado WHERE estabelecimento_id = @Id;
+SELECT t.id AS Id, t.iniciado_em AS IniciadoEm, t.dia_local::text AS Dia, t.numero_no_dia AS NumeroNoDia, t.motivo AS Motivo
+  FROM delivery_turno_entrega t JOIN delivery_turno_estado s ON s.turno_id = t.id WHERE s.estabelecimento_id = @Id;
+SELECT dia_local::text AS Dia, COUNT(*)::int AS Quantidade FROM delivery_turno_entrega
+ WHERE estabelecimento_id = @Id AND dia_local >= @Limite::date GROUP BY dia_local;" + (comHorario ? @"
+SELECT dia_semana::int, fechado, abre_as, fecha_as FROM estabelecimento_horario WHERE estabelecimento_id = @Id;
+SELECT data::text, fechado, abre_as, fecha_as FROM estabelecimento_horario_especial
+ WHERE estabelecimento_id = @Id AND data BETWEEN @Limite::date AND @Ate::date;" : string.Empty),
+            new { Id = estabelecimentoId, Limite = Texto(limite), Ate = Texto(DateOnly.FromDateTime(agora.UtcDateTime).AddDays(3)) },
+            transaction, cancellationToken: ct)))
+        {
+            loja = await leitura.ReadSingleOrDefaultAsync<LojaRow>();
+            salvo = await leitura.ReadSingleOrDefaultAsync<EstadoRow>();
+            turnoSalvo = await leitura.ReadSingleOrDefaultAsync<TurnoRow>();
+            dias = (await leitura.ReadAsync<(string Dia, int Quantidade)>()).ToList();
+            if (comHorario)
+            {
+                semanal = (await leitura.ReadAsync<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>()).ToList();
+                especiais = (await leitura.ReadAsync<(string Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>()).ToList();
+            }
+        }
         if (loja == null) return null;
         var fuso = HorarioRegras.ResolverFuso(loja.Fuso);
 
-        var salvo = await connection.QuerySingleOrDefaultAsync<EstadoRow>(new CommandDefinition(@"
-SELECT avaliado_em AS AvaliadoEm, aberta AS Aberta, fechada_desde AS FechadaDesde, turno_id AS TurnoId
-  FROM delivery_turno_estado WHERE estabelecimento_id = @Id;", p, transaction, cancellationToken: ct));
-
         var desde = salvo == null ? agora - TurnoEntregaRegras.DuracaoMaximaAberta : Utc(salvo.AvaliadoEm);
         if (agora - desde > TurnoEntregaRegras.ReconstrucaoMaxima) desde = agora - TurnoEntregaRegras.ReconstrucaoMaxima;
-        var semana = await LerHorarioAsync(connection, transaction, estabelecimentoId,
-            DataLocal(desde, fuso).AddDays(-2), DataLocal(agora, fuso).AddDays(2), ct);
+        var semana = comHorario
+            ? MontarHorario(semanal, especiais, DataLocal(desde, fuso).AddDays(-2), DataLocal(agora, fuso).AddDays(2))
+            : null;
         var periodos = TurnoEntregaRegras.PeriodosAbertos(semana, fuso, desde, agora);
 
-        var porDia = (await connection.QueryAsync<(string Dia, int Quantidade)>(new CommandDefinition(@"
-SELECT dia_local::text AS Dia, COUNT(*)::int AS Quantidade FROM delivery_turno_entrega
- WHERE estabelecimento_id = @Id AND dia_local >= @De::date GROUP BY dia_local;",
-                new { Id = estabelecimentoId, De = Texto(TurnoEntregaRegras.DiaDoTurno(desde, fuso).AddDays(-1)) }, transaction, cancellationToken: ct)))
-            .ToDictionary(r => Data(r.Dia), r => r.Quantidade);
+        var primeiroDia = TurnoEntregaRegras.DiaDoTurno(desde, fuso).AddDays(-1);
+        var porDia = dias.Select(r => (Dia: Data(r.Dia), r.Quantidade)).Where(r => r.Dia >= primeiroDia).ToDictionary(r => r.Dia, r => r.Quantidade);
 
-        var turnoSalvo = salvo?.TurnoId is long idSalvo ? await LerTurnoAsync(connection, transaction, idSalvo, ct) : null;
         EstadoDosTurnos estado;
         if (salvo == null)
         {
@@ -136,35 +158,36 @@ UPDATE delivery_turno_credito c SET turno_id = @Turno
 DELETE FROM delivery_turno_credito WHERE estabelecimento_id = @Id AND turno_id IS NULL;",
                 new { Id = estabelecimentoId, Turno = primeiroNovo ?? turno.Id }, transaction, cancellationToken: ct));
 
-        var total = loja.Contratados;
-        if (turno != null)
-        {
-            // O total nunca diminui no meio do turno: redução, extra vencido ou retirado valem no próximo.
-            total = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-                "UPDATE delivery_turno_entrega SET total = GREATEST(total, @Total) WHERE id = @Turno RETURNING total;",
-                new { Turno = turno.Id, Total = loja.Contratados }, transaction, cancellationToken: ct));
-        }
-
-        await connection.ExecuteAsync(new CommandDefinition(@"
-INSERT INTO delivery_turno_estado (estabelecimento_id, turno_id, avaliado_em, aberta, fechada_desde)
-VALUES (@Id, @Turno, @Avaliado, @Aberta, @Fechada)
-ON CONFLICT (estabelecimento_id) DO UPDATE SET turno_id = EXCLUDED.turno_id, avaliado_em = EXCLUDED.avaliado_em,
-       aberta = EXCLUDED.aberta, fechada_desde = EXCLUDED.fechada_desde;",
-            new { Id = estabelecimentoId, Turno = turno?.Id, Avaliado = avanco.Estado.AvaliadoEm, Aberta = avanco.Estado.Aberta, Fechada = avanco.Estado.FechadaDesde },
-            transaction, cancellationToken: ct));
-
         var final = avanco.Estado with { Turno = turno };
         var previa = TurnoEntregaRegras.Previa(final, agora, fuso);
         var vigente = final.Aberta || !previa.NovoTurno ? turno : null;
-        if (vigente == null) total = loja.Contratados;
+        var comParadas = await SondaDeEsquema.TabelaAsync(connection, transaction, "delivery_route_stops", ct);
 
-        var gastos = (await connection.QueryAsync<int>(new CommandDefinition(
-                vigente == null
-                    ? "SELECT motoboy_id FROM delivery_turno_credito WHERE estabelecimento_id = @Id AND turno_id IS NULL;"
-                    : "SELECT motoboy_id FROM delivery_turno_credito WHERE turno_id = @Turno;",
-                new { Id = estabelecimentoId, Turno = vigente?.Id }, transaction, cancellationToken: ct)))
-            .ToHashSet();
-        var reservados = await LerReservadosAsync(connection, transaction, estabelecimentoId, ct);
+        // Grava o estado e lê gastos e reservados na mesma ida.
+        // O total nunca diminui no meio do turno: redução, extra vencido ou retirado valem no próximo.
+        int? totalDoTurno;
+        HashSet<int> gastos;
+        var reservados = new HashSet<int>();
+        await using (var leitura = await connection.QueryMultipleAsync(new CommandDefinition(@"
+UPDATE delivery_turno_entrega SET total = GREATEST(total, @Total) WHERE id = @Turno RETURNING total;
+INSERT INTO delivery_turno_estado (estabelecimento_id, turno_id, avaliado_em, aberta, fechada_desde)
+VALUES (@Id, @Turno, @Avaliado, @Aberta, @Fechada)
+ON CONFLICT (estabelecimento_id) DO UPDATE SET turno_id = EXCLUDED.turno_id, avaliado_em = EXCLUDED.avaliado_em,
+       aberta = EXCLUDED.aberta, fechada_desde = EXCLUDED.fechada_desde;
+" + (vigente == null
+                ? "SELECT motoboy_id FROM delivery_turno_credito WHERE estabelecimento_id = @Id AND turno_id IS NULL;"
+                : "SELECT motoboy_id FROM delivery_turno_credito WHERE turno_id = @Vigente;") + (comParadas ? SqlReservados : string.Empty),
+            new
+            {
+                Id = estabelecimentoId, Turno = turno?.Id, Vigente = vigente?.Id, Total = loja.Contratados,
+                Avaliado = avanco.Estado.AvaliadoEm, Aberta = avanco.Estado.Aberta, Fechada = avanco.Estado.FechadaDesde
+            }, transaction, cancellationToken: ct)))
+        {
+            totalDoTurno = await leitura.ReadSingleOrDefaultAsync<int?>();
+            gastos = (await leitura.ReadAsync<int>()).ToHashSet();
+            if (comParadas) reservados = (await leitura.ReadAsync<int>()).ToHashSet();
+        }
+        var total = vigente == null ? loja.Contratados : totalDoTurno ?? loja.Contratados;
         reservados.ExceptWith(gastos);
 
         return new SituacaoDoTurno(agora, final.Aberta, final.FechadaDesde, vigente, total, gastos, reservados, previa);
@@ -174,22 +197,14 @@ ON CONFLICT (estabelecimento_id) DO UPDATE SET turno_id = EXCLUDED.turno_id, ava
     /// Reservado = motoboy com pedido que ainda não saiu (sem coleta, ou oferta sem resposta). Pedido tirado dele antes
     /// de sair some daqui sozinho; o que já saiu foi gasto (ou pertence a um turno anterior). Simulador e teste não contam.
     /// </summary>
-    private static async Task<HashSet<int>> LerReservadosAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid estabelecimentoId, CancellationToken ct)
-    {
-        if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
-                "SELECT to_regclass('delivery_route_stops') IS NOT NULL;", transaction: transaction, cancellationToken: ct)))
-            return new HashSet<int>();
-        return (await connection.QueryAsync<int>(new CommandDefinition(@"
+    private const string SqlReservados = @"
 SELECT DISTINCT COALESCE(m.canonical_motoboy_id, m.id)
   FROM delivery_route_stops s
   JOIN motoboy m ON m.id = s.motoboy_id
   JOIN pedido p ON p.id = s.pedido_id
  WHERE s.estabelecimento_id = @Id AND s.stop_status IN ('assigned', 'en_route')
    AND (s.picked_up_at_utc IS NULL OR to_jsonb(s)->>'offered_at_utc' IS NOT NULL)
-   AND COALESCE(to_jsonb(p)->>'origem', '') NOT IN ('simulador', 'teste');",
-            new { Id = estabelecimentoId }, transaction, cancellationToken: ct))).ToHashSet();
-    }
+   AND COALESCE(to_jsonb(p)->>'origem', '') NOT IN ('simulador', 'teste');";
 
     /// <summary>Marca o crédito do motoboy como gasto no turno vigente (uma vez por motoboy).</summary>
     public static Task GravarGastoAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId,
@@ -206,33 +221,15 @@ ON CONFLICT DO NOTHING;",
             "SELECT COALESCE((SELECT COALESCE(canonical_motoboy_id, id) FROM motoboy WHERE id = @MotoboyId), @MotoboyId);",
             new { MotoboyId = motoboyId }, transaction, cancellationToken: ct));
 
-    private static async Task<HorarioSemana?> LerHorarioAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Guid id, DateOnly de, DateOnly ate, CancellationToken ct)
+    private static HorarioSemana MontarHorario(List<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)> semanal,
+        List<(string Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)> especiais, DateOnly de, DateOnly ate) => new()
     {
-        if (!await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
-                "SELECT to_regclass('estabelecimento_horario') IS NOT NULL AND to_regclass('estabelecimento_horario_especial') IS NOT NULL;",
-                transaction: transaction, cancellationToken: ct)))
-            return null;
-        var semanal = (await connection.QueryAsync<(int Dia, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>(new CommandDefinition(
-            "SELECT dia_semana::int, fechado, abre_as, fecha_as FROM estabelecimento_horario WHERE estabelecimento_id = @Id;",
-            new { Id = id }, transaction, cancellationToken: ct))).ToList();
-        var especiais = await connection.QueryAsync<(string Data, bool Fechado, TimeSpan? Abre, TimeSpan? Fecha)>(new CommandDefinition(@"
-SELECT data::text, fechado, abre_as, fecha_as FROM estabelecimento_horario_especial
- WHERE estabelecimento_id = @Id AND data BETWEEN @De::date AND @Ate::date;",
-            new { Id = id, De = Texto(de), Ate = Texto(ate) }, transaction, cancellationToken: ct));
-        return new HorarioSemana
-        {
-            TemSemanal = semanal.Count > 0,
-            // No banco 0 = segunda; DayOfWeek 0 = domingo.
-            Semanal = semanal.ToDictionary(r => (DayOfWeek)((r.Dia + 1) % 7), r => new HorarioDia(r.Fechado, r.Abre, r.Fecha)),
-            Especiais = especiais.ToDictionary(r => Data(r.Data), r => new HorarioDia(r.Fechado, r.Abre, r.Fecha))
-        };
-    }
-
-    private static Task<TurnoRow?> LerTurnoAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long id, CancellationToken ct) =>
-        connection.QuerySingleOrDefaultAsync<TurnoRow?>(new CommandDefinition(@"
-SELECT id AS Id, iniciado_em AS IniciadoEm, dia_local::text AS Dia, numero_no_dia AS NumeroNoDia, motivo AS Motivo
-  FROM delivery_turno_entrega WHERE id = @Id;", new { Id = id }, transaction, cancellationToken: ct));
+        TemSemanal = semanal.Count > 0,
+        // No banco 0 = segunda; DayOfWeek 0 = domingo.
+        Semanal = semanal.ToDictionary(r => (DayOfWeek)((r.Dia + 1) % 7), r => new HorarioDia(r.Fechado, r.Abre, r.Fecha)),
+        Especiais = especiais.Select(r => (Dia: Data(r.Data), Horario: new HorarioDia(r.Fechado, r.Abre, r.Fecha)))
+            .Where(r => r.Dia >= de && r.Dia <= ate).ToDictionary(r => r.Dia, r => r.Horario)
+    };
 
     private static TurnoEntrega ParaTurno(TurnoRow row) => new(row.Id, Utc(row.IniciadoEm), Data(row.Dia), row.NumeroNoDia, row.Motivo);
     private static DateTimeOffset Utc(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));

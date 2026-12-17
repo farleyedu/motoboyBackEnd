@@ -97,12 +97,12 @@ SELECT EXISTS (
        AND stop_status = 'assigned' AND offered_at_utc IS NOT NULL
        AND offer_id IS DISTINCT FROM @OfferId);",
                 new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId, OfferId = offerId }, transaction);
-            if (busy)
-            {
-                throw new DeliveryDomainException(409, "MOTOBOY_HAS_PENDING_OFFER",
-                    "O motoboy ainda nao respondeu a uma rota enviada antes. Espere ele aceitar ou recusar.");
-            }
+            if (busy) throw MotoboyComOfertaPendente();
         }
+
+        private static DeliveryDomainException MotoboyComOfertaPendente() =>
+            new(409, "MOTOBOY_HAS_PENDING_OFFER",
+                "O motoboy ainda nao respondeu a uma rota enviada antes. Espere ele aceitar ou recusar.");
 
         // ---- atribuicao em lote (rota) -----------------------------------------------------
 
@@ -110,31 +110,9 @@ SELECT EXISTS (
         /// Envia a rota inteira ao motoboy numa transacao so: ou todos os pedidos entram ou nenhum
         /// (antes eram uma chamada por pedido, e uma falha no meio deixava a rota pela metade).
         /// </summary>
-        public async Task<MotoboyQueueDto> AssignRouteAsync(
-            Guid estabelecimentoId, int actorUserId, int motoboyId, IReadOnlyList<int> pedidoIdsOrdenados)
-        {
-            await using var connection = await _dataSource.OpenConnectionAsync();
-            await using var transaction = await connection.BeginTransactionAsync();
-
-            var offerId = await NewOfferIdIfRequiredAsync(connection, transaction, estabelecimentoId);
-            foreach (var pedidoId in pedidoIdsOrdenados)
-            {
-                try
-                {
-                    await AssignCoreAsync(connection, transaction, estabelecimentoId, actorUserId, motoboyId, pedidoId, offerId);
-                }
-                catch (DeliveryDomainException ex)
-                {
-                    // Diz qual pedido barrou a rota; nada foi gravado (a transacao nao confirma).
-                    throw new DeliveryDomainException(ex.StatusCode, ex.Code, $"Pedido {pedidoId}: {ex.Message}");
-                }
-            }
-
-            var version = await GetVersionAsync(connection, transaction, estabelecimentoId, motoboyId);
-            var snapshot = await BuildSnapshotAsync(connection, transaction, estabelecimentoId, motoboyId, version);
-            await transaction.CommitAsync();
-            return snapshot;
-        }
+        public Task<MotoboyQueueDto> AssignRouteAsync(
+            Guid estabelecimentoId, int actorUserId, int motoboyId, IReadOnlyList<int> pedidoIdsOrdenados) =>
+            AtribuirAsync(estabelecimentoId, actorUserId, motoboyId, pedidoIdsOrdenados, dizerOPedido: true);
 
         // ---- aceitar / recusar a rota ------------------------------------------------------
 

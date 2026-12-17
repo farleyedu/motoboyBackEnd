@@ -225,6 +225,20 @@ FROM delivery_chat_reaction WHERE message_id=ANY(@Ids) GROUP BY message_id,react
  AND (thread_key='group' OR thread_key=@Store OR channel='private' AND (motoboy_id=@MotoboyId OR recipient_id=@MotoboyId)) ON CONFLICT DO NOTHING;",
             new { Id = id, Est = actor.EstablishmentId, Actor = actor.Key, Store = $"store:{actor.MotoboyId}", actor.MotoboyId });
     }
+    /// <summary>
+    /// Mensagem gravada pela rota antiga do atendimento (atalho, aviso da equipe, grupo): o app so escuta
+    /// 'delivery.chat.updated', entao ela precisa do mesmo aviso e do mesmo push da conversa nova.
+    /// </summary>
+    internal static async Task EmitLegacyMessageAsync(NpgsqlConnection db, NpgsqlTransaction tx, Guid estabelecimentoId,
+        string channel, long legacyId, int? threadMotoboyId, int? senderMotoboyId)
+    {
+        if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('delivery_chat_message') IS NOT NULL AND to_regclass('delivery_chat_push_outbox') IS NOT NULL;", transaction: tx)) return;
+        var mirrored = await db.QuerySingleOrDefaultAsync<(Guid Id, long Sequence)?>(
+            "SELECT id,sequence FROM delivery_chat_message WHERE channel=@Channel AND legacy_id=@LegacyId;", new { Channel = channel, LegacyId = legacyId }, tx);
+        if (mirrored is not { } message) return;
+        var thread = channel == "store" ? new ChatThread("store", $"store:{threadMotoboyId}", threadMotoboyId) : new ChatThread("group", "group", null);
+        await EmitAsync(db, tx, new ChatActor(estabelecimentoId, 0, senderMotoboyId), thread, message.Sequence, "message", message.Id);
+    }
     private static async Task EmitAsync(NpgsqlConnection db, NpgsqlTransaction tx, ChatActor actor, ChatThread thread, long version, string action, Guid? id)
     {
         // Conversas privadas nunca sao publicadas no grupo administrativo da loja.

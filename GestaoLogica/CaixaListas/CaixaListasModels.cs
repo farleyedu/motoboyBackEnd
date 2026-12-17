@@ -14,8 +14,7 @@ public static class GrupoLista
     {
         (Sangria, "cofre", "Cofre"), (Sangria, "deposito", "Depósito no banco"), (Sangria, "gerente", "Pagamento ao gerente"),
         (Suprimento, "troco", "Reforço de troco"), (Suprimento, "cofre", "Veio do cofre"),
-        (Pagamento, "gas", "Entregador de gás"), (Pagamento, "hortifruti", "Hortifruti (compra)"), (Pagamento, "diaria", "Diária de colaborador"),
-        (Pagamento, "frete", "Frete"),
+        // Pagamento em dinheiro nasce sem destinos prontos: cada loja cadastra os seus (ou escreve na hora).
         (Devolucao, "cancelado", "Pedido cancelado"), (Devolucao, "troco", "Troco errado"), (Devolucao, "faltando", "Item faltando"),
         (Fechamento, "troco", "Troco dado errado"), (Fechamento, "forma", "Pagamento lançado na forma errada"),
         (Fechamento, "devolucao", "Devolução sem registro"), (Fechamento, "nao_sei", "Não sei explicar"),

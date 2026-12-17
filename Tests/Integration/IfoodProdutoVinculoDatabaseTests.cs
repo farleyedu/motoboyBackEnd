@@ -29,10 +29,8 @@ public sealed partial class IfoodIntegrationSchemaDatabaseTests
         var db = await ImportDatabase();
         try
         {
-            // A fila de eventos (ClaimAsync) lê a situação comercial e os módulos da loja; o estabelecimentos de teste só tem o id.
+            // Situação comercial e módulos da loja já vêm da base (a fila de eventos lê os dois).
             await db.Execute("""
-CREATE TYPE modulo_enum AS ENUM ('IFOOD');
-ALTER TABLE estabelecimentos ADD COLUMN situacao_comercial text NOT NULL DEFAULT 'teste', ADD COLUMN modulos_ativos modulo_enum[];
 DROP TABLE cardapio_produto;
 """);
             await db.Migrate("20261001_01_cardapio_schema.sql");

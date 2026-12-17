@@ -163,6 +163,16 @@ SELECT p.id AS Id,
             var coverNameExpr = core ? "capa.ItemNome" : "NULL::text";
             var coverImageExpr = core ? "capa.ImagemUrl" : "NULL::text";
 
+            // Bloco 7: nome do cadastro do cliente (por cliente_id; sem ele, pelo telefone) para avisar quando o pedido veio com outro nome.
+            const string porTelefone = @"(SELECT cl.nome FROM clientes cl
+                 WHERE cl.id_estabelecimento = p.id_estabelecimento AND cl.ativo = TRUE
+                   AND length(regexp_replace(COALESCE(p.telefone_cliente::text, ''), '\D', '', 'g')) >= 10
+                   AND regexp_replace(cl.telefone_e164, '\D', '', 'g') IN (regexp_replace(p.telefone_cliente::text, '\D', '', 'g'), '55' || regexp_replace(p.telefone_cliente::text, '\D', '', 'g'))
+                 ORDER BY cl.data_criacao LIMIT 1)";
+            var nomeNoCadastroExpr = core
+                ? $"COALESCE((SELECT cl.nome FROM clientes cl WHERE cl.id = p.cliente_id), {porTelefone})::text"
+                : $"{porTelefone}::text";
+
             var row = await connection.QueryFirstOrDefaultAsync<DetalheRow>($@"
 SELECT p.id AS Id,
        COALESCE(p.status_pedido, 1) AS StatusPedido,
@@ -192,6 +202,7 @@ SELECT p.id AS Id,
        p.status_pagamento::text AS StatusPagamento,
        p.previsao_entrega::text AS PrevisaoEntregaRaw,
        p.codigo_entrega::text AS CodigoEntrega,
+       {nomeNoCadastroExpr} AS NomeNoCadastro,
        {coverNameExpr} AS CapaItemNome,
        {coverImageExpr} AS CapaImagemUrl
   FROM pedido p
@@ -232,6 +243,7 @@ SELECT i.id::text AS ItemId, i.produto_id AS ProdutoId, i.nome AS Nome, i.quanti
                 StatusPagamento = row.StatusPagamento,
                 PrevisaoEntrega = DeliveryRules.ParseStoredDateTime(row.PrevisaoEntregaRaw, anchor),
                 CodigoEntrega = row.CodigoEntrega,
+                NomeNoCadastro = string.IsNullOrWhiteSpace(row.NomeNoCadastro) ? null : row.NomeNoCadastro.Trim(),
                 Itens = itens
             };
             Fill(detail, row);
@@ -461,6 +473,7 @@ AND (il.display_number ILIKE @Like OR il.external_order_id::text ILIKE @Like OR 
             public string? StatusPagamento { get; set; }
             public string? PrevisaoEntregaRaw { get; set; }
             public string? CodigoEntrega { get; set; }
+            public string? NomeNoCadastro { get; set; }
         }
 
         internal sealed class ItemRow

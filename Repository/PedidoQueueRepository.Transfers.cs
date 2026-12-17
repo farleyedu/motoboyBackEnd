@@ -91,6 +91,18 @@ SELECT t.id AS Id,
         {
             await using var connection = await _dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
+            // Primeira vez que a loja salva o Delivery: a retirada continua como o cardapio ja oferecia, em vez de
+            // desligar sozinha pelo padrao da coluna.
+            if (request.RetiradaBalcaoAtiva == null
+                && await PedidoColumnTypes.HasOperacaoSchemaAsync(connection, transaction)
+                && !await connection.ExecuteScalarAsync<bool>(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_settings WHERE estabelecimento_id = @EstabelecimentoId);",
+                    new { EstabelecimentoId = estabelecimentoId }, transaction))
+            {
+                request.RetiradaBalcaoAtiva = await connection.ExecuteScalarAsync<bool?>(
+                    "SELECT aceita_retirada FROM cardapio_web_config WHERE id_estabelecimento = @EstabelecimentoId;",
+                    new { EstabelecimentoId = estabelecimentoId }, transaction) ?? true;
+            }
             await connection.ExecuteAsync(@"
 INSERT INTO delivery_settings (
     estabelecimento_id, transfer_policy, require_delivery_code, allow_motoboy_reorder,
@@ -205,10 +217,7 @@ SELECT order_window_pending::text AS Pendente,
         }
 
         /// <summary>Sem linha em delivery_settings valem os padroes (comportamento permissivo).</summary>
-        private static async Task<DeliverySettingsDto> GetSettingsInternalAsync(
-            NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId, CancellationToken cancellationToken = default)
-        {
-            var row = await connection.QuerySingleOrDefaultAsync<SettingsRow?>(new CommandDefinition(@"
+        private const string SqlSettings = @"
 SELECT transfer_policy AS TransferPolicy,
        COALESCE((to_jsonb(delivery_settings)->>'require_delivery_proof')::boolean,false) AS RequireDeliveryProof,
        require_delivery_code AS RequireDeliveryCode,
@@ -216,9 +225,19 @@ SELECT transfer_policy AS TransferPolicy,
        allow_motoboy_refuse AS AllowMotoboyRefuse,
        updated_at_utc AS UpdatedAtUtc
   FROM delivery_settings
- WHERE estabelecimento_id = @EstabelecimentoId;",
-                new { EstabelecimentoId = estabelecimentoId }, transaction, commandTimeout: 10, cancellationToken: cancellationToken));
+ WHERE estabelecimento_id = @EstabelecimentoId;
+";
 
+        private static async Task<DeliverySettingsDto> GetSettingsInternalAsync(
+            NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId, CancellationToken cancellationToken = default)
+        {
+            var row = await connection.QuerySingleOrDefaultAsync<SettingsRow?>(new CommandDefinition(SqlSettings,
+                new { EstabelecimentoId = estabelecimentoId }, transaction, commandTimeout: 10, cancellationToken: cancellationToken));
+            return MapSettings(estabelecimentoId, row);
+        }
+
+        private static DeliverySettingsDto MapSettings(Guid estabelecimentoId, SettingsRow? row)
+        {
             if (row == null)
             {
                 return new DeliverySettingsDto { EstabelecimentoId = estabelecimentoId, IsDefault = true };

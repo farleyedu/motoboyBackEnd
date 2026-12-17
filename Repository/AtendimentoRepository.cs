@@ -692,12 +692,13 @@ SELECT gm.id AS Id, gm.sender_type AS SenderType, gm.motoboy_id AS MotoboyId, m.
             try
             {
                 await using var connection = await _dataSource.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
                 if (motoboyId.HasValue)
                 {
                     var linked = await connection.ExecuteScalarAsync<bool>(@"
 SELECT EXISTS (SELECT 1 FROM motoboy_estabelecimento me
                 WHERE me.motoboy_id = @MotoboyId AND me.estabelecimento_id = @EstabelecimentoId AND me.ativo = TRUE);",
-                        new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId });
+                        new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId }, transaction);
                     if (!linked) throw new DeliveryDomainException(404, "MOTOBOY_NOT_FOUND", "Motoboy nao encontrado neste estabelecimento.");
                 }
 
@@ -711,7 +712,9 @@ SELECT inserted.id AS Id, inserted.sender_type AS SenderType, inserted.motoboy_i
        inserted.body AS Body, inserted.created_at_utc AS CreatedAtUtc
   FROM inserted
   LEFT JOIN motoboy m ON m.id = inserted.motoboy_id;",
-                    new { EstabelecimentoId = estabelecimentoId, SenderType = senderType, MotoboyId = motoboyId, SentByUserId = sentByUserId, Body = body });
+                    new { EstabelecimentoId = estabelecimentoId, SenderType = senderType, MotoboyId = motoboyId, SentByUserId = sentByUserId, Body = body }, transaction);
+                await CommunicationRepository.EmitLegacyMessageAsync(connection, transaction, estabelecimentoId, "group", row.Id, null, motoboyId);
+                await transaction.CommitAsync();
                 return ToGroupDto(row);
             }
             catch (PostgresException ex) when (IsMissingTable(ex))
@@ -760,6 +763,8 @@ SELECT s.session_id FROM motoboy_active_sessions s
    AND s.ended_at_utc IS NULL AND s.expires_at_utc > NOW() LIMIT 1;",
                     new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId }, transaction);
                 await EmitMessageEventAsync(connection, transaction, estabelecimentoId, row, sessionId);
+                await CommunicationRepository.EmitLegacyMessageAsync(connection, transaction, estabelecimentoId, "store", row.Id, motoboyId,
+                    direction == "motoboy" ? motoboyId : null);
                 await transaction.CommitAsync();
                 return ToDto(row);
             }

@@ -128,9 +128,17 @@ namespace APIBack.Service
             var perKm = settings.TaxaEntregaPorKm ?? 0m;
             if (perKm > 0 && distanceKm.HasValue)
             {
-                fee += perKm * (decimal)distanceKm.Value;
+                // Taxa por km vira valor de troco: sobe para o proximo multiplo de R$ 0,50 (5,06 -> 5,50).
+                return ArredondarTaxa(fee + perKm * (decimal)distanceKm.Value);
             }
             return decimal.Round(fee, 2);
+        }
+
+        /// <summary>Sobe para o proximo multiplo de R$ 0,50. Unico lugar onde a taxa calculada por km e arredondada.</summary>
+        public static decimal ArredondarTaxa(decimal valor)
+        {
+            var centavos = decimal.Round(valor, 2);
+            return Math.Ceiling(centavos * 2m) / 2m;
         }
 
         private static bool HasStorePosition(RestaurantSettingsDto settings) =>

@@ -112,97 +112,8 @@ SELECT m.id
             return ids.Count == 1 ? ids[0] : null;
         }
 
-        public async Task<MotoboyQueueDto> AssignAsync(Guid estabelecimentoId, int actorUserId, int motoboyId, int pedidoId)
-        {
-            await using var connection = await _dataSource.OpenConnectionAsync();
-            await using var transaction = await connection.BeginTransactionAsync();
-
-            var offerId = await NewOfferIdIfRequiredAsync(connection, transaction, estabelecimentoId);
-            await AssignCoreAsync(connection, transaction, estabelecimentoId, actorUserId, motoboyId, pedidoId, offerId);
-            var version = await GetVersionAsync(connection, transaction, estabelecimentoId, motoboyId);
-            var snapshot = await BuildSnapshotAsync(connection, transaction, estabelecimentoId, motoboyId, version);
-            await transaction.CommitAsync();
-            return snapshot;
-        }
-
-        /// <summary>
-        /// Atribui um pedido ao motoboy dentro da transacao de quem chama (sozinho ou em lote). Com
-        /// <paramref name="offerId"/> a parada entra como oferta, esperando o aceite do motoboy.
-        /// </summary>
-        private async Task AssignCoreAsync(
-            NpgsqlConnection connection, NpgsqlTransaction transaction,
-            Guid estabelecimentoId, int actorUserId, int motoboyId, int pedidoId, Guid? offerId)
-        {
-            // Leitura sem trava so para descobrir quais filas travar (regra 1).
-            var preview = await GetPedidoAsync(connection, transaction, estabelecimentoId, pedidoId, forUpdate: false)
-                ?? throw new DeliveryDomainException(404, "PEDIDO_NOT_FOUND", "Pedido nao encontrado neste estabelecimento.");
-            var previousOwner = preview.MotoboyResponsavel.HasValue && preview.MotoboyResponsavel != motoboyId
-                ? preview.MotoboyResponsavel
-                : null;
-            await LockQueuesAsync(connection, transaction, estabelecimentoId, motoboyId, previousOwner);
-            await EnsureStoreOperationalAsync(connection, transaction, estabelecimentoId);
-
-            var pedido = await GetPedidoAsync(connection, transaction, estabelecimentoId, pedidoId, forUpdate: true, allowIfoodRouting: true)
-                ?? throw new DeliveryDomainException(404, "PEDIDO_NOT_FOUND", "Pedido nao encontrado neste estabelecimento.");
-            var currentStatus = StatusPedidoExtensions.FromDbValue(pedido.StatusPedido) ?? StatusPedido.Pendente;
-
-            // A importação preserva Rascunho local; a elegibilidade remota já foi revalidada sob trava.
-            if (currentStatus == StatusPedido.Rascunho && await HasIfoodRoutingAsync(connection, transaction) &&
-                await connection.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM ifood_order_links WHERE pedido_id=@Pedido AND estabelecimento_id=@Store)", new { Pedido = pedidoId, Store = estabelecimentoId }, transaction))
-                currentStatus = StatusPedido.Pendente;
-
-            // Idempotencia: repetir a mesma atribuicao nao muda nada.
-            if ((currentStatus == StatusPedido.Atribuido || currentStatus == StatusPedido.EmRota || currentStatus == StatusPedido.AguardandoMotoboy)
-                && pedido.MotoboyResponsavel == motoboyId)
-            {
-                return;
-            }
-
-            // Retirada e entregue na loja: nao vai para motoboy (a modalidade foi gravada por quem criou o pedido; nula = desconhecida e passa).
-            if (await PedidoColumnTypes.HasModalidadeAsync(connection, transaction) && await connection.ExecuteScalarAsync<string?>(
-                    "SELECT modalidade FROM pedido WHERE id = @PedidoId AND id_estabelecimento = @EstabelecimentoId;",
-                    new { PedidoId = pedidoId, EstabelecimentoId = estabelecimentoId }, transaction) == APIBack.Model.Delivery.PedidoModalidade.Retirada)
-            {
-                throw new DeliveryDomainException(409, "PEDIDO_RETIRADA",
-                    "Pedido de retirada nao vai para motoboy: entregue ao cliente no balcao.");
-            }
-
-            if ((currentStatus == StatusPedido.Atribuido || currentStatus == StatusPedido.AguardandoMotoboy) && pedido.MotoboyResponsavel.HasValue)
-            {
-                // Pedido esperando a vez na fila de outro motoboy: o atendente pode move-lo.
-                // (Pedido em rota com outro motoboy usa transferencia, que trata a entrega atual.)
-                var oldMotoboyId = pedido.MotoboyResponsavel.Value;
-                if (previousOwner != oldMotoboyId)
-                {
-                    throw new DeliveryDomainException(409, "QUEUE_CHANGED",
-                        "A fila do pedido mudou durante a operacao. Recarregue e tente novamente.");
-                }
-
-                await connection.ExecuteAsync(
-                    "UPDATE delivery_route_stops SET stop_status = 'removed', removed_at_utc = NOW(), updated_at_utc = NOW() " +
-                    "WHERE pedido_id = @PedidoId AND estabelecimento_id = @EstabelecimentoId AND stop_status = 'assigned';",
-                    new { PedidoId = pedidoId, EstabelecimentoId = estabelecimentoId }, transaction);
-                await CancelPendingTransfersForPedidoAsync(connection, transaction, estabelecimentoId, pedidoId,
-                    "Pedido movido pelo atendente para outro motoboy.");
-                await RenumberActiveStopsAsync(connection, transaction, estabelecimentoId, oldMotoboyId);
-                var oldVersion = await BumpRouteVersionAsync(connection, transaction, estabelecimentoId, oldMotoboyId);
-                var oldSession = await GetSessionIdAsync(connection, transaction, oldMotoboyId, estabelecimentoId);
-                await EmitQueueEventAsync(connection, transaction, estabelecimentoId, oldMotoboyId, pedidoId, "removed", oldVersion, oldSession);
-                currentStatus = StatusPedido.Pendente;
-            }
-            else if (currentStatus != StatusPedido.Pendente)
-            {
-                throw new DeliveryDomainException(409, "PEDIDO_NOT_ASSIGNABLE",
-                    "Pedido em rota com outro motoboy nao pode ser reatribuido diretamente; use transferir, concluir ou cancelar.");
-            }
-
-            var eligibility = await EnsureEligibleAsync(connection, transaction, motoboyId, estabelecimentoId);
-            // Motoboy ocupado: ainda nao respondeu a uma rota enviada antes (outra oferta).
-            await EnsureNoOtherPendingOfferAsync(connection, transaction, estabelecimentoId, motoboyId, offerId);
-            var version = await AppendStopAsync(connection, transaction, estabelecimentoId, motoboyId, pedidoId, actorUserId,
-                pickedUpAtUtc: null, transferRequestId: null, offerId: offerId);
-            await EmitQueueEventAsync(connection, transaction, estabelecimentoId, motoboyId, pedidoId, offerId.HasValue ? "offered" : "assigned", version, eligibility.SessionId);
-        }
+        public Task<MotoboyQueueDto> AssignAsync(Guid estabelecimentoId, int actorUserId, int motoboyId, int pedidoId) =>
+            AtribuirAsync(estabelecimentoId, actorUserId, motoboyId, new[] { pedidoId }, dizerOPedido: false);
 
         public Task<MotoboyQueueDto> RemoveAsync(Guid estabelecimentoId, int actorUserId, int pedidoId) =>
             RemoveCoreAsync(estabelecimentoId, pedidoId, operatorRules: true);
@@ -640,26 +551,23 @@ RETURNING id;",
         internal static async Task<long> LockQueuesAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId, int motoboyId, int? otherMotoboyId = null)
         {
-            var ids = new List<int> { motoboyId };
-            if (otherMotoboyId.HasValue && otherMotoboyId.Value > 0 && otherMotoboyId.Value != motoboyId)
-            {
-                ids.Add(otherMotoboyId.Value);
-            }
-
-            long primaryVersion = 0;
-            foreach (var id in ids.OrderBy(x => x))
-            {
-                await connection.ExecuteAsync(
-                    "INSERT INTO delivery_motoboy_route (motoboy_id, estabelecimento_id, version, updated_at_utc) " +
-                    "VALUES (@MotoboyId, @EstabelecimentoId, 0, NOW()) ON CONFLICT (motoboy_id, estabelecimento_id) DO NOTHING;",
-                    new { MotoboyId = id, EstabelecimentoId = estabelecimentoId }, transaction);
-                var version = await connection.ExecuteScalarAsync<long>(
-                    "SELECT version FROM delivery_motoboy_route WHERE motoboy_id = @MotoboyId AND estabelecimento_id = @EstabelecimentoId FOR UPDATE;",
-                    new { MotoboyId = id, EstabelecimentoId = estabelecimentoId }, transaction);
-                if (id == motoboyId) primaryVersion = version;
-            }
-            return primaryVersion;
+            var ids = otherMotoboyId is > 0 && otherMotoboyId.Value != motoboyId
+                ? new[] { motoboyId, otherMotoboyId.Value }
+                : new[] { motoboyId };
+            var versoes = await connection.QueryAsync<(int Id, long Versao)>(SqlTravarFilas,
+                new { Filas = ids, EstabelecimentoId = estabelecimentoId }, transaction);
+            return versoes.First(v => v.Id == motoboyId).Versao;
         }
+
+        /// <summary>Cria o que falta e trava os cabecalhos sempre do menor para o maior motoboy_id (o ORDER BY e a regra contra deadlock).</summary>
+        private const string SqlTravarFilas = @"
+INSERT INTO delivery_motoboy_route (motoboy_id, estabelecimento_id, version, updated_at_utc)
+SELECT f, @EstabelecimentoId, 0, NOW() FROM unnest(@Filas::int[]) AS f ORDER BY f
+ON CONFLICT (motoboy_id, estabelecimento_id) DO NOTHING;
+SELECT motoboy_id AS Id, version AS Versao FROM delivery_motoboy_route
+ WHERE motoboy_id = ANY(@Filas::int[]) AND estabelecimento_id = @EstabelecimentoId
+ ORDER BY motoboy_id FOR UPDATE;
+";
 
         private static async Task<long> GetVersionAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId, int motoboyId, CancellationToken cancellationToken = default) =>
@@ -815,19 +723,20 @@ UPDATE delivery_route_stops s
         private static async Task EnsureStoreOperationalAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, Guid estabelecimentoId)
         {
-            var situacao = await connection.ExecuteScalarAsync<string?>(
+            ExigirLojaOperando(await connection.ExecuteScalarAsync<string?>(
                 "SELECT situacao_comercial FROM estabelecimentos WHERE id=@Id FOR UPDATE",
-                new { Id = estabelecimentoId }, transaction);
+                new { Id = estabelecimentoId }, transaction));
+        }
+
+        private static void ExigirLojaOperando(string? situacao)
+        {
             if (situacao is SituacoesComerciais.Bloqueado or SituacoesComerciais.Implantacao)
                 throw ErrosOperacionais.Excecao(
                     situacao == SituacoesComerciais.Bloqueado ? SituacaoComercialRules.CodigoBloqueado : SituacaoComercialRules.CodigoOperacaoNaoIniciada,
                     "A operacao desta loja nao esta disponivel.");
         }
 
-        private static async Task<EligibilityRow> GetEligibilityAsync(
-            NpgsqlConnection connection, NpgsqlTransaction transaction, int motoboyId, Guid estabelecimentoId, CancellationToken cancellationToken = default)
-        {
-            var row = await connection.QuerySingleOrDefaultAsync<EligibilityRow>(new CommandDefinition(@"
+        private const string SqlElegibilidade = @"
 SELECT
     EXISTS(
         SELECT 1 FROM motoboy alias
@@ -848,7 +757,13 @@ SELECT
     ) AS SessionId,
     EXISTS (SELECT 1 FROM motoboy_active_sessions s JOIN motoboy alias ON s.motoboy_id = alias.canonical_motoboy_id
              WHERE alias.id = @MotoboyId AND s.id_estabelecimento = @EstabelecimentoId AND s.ended_at_utc IS NULL
-               AND s.revoked_at IS NULL AND s.expires_at_utc > NOW() AND s.paused_at_utc IS NOT NULL) AS IsPaused;",
+               AND s.revoked_at IS NULL AND s.expires_at_utc > NOW() AND s.paused_at_utc IS NOT NULL) AS IsPaused;
+";
+
+        private static async Task<EligibilityRow> GetEligibilityAsync(
+            NpgsqlConnection connection, NpgsqlTransaction transaction, int motoboyId, Guid estabelecimentoId, CancellationToken cancellationToken = default)
+        {
+            var row = await connection.QuerySingleOrDefaultAsync<EligibilityRow>(new CommandDefinition(SqlElegibilidade,
                 new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId }, transaction, commandTimeout: 10, cancellationToken: cancellationToken));
             return row ?? new EligibilityRow();
         }
@@ -856,7 +771,11 @@ SELECT
         private static async Task<EligibilityRow> EnsureEligibleAsync(
             NpgsqlConnection connection, NpgsqlTransaction transaction, int motoboyId, Guid estabelecimentoId, bool receivingNew = true)
         {
-            var eligibility = await GetEligibilityAsync(connection, transaction, motoboyId, estabelecimentoId);
+            return ExigirElegivel(await GetEligibilityAsync(connection, transaction, motoboyId, estabelecimentoId), receivingNew);
+        }
+
+        private static EligibilityRow ExigirElegivel(EligibilityRow eligibility, bool receivingNew = true)
+        {
             if (receivingNew && eligibility.IsPaused) throw new DeliveryDomainException(409, "MOTOBOY_PAUSED", "Este motoboy pausou novos chamados.");
             if (!eligibility.HasLink)
             {
@@ -918,7 +837,15 @@ SELECT
             var offers = await PedidoColumnTypes.HasOfertaSchemaAsync(connection, transaction, cancellationToken);
             // Colunas legadas podem ser text/numeric/time: le como texto e converte com
             // seguranca, para um cadastro mal preenchido nao derrubar a fila inteira.
-            var rows = (await connection.QueryAsync<StopDetailRow>(new CommandDefinition($@"
+            var comGanhos = await MotoboyWorkService.Available(connection, transaction, cancellationToken);
+            List<StopDetailRow> rows;
+            DeliverySettingsDto settings;
+            EligibilityRow eligibility;
+            var prazoDaOferta = OfertaRotaRules.PrazoPadraoMinutos;
+            (string State, DateTimeOffset? Since) routeState = (RouteStates.Idle, null);
+            var quotes = new Dictionary<long, RiderPayQuote>();
+            // Uma ida so para tudo o que nao depende do iFood: esta foto fecha cada comando da fila e cada consulta do app.
+            await using (var leitura = await connection.QueryMultipleAsync(new CommandDefinition($@"
 SELECT s.id AS Id, s.pedido_id AS PedidoId, s.position AS Position, s.stop_status AS StopStatus,
        s.assigned_at_utc AS AssignedAtUtc, s.picked_up_at_utc AS PickedUpAtUtc, s.arrived_at_utc AS ArrivedAtUtc,
        p.nome_cliente::text AS NomeCliente,
@@ -947,25 +874,29 @@ SELECT s.id AS Id, s.pedido_id AS PedidoId, s.position AS Position, s.stop_statu
   FROM delivery_route_stops s
   JOIN pedido p ON p.id = s.pedido_id
  WHERE s.motoboy_id = @MotoboyId AND s.estabelecimento_id = @EstabelecimentoId AND s.stop_status IN {ActiveStatusesSql}
- ORDER BY s.position;",
-                new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId }, transaction, commandTimeout: 10, cancellationToken: cancellationToken))).ToList();
-
-            var settings = await GetSettingsInternalAsync(connection, transaction, estabelecimentoId, cancellationToken);
+ ORDER BY s.position;
+{SqlSettings}
+{SqlElegibilidade}
+{(offers ? "SELECT offer_timeout_minutes FROM delivery_settings WHERE estabelecimento_id = @EstabelecimentoId;" : string.Empty)}
+{(rules ? SqlRouteState : string.Empty)}
+{(comGanhos ? $"SELECT q.stop_id AS StopId, q.quote::text AS Quote FROM delivery_rider_quotes q JOIN delivery_route_stops s ON s.id = q.stop_id WHERE s.estabelecimento_id = @EstabelecimentoId AND s.motoboy_id = @MotoboyId AND s.stop_status IN {ActiveStatusesSql};" : string.Empty)}",
+                new { MotoboyId = motoboyId, EstabelecimentoId = estabelecimentoId }, transaction, commandTimeout: 10, cancellationToken: cancellationToken)))
+            {
+                rows = (await leitura.ReadAsync<StopDetailRow>()).ToList();
+                settings = MapSettings(estabelecimentoId, await leitura.ReadSingleOrDefaultAsync<SettingsRow?>());
+                eligibility = await leitura.ReadSingleOrDefaultAsync<EligibilityRow>() ?? new EligibilityRow();
+                if (offers) prazoDaOferta = await leitura.ReadSingleOrDefaultAsync<int?>() ?? prazoDaOferta;
+                if (rules && await leitura.ReadSingleOrDefaultAsync<RouteStateRow?>() is { } estado) routeState = (estado.State, estado.Since);
+                if (comGanhos)
+                    foreach (var (stopId, quote) in await leitura.ReadAsync<(long StopId, string Quote)>())
+                        quotes[stopId] = JsonSerializer.Deserialize<RiderPayQuote>(quote)!;
+            }
 
             // Identidade e pedido oficial saem do mesmo passe em lote; pedido que a normalização recusa vira "desatualizado"
             // e fica sem versão oficial, em vez de derrubar a fila.
             var view = await APIBack.Integrations.Ifood.Orders.IfoodOrderReadModel.QueueViewsAsync(connection, estabelecimentoId, rows.Select(r => r.PedidoId).ToArray(), transaction);
             var identities = view.Identities;
             var officialOrders = view.Officials;
-
-            var quotes = new Dictionary<long, RiderPayQuote>();
-            if (await MotoboyWorkService.Available(connection, transaction, cancellationToken))
-            {
-                var values = await connection.QueryAsync<(long StopId, string Quote)>(new CommandDefinition(
-                    "SELECT q.stop_id AS StopId,q.quote::text AS Quote FROM delivery_rider_quotes q JOIN delivery_route_stops s ON s.id=q.stop_id WHERE s.estabelecimento_id=@Store AND s.motoboy_id=@Rider AND s.stop_status IN ('assigned','en_route')",
-                    new { Store=estabelecimentoId,Rider=motoboyId },transaction,cancellationToken:cancellationToken));
-                foreach(var value in values) quotes[value.StopId]=JsonSerializer.Deserialize<RiderPayQuote>(value.Quote)!;
-            }
 
             RouteStopDto Map(StopDetailRow row) => new()
             {
@@ -1012,11 +943,10 @@ SELECT s.id AS Id, s.pedido_id AS PedidoId, s.position AS Position, s.stop_statu
                 ? null
                 : OfertaRotaRules.BuildOffer(
                     offeredRows.Select(Map).ToList(), offeredRows[0].OfferId, offeredRows.Min(r => r.OfferedAtUtc),
-                    (await ReadOfferSettingsAsync(connection, transaction, estabelecimentoId, cancellationToken)).Minutes);
-            var routeState = await ReadRouteStateAsync(connection, transaction, estabelecimentoId, motoboyId, rules, cancellationToken);
+                    prazoDaOferta);
             return new MotoboyQueueDto
             {
-                Paused = (await GetEligibilityAsync(connection, transaction, motoboyId, estabelecimentoId, cancellationToken)).IsPaused,
+                Paused = eligibility.IsPaused,
                 RouteState = routeState.State,
                 ReturningSinceUtc = routeState.Since,
                 MotoboyId = motoboyId,
@@ -1046,7 +976,13 @@ SELECT s.id AS Id, s.pedido_id AS PedidoId, s.position AS Position, s.stop_statu
             long version,
             Guid? sessionId)
         {
-            var payload = JsonSerializer.Serialize(new
+            await InsertOutboxAsync(connection, transaction, DeliveryRealtimeEvents.DeliveryQueueUpdated,
+                estabelecimentoId, motoboyId, version, QueueEventPayload(estabelecimentoId, motoboyId, pedidoId, action, version),
+                sessionId.HasValue ? new[] { sessionId.Value } : Array.Empty<Guid>());
+        }
+
+        private static string QueueEventPayload(Guid estabelecimentoId, int motoboyId, int? pedidoId, string action, long version) =>
+            JsonSerializer.Serialize(new
             {
                 schemaVersion = 2,
                 eventId = Guid.NewGuid(),
@@ -1057,10 +993,6 @@ SELECT s.id AS Id, s.pedido_id AS PedidoId, s.position AS Position, s.stop_statu
                 version,
                 occurredAtUtc = DateTimeOffset.UtcNow
             });
-
-            await InsertOutboxAsync(connection, transaction, DeliveryRealtimeEvents.DeliveryQueueUpdated,
-                estabelecimentoId, motoboyId, version, payload, sessionId.HasValue ? new[] { sessionId.Value } : Array.Empty<Guid>());
-        }
 
         private static async Task InsertOutboxAsync(
             NpgsqlConnection connection,
@@ -1075,26 +1007,22 @@ SELECT s.id AS Id, s.pedido_id AS PedidoId, s.position AS Position, s.stop_statu
             var targets = new List<string> { DeliveryRealtimeEvents.EstablishmentGroup(estabelecimentoId) };
             targets.AddRange(sessionIds.Distinct().Select(DeliveryRealtimeEvents.SessionGroup));
 
-            foreach (var target in targets)
-            {
-                await connection.ExecuteAsync(@"
+            await connection.ExecuteAsync(@"
 INSERT INTO delivery_realtime_outbox (
     event_id, event_name, target_group, estabelecimento_id, motoboy_id,
     session_id, session_epoch, aggregate_version, payload, occurred_at_utc)
-VALUES (
-    @EventId, @EventName, @TargetGroup, @EstabelecimentoId, @MotoboyId,
-    NULL, NULL, @AggregateVersion, @Payload::jsonb, NOW());",
-                    new
-                    {
-                        EventId = Guid.NewGuid(),
-                        EventName = eventName,
-                        TargetGroup = target,
-                        EstabelecimentoId = estabelecimentoId,
-                        MotoboyId = motoboyId,
-                        AggregateVersion = aggregateVersion,
-                        Payload = payload
-                    }, transaction);
-            }
+SELECT v.event_id, @EventName, v.target_group, @EstabelecimentoId, @MotoboyId, NULL, NULL, @AggregateVersion, @Payload::jsonb, NOW()
+  FROM unnest(@EventIds::uuid[], @Targets::text[]) AS v(event_id, target_group);",
+                new
+                {
+                    EventIds = targets.Select(_ => Guid.NewGuid()).ToArray(),
+                    Targets = targets.ToArray(),
+                    EventName = eventName,
+                    EstabelecimentoId = estabelecimentoId,
+                    MotoboyId = motoboyId,
+                    AggregateVersion = aggregateVersion,
+                    Payload = payload
+                }, transaction);
         }
     }
 }

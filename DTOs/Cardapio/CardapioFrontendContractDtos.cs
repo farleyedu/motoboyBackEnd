@@ -211,6 +211,8 @@ namespace APIBack.DTOs.Cardapio
         public decimal? TaxaEntregaFixa { get; set; }
         /// <summary>Pedido a partir deste subtotal tem entrega gratis; nulo sem a regra.</summary>
         public decimal? EntregaGratisAcimaDe { get; set; }
+        /// <summary>Pedido minimo da loja (soma dos itens, sem a entrega); nulo quando nao ha.</summary>
+        public decimal? PedidoMinimo { get; set; }
         public decimal ServiceFeeValue { get; set; }
         public bool AceitaEntrega { get; set; }
         public bool AceitaRetirada { get; set; }

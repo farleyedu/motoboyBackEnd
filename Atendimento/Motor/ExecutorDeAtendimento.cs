@@ -79,9 +79,12 @@ namespace APIBack.Atendimento.Motor
             var salva = _execucoes != null && mensagem.WaChave != null ? await _execucoes.ObterAsync(mensagem.WaChave) : null;
             if (salva?.Concluida == true) return;
             var estado = await _estados.ObterAsync(mensagem.ConversaId);
+            // Sem estado salvo o robô nunca respondeu esta conversa: a 1ª mensagem pode ter chegado com a loja em implantação,
+            // bloqueada, em modo humano ou com a empresa pausada e ficou só gravada. A saudação da loja não pode se perder.
+            var primeira = mensagem.PrimeiraMensagem || estado == null;
             var (entrada, aberto) = await MontarEntradaAsync(
                 mensagem.ConversaId, loja, canal.Id, canal.ModoAtendimento, canal.ServicosAtendidos, mensagem.Texto, mensagem.Interpretado,
-                mensagem.PrimeiraMensagem, mensagem.QuandoUtc);
+                primeira, mensagem.QuandoUtc);
 
             entrada = entrada with { TipoMensagem = mensagem.TipoMensagem };
             var decisao = salva?.Decisao ?? await ComLinkDoClienteAsync(_motor.Decidir(entrada, estado, DateTime.UtcNow), loja, mensagem.ConversaId, entrada.CardapioUrl);
@@ -115,7 +118,7 @@ namespace APIBack.Atendimento.Motor
             _logger.LogInformation(
                 "[atend] ev=decisao conversa={Conversa} canal={Canal} loja={Loja} modo={Modo} servicos={Servicos} primeira={Primeira} aberto={Aberto} " +
                 "fluxo={Fluxo} passo={Passo} regra={Regra} acoes={Acoes} enviadas={Enviadas} ms={Ms}",
-                mensagem.ConversaId, canal.Id, loja, canal.ModoAtendimento, string.Join(",", canal.ServicosAtendidos), mensagem.PrimeiraMensagem, aberto,
+                mensagem.ConversaId, canal.Id, loja, canal.ModoAtendimento, string.Join(",", canal.ServicosAtendidos), primeira, aberto,
                 decisao.Fluxo, decisao.Passo, decisao.Regra, string.Join(",", decisao.Acoes.Select(NomeDaAcao)), enviadas, relogio.ElapsedMilliseconds);
         }
 

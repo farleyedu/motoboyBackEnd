@@ -171,7 +171,7 @@ namespace APIBack.Service
             Add(itens, GerenteSenha, "equipe", "Gerente com senha", d.ResponsaveisAtivos > 0 && d.ResponsaveisComSenha > 0,
                 "O gerente já definiu a própria senha.",
                 d.ResponsaveisAtivos == 0 ? "A loja ainda não tem um gerente cadastrado." : "O gerente ainda não definiu a senha de acesso.",
-                "Em Equipe, gere o link de primeiro acesso do gerente e envie para ele definir a senha.",
+                "Em Configurações > Equipe, abra o gerente e toque em \"Gerar link de acesso\"; envie o link para ele criar a senha. A Zippy também gera o link pela ficha da loja.",
                 QuemResolve.Loja, CorrecaoDto.Config("equipe"));
             Add(itens, Endereco, "negocio", "Endereço completo", EnderecoCompleto(d),
                 "O endereço da loja está completo.",
@@ -270,12 +270,13 @@ namespace APIBack.Service
                 "Vincule os motoboys em Configurações > Equipe.", QuemResolve.Loja, CorrecaoDto.Config("equipe"),
                 naoSeAplica: !delivery);
             var remuneracaoOk = d.RemuneracaoPadraoDefinida || (d.MotoboysVinculados > 0 && d.MotoboysComPlano >= d.MotoboysVinculados);
-            // P19: recomendado de verdade. Sem remuneracao a entrega sai normalmente, so sem o ganho do motoboy registrado.
+            // Rodada loja nova (17/12, #11): obrigatorio antes de despachar. Sem remuneracao a primeira rota saia sem o ganho do
+            // motoboy e o despacho mostrava "Entrega sem remuneracao definida"; agora a loja define isso no Para operar.
             Add(itens, "remuneracao_padrao", "delivery", "Remuneração dos motoboys", remuneracaoOk,
                 "A remuneração dos motoboys está definida.",
-                "Sem remuneração definida, as entregas saem normalmente, mas sem registro do ganho do motoboy (acerto e relatórios ficam sem valor).",
+                "Defina quanto o motoboy ganha por entrega antes de despachar: sem isso o acerto e os relatórios ficam sem valor.",
                 "Defina a remuneração padrão em Configurações > Remuneração; vale para todo motoboy novo.",
-                QuemResolve.Loja, CorrecaoDto.Config("remuneracao"), naoSeAplica: !(delivery && TemModulo(d, "REMUNERACAO")));
+                QuemResolve.Loja, CorrecaoDto.Config("remuneracao"), naoSeAplica: !(delivery && TemModulo(d, "REMUNERACAO")), bloqueia: true);
 
             var (total, pendencias) = Contagem(itens);
             var percentual = total == 0 ? 100 : (int)Math.Round(100.0 * (total - pendencias) / total);

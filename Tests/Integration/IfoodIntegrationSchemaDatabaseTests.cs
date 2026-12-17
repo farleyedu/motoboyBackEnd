@@ -160,7 +160,8 @@ END $$;
             try
             {
                 await db.Execute("""
-CREATE TABLE estabelecimentos(id UUID PRIMARY KEY);
+CREATE TYPE modulo_enum AS ENUM ('IFOOD');
+CREATE TABLE estabelecimentos(id UUID PRIMARY KEY,situacao_comercial text NOT NULL DEFAULT 'teste',modulos_ativos modulo_enum[]);
 CREATE TABLE pedido(id INTEGER PRIMARY KEY,id_estabelecimento UUID NOT NULL REFERENCES estabelecimentos(id),legacy_value TEXT);
 CREATE TABLE delivery_tracking_schema_versions(version TEXT PRIMARY KEY);
 INSERT INTO estabelecimentos VALUES(@StoreA),(@StoreB);

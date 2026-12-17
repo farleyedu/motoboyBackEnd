@@ -69,6 +69,18 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
+        public async Task Pedido_sem_telefone_e_ignorado_com_o_motivo_em_vez_de_virar_erro()
+        {
+            var service = Service();
+            _atendimento.Setup(a => a.AbrirConversaDoPedidoAsync(It.IsAny<Guid>(), It.IsAny<int>()))
+                .ThrowsAsync(new DeliveryDomainException(422, "PEDIDO_SEM_TELEFONE", "O pedido nao tem um telefone valido para abrir a conversa."));
+
+            await service.TrySendAsync(Guid.NewGuid(), 55);
+
+            Assert.Contains(_marks, m => m.Status == NoticeStatuses.Ignored && m.Motivo == "sem_telefone_valido");
+        }
+
+        [Fact]
         public async Task Swallows_any_exception_so_order_creation_never_fails_because_of_it()
         {
             var service = Service();

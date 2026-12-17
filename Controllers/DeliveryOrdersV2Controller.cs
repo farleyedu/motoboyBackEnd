@@ -424,9 +424,12 @@ namespace APIBack.Controllers
         public async Task<IActionResult> Cancel(int pedidoId, [FromBody] CancelPedidoRequest request)
         {
             if (!TryGetActor(out var actorUserId, out var estabelecimentoId, out var error)) return error!;
+            // D3: todo cancelamento pelo painel diz o motivo (lista curta no painel).
+            if (string.IsNullOrWhiteSpace(request?.Motivo))
+                return BadRequest(ApiResponse<object>.Fail("Escolha o motivo do cancelamento.", "MOTIVO_OBRIGATORIO"));
             try
             {
-                var snapshot = await _queueService.CancelAsync(estabelecimentoId, actorUserId, pedidoId, request?.Motivo);
+                var snapshot = await _queueService.CancelAsync(estabelecimentoId, actorUserId, pedidoId, request.Motivo.Trim());
                 return Ok(ApiResponse<MotoboyQueueDto>.Ok(snapshot));
             }
             catch (DeliveryDomainException ex)

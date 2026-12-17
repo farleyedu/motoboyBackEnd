@@ -101,7 +101,7 @@ builder.Services.AddControllers(options =>
     options.Filters.Add(new APIBack.Attributes.AuthorizeAttribute());
 });
 builder.Services.AddRequestDecompression();
-builder.Services.AddSignalR();
+builder.Services.AddDeliveryRealtime();
 builder.Services.AddHttpClient();
 builder.Services.AddIfoodIntegration(builder.Configuration);
 APIBack.Integrations.NotaFiscal.Nucleo.NotaFiscalServiceCollectionExtensions.AddNotaFiscalNucleo(builder.Services);

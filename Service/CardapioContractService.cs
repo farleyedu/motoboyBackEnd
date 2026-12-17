@@ -251,7 +251,18 @@ namespace APIBack.Service
         {
             var estabelecimento = await ObterEstabelecimentoObrigatorioAsync(idEstabelecimento);
             var config = await _repository.ObterWebConfigAsync(idEstabelecimento);
-            return MapWebConfig(estabelecimento, config);
+            return await ComRetiradaDoDeliveryAsync(MapWebConfig(estabelecimento, config));
+        }
+
+        /// <summary>
+        /// A retirada e uma regra so: quem manda e Configuracoes > Delivery. O Cardapio web mostra o mesmo valor que o
+        /// cliente ve (a mesma conta do cardapio publico e da cotacao), sem chave propria.
+        /// </summary>
+        private async Task<CardapioWebConfigDto> ComRetiradaDoDeliveryAsync(CardapioWebConfigDto dto)
+        {
+            var delivery = _delivery == null ? null : await _delivery.GetSettingsAsync(dto.EstabelecimentoId);
+            if (delivery is { IsDefault: false }) dto.AceitaRetirada = delivery.RetiradaBalcaoAtiva;
+            return dto;
         }
 
         public async Task<CardapioWebConfigDto> SalvarWebConfigAsync(Guid idEstabelecimento, SalvarCardapioWebConfigRequest request)
@@ -260,7 +271,7 @@ namespace APIBack.Service
             var current = await _repository.ObterWebConfigAsync(idEstabelecimento);
             var entity = BuildWebConfigEntity(idEstabelecimento, request, current);
             var saved = await _repository.UpsertWebConfigAsync(entity);
-            return MapWebConfig(estabelecimento, saved);
+            return await ComRetiradaDoDeliveryAsync(MapWebConfig(estabelecimento, saved));
         }
 
         public async Task<CardapioWebConfigDto> AtualizarPublicacaoAsync(Guid idEstabelecimento, bool publicado)
@@ -319,6 +330,7 @@ namespace APIBack.Service
                 DeliveryFeeLabel = "Calculada no endereço",
                 TaxaEntregaFixa = taxaFixa,
                 EntregaGratisAcimaDe = gratisAcimaDe,
+                PedidoMinimo = estabelecimento.PedidoMinimo > 0m ? decimal.Round(estabelecimento.PedidoMinimo, 2) : null,
                 ServiceFeeValue = 0m,
                 AceitaEntrega = estabelecimento.AceitaEntrega,
                 AceitaRetirada = retiradaAtiva,
