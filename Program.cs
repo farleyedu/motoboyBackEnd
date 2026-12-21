@@ -114,6 +114,8 @@ builder.Services.AddScoped<APIBack.Service.IOperacaoLojaService, APIBack.Service
 builder.Services.AddScoped<APIBack.Service.ISituacaoComercialService, APIBack.Service.SituacaoComercialService>();
 builder.Services.AddScoped<APIBack.Service.IModulosDaLojaService, APIBack.Service.ModulosDaLojaService>();
 builder.Services.AddScoped<APIBack.Service.IGestaoCentralService, APIBack.Service.GestaoCentralService>();
+builder.Services.AddSingleton<APIBack.Repository.IAppMotoboyRepository, APIBack.Repository.AppMotoboyRepository>();
+builder.Services.AddSingleton<APIBack.Service.IAppMotoboyService, APIBack.Service.AppMotoboyService>();
 builder.Services.AddSingleton<APIBack.Service.IChamadoAnexoStorage, APIBack.Service.CloudinaryChamadoAnexoStorage>();
 builder.Services.AddScoped<APIBack.Service.IChamadoAnexoService, APIBack.Service.ChamadoAnexoService>();
 builder.Services.AddScoped<APIBack.Service.IChamadosService, APIBack.Service.ChamadosService>();
