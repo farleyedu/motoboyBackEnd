@@ -8,7 +8,8 @@ using Lib.Net.Http.WebPush.Authentication;
 namespace APIBack.Service;
 
 public sealed record WebPushKeys(string P256dh, string Auth);
-public sealed record WebPushRegistration(string Endpoint, WebPushKeys Keys, bool Sound = true, bool Vibration = true);
+/// <summary>Uma inscrição recebe ofertas e chat. Muted/MentionAlerts valem só para o chat; sem eles, fica o padrão de antes (não silenciado, menções ligadas).</summary>
+public sealed record WebPushRegistration(string Endpoint, WebPushKeys Keys, bool Sound = true, bool Vibration = true, bool Muted = false, bool MentionAlerts = true);
 
 public sealed class WebOfferPushService(NpgsqlDataSource source, IConfiguration config)
 {
@@ -57,15 +58,21 @@ SELECT EXISTS(SELECT 1 FROM motoboy_active_sessions s
  AND s.id_estabelecimento=@EstablishmentId AND s.ended_at_utc IS NULL AND s.revoked_at IS NULL)
 """, new { SessionId = sessionId, Epoch = epoch, actor.MotoboyId, UserId = actor.UserId, actor.EstablishmentId }, tx))
             throw new DeliveryDomainException(401, "SESSION_EXPIRED", "Seu turno mudou. Atualize o app.");
+        // Aviso de chat ainda na fila para outro turno/pessoa não segue o aparelho (igual ao registro Expo).
+        if (await db.ExecuteScalarAsync<bool>("SELECT to_regclass('delivery_chat_push_outbox') IS NOT NULL", transaction: tx))
+            await db.ExecuteAsync("""
+UPDATE delivery_chat_push_outbox SET state='dismissed' WHERE token=@Token AND state IN ('queued','sending')
+ AND (recipient_estabelecimento_id IS DISTINCT FROM @EstablishmentId OR recipient_motoboy_id IS DISTINCT FROM @MotoboyId OR recipient_session_id IS DISTINCT FROM @SessionId);
+""", new { Token = token, actor.EstablishmentId, actor.MotoboyId, SessionId = sessionId }, tx);
         await db.ExecuteAsync("""
 UPDATE delivery_offer_push_outbox SET state='dismissed' WHERE token=@Token AND session_id<>@SessionId AND state IN ('queued','sending');
 INSERT INTO delivery_chat_push_subscription(token,estabelecimento_id,motoboy_id,session_id,sound,vibration,muted,mention_alerts)
- VALUES(@Token,@EstablishmentId,@MotoboyId,@SessionId,@Sound,@Vibration,FALSE,TRUE)
+ VALUES(@Token,@EstablishmentId,@MotoboyId,@SessionId,@Sound,@Vibration,@Muted,@MentionAlerts)
  ON CONFLICT(token) DO UPDATE SET estabelecimento_id=EXCLUDED.estabelecimento_id,motoboy_id=EXCLUDED.motoboy_id,
- session_id=EXCLUDED.session_id,sound=EXCLUDED.sound,vibration=EXCLUDED.vibration,updated_at_utc=NOW();
+ session_id=EXCLUDED.session_id,sound=EXCLUDED.sound,vibration=EXCLUDED.vibration,muted=EXCLUDED.muted,mention_alerts=EXCLUDED.mention_alerts,updated_at_utc=NOW();
 INSERT INTO delivery_web_push_subscription(token,endpoint,p256dh,auth) VALUES(@Token,@Endpoint,@P256dh,@Auth)
  ON CONFLICT(token) DO UPDATE SET p256dh=EXCLUDED.p256dh,auth=EXCLUDED.auth;
-""", new { Token = token, actor.EstablishmentId, actor.MotoboyId, SessionId = sessionId, request.Sound, request.Vibration, request.Endpoint, request.Keys.P256dh, request.Keys.Auth }, tx);
+""", new { Token = token, actor.EstablishmentId, actor.MotoboyId, SessionId = sessionId, request.Sound, request.Vibration, request.Muted, request.MentionAlerts, request.Endpoint, request.Keys.P256dh, request.Keys.Auth }, tx);
         await tx.CommitAsync();
     }
 }

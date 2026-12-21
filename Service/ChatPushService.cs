@@ -35,7 +35,7 @@ public sealed class ChatPushWorker(NpgsqlDataSource source,IHttpClientFactory ht
         public long Id{get;set;}public Guid MessageId{get;set;}public string Token{get;set;}="";
         public string Channel{get;set;}="";public string ThreadKey{get;set;}="";public bool Mentioned{get;set;}
         public bool Sound{get;set;}public bool Vibration{get;set;}public bool Audible{get;set;}
-        public Guid SessionId{get;set;}
+        public Guid SessionId{get;set;}public Guid EstablishmentId{get;set;}
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -48,17 +48,19 @@ public sealed class ChatPushWorker(NpgsqlDataSource source,IHttpClientFactory ht
             try{await Task.Delay(TimeSpan.FromSeconds(8),stoppingToken);}catch(OperationCanceledException){break;}
         }
     }
-    internal async Task<List<Pending>> ClaimAsync(CancellationToken ct)
+    internal Task<List<Pending>> ClaimAsync(CancellationToken ct)=>ClaimAsync(source,false,ct);
+    /// <summary>Mesmas regras para Expo (web=false) e Web Push (web=true, tokens "web:"); cada worker pega só os seus.</summary>
+    internal static async Task<List<Pending>> ClaimAsync(NpgsqlDataSource source,bool web,CancellationToken ct)
     {
         await using var db=await source.OpenConnectionAsync(ct);await using var tx=await db.BeginTransactionAsync(ct);
         var rows=(await db.QueryAsync<Pending>(@"SELECT p.id AS Id,p.message_id AS MessageId,p.token AS Token,c.channel AS Channel,c.thread_key AS ThreadKey,
- p.mentioned AS Mentioned,s.sound AS Sound,s.vibration AS Vibration,s.session_id AS SessionId,
+ p.mentioned AS Mentioned,s.sound AS Sound,s.vibration AS Vibration,s.session_id AS SessionId,s.estabelecimento_id AS EstablishmentId,
  CASE WHEN p.mentioned THEN s.mention_alerts ELSE NOT(c.channel='group' AND s.muted) END AS Audible
  FROM delivery_chat_push_outbox p JOIN delivery_chat_message c ON c.id=p.message_id JOIN delivery_chat_push_subscription s ON s.token=p.token
  JOIN motoboy_active_sessions a ON a.session_id=s.session_id AND a.motoboy_id=s.motoboy_id AND a.id_estabelecimento=s.estabelecimento_id AND a.ended_at_utc IS NULL AND a.expires_at_utc>NOW()
  JOIN motoboy_estabelecimento me ON me.motoboy_id=s.motoboy_id AND me.estabelecimento_id=s.estabelecimento_id AND me.ativo=TRUE
  JOIN estabelecimentos e ON e.id=s.estabelecimento_id AND e.situacao_comercial IN ('teste','ativo')
- WHERE p.state='queued' AND p.token NOT LIKE 'web:%' AND p.created_at_utc>NOW()-interval '5 minutes' AND c.estabelecimento_id=s.estabelecimento_id
+ WHERE p.state='queued' AND p.token "+(web?"LIKE":"NOT LIKE")+@" 'web:%' AND p.created_at_utc>NOW()-interval '5 minutes' AND c.estabelecimento_id=s.estabelecimento_id
  AND p.recipient_estabelecimento_id=s.estabelecimento_id AND p.recipient_motoboy_id=s.motoboy_id AND p.recipient_session_id=s.session_id
  AND c.sender_key<>'m:'||s.motoboy_id
  AND (c.channel='group' OR c.channel='store' AND c.thread_key='store:'||s.motoboy_id
@@ -70,7 +72,8 @@ public sealed class ChatPushWorker(NpgsqlDataSource source,IHttpClientFactory ht
         await db.ExecuteAsync("UPDATE delivery_chat_push_outbox SET state='sending' WHERE id=ANY(@Ids)",new{Ids=rows.Select(r=>r.Id).ToArray()},tx);await tx.CommitAsync(ct);
         return rows;
     }
-    internal async Task<bool> CanPublishAsync(long id)
+    internal Task<bool> CanPublishAsync(long id)=>CanPublishAsync(source,id);
+    internal static async Task<bool> CanPublishAsync(NpgsqlDataSource source,long id)
     {
         await using var db=await source.OpenConnectionAsync();
         return await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM delivery_chat_push_outbox p

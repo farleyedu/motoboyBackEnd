@@ -303,6 +303,7 @@ builder.Services.AddHttpClient("web-offer-push", client => client.Timeout = Time
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHostedService<APIBack.Services.WebOfferPushWorker>();
 builder.Services.AddHostedService<ChatPushWorker>();
+builder.Services.AddHostedService<APIBack.Services.WebChatPushWorker>();
 builder.Services.AddHostedService<APIBack.Services.DeliveryOfferPushWorker>();
 builder.Services.AddScoped<MotoboyPedidoService>();
 builder.Services.AddScoped<ICardapioFichaService, CardapioFichaService>();
