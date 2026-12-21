@@ -45,10 +45,13 @@ namespace APIBack.Service
         {
             if (_restaurant == null) return (null, null);
             var regras = await _restaurant.GetAsync(idEstabelecimento);
-            if (regras == null || (regras.TaxaEntregaPorKm ?? 0m) > 0m) return (null, null);
+            if (regras == null) return (null, null);
+            // O frete gratis vale tambem com zona ou valor por km (CoberturaRules zera a taxa): so o valor da taxa fica em aberto.
+            var gratis = regras.EntregaGratisAcimaDe is > 0m ? regras.EntregaGratisAcimaDe : null;
+            if ((regras.TaxaEntregaPorKm ?? 0m) > 0m) return (null, gratis);
             var zonas = _zonas == null ? Array.Empty<APIBack.DTOs.Delivery.DeliveryZonaDto>() : (await _zonas.ListAtivasOrdenadasAsync(idEstabelecimento)).ToArray();
-            if (zonas.Any(z => z.Ativo)) return (null, null);
-            return (decimal.Round(regras.TaxaEntregaFixa ?? 0m, 2), regras.EntregaGratisAcimaDe is > 0m ? regras.EntregaGratisAcimaDe : null);
+            if (zonas.Any(z => z.Ativo)) return (null, gratis);
+            return (decimal.Round(regras.TaxaEntregaFixa ?? 0m, 2), gratis);
         }
 
         public Task<bool> EstabelecimentoTemModuloAtivoAsync(Guid idEstabelecimento, string modulo)
@@ -310,6 +313,7 @@ namespace APIBack.Service
             var categoriaIdsAtivas = categorias.Itens.Select(item => item.Id).ToHashSet();
             var ordemCategoria = categorias.Itens.ToDictionary(item => item.Id, item => item.Ordem);
             var situacao = await _pedidosAbertos.AvaliarAsync(estabelecimento.Id, estabelecimento.AceitaPedidos);
+            var horario = await _pedidosAbertos.ObterHorarioAsync(estabelecimento.Id);
             var delivery = _delivery == null ? null : await _delivery.GetSettingsAsync(estabelecimento.Id);
             var retiradaAtiva = delivery is { IsDefault: false } ? delivery.RetiradaBalcaoAtiva : estabelecimento.AceitaRetirada;
             var (taxaFixa, gratisAcimaDe) = await ObterTaxaFixaAsync(estabelecimento.Id);
@@ -325,7 +329,9 @@ namespace APIBack.Service
                 BannerUrl = estabelecimento.BannerUrl,
                 Rating = estabelecimento.Rating,
                 ReviewCount = estabelecimento.ReviewCount,
-                DeliveryTimeLabel = delivery is { IsDefault: false } ? $"Até {delivery.DefaultDeliveryMinutes} min" : estabelecimento.DeliveryTimeLabel,
+                // O tempo escrito no Cardapio web vale; sem ele, o prazo padrao de Configuracoes > Delivery.
+                DeliveryTimeLabel = ValidationUtils.TrimToNull(estabelecimento.DeliveryTimeLabel)
+                    ?? (delivery is { IsDefault: false } ? $"Até {delivery.DefaultDeliveryMinutes} min" : null),
                 DeliveryFeeValue = 0m,
                 DeliveryFeeLabel = "Calculada no endereço",
                 TaxaEntregaFixa = taxaFixa,
@@ -337,6 +343,10 @@ namespace APIBack.Service
                 AceitaPedidos = situacao.Aberto,
                 MotivoFechado = situacao.Motivo,
                 AbreEm = situacao.AbreEm,
+                FechaAs = situacao.Aberto ? situacao.FechaAs : null,
+                Endereco = CardapioLojaPublicaRules.Endereco(estabelecimento),
+                Telefone = ValidationUtils.TrimToNull(estabelecimento.Telefone),
+                Horarios = CardapioLojaPublicaRules.Horarios(horario),
                 AceitaPedidoOnline = !semWhatsapp,
                 MotivoSemPedidoOnline = semWhatsapp ? ErrosOperacionais.CardapioSemWhatsapp : null,
                 Categorias = categorias.Itens

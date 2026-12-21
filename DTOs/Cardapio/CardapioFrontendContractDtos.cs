@@ -195,6 +195,14 @@ namespace APIBack.DTOs.Cardapio
         public List<CardapioOptionGroupDto> OptionGroups { get; set; } = new();
     }
 
+    public class CardapioHorarioPublicoDto
+    {
+        /// <summary>0 = domingo ... 6 = sabado.</summary>
+        public int Dia { get; set; }
+        public string Abre { get; set; } = string.Empty;
+        public string Fecha { get; set; } = string.Empty;
+    }
+
     public class CardapioPublicoSnapshotDto
     {
         public Guid EstabelecimentoId { get; set; }
@@ -222,6 +230,14 @@ namespace APIBack.DTOs.Cardapio
         public string? MotivoFechado { get; set; }
         /// <summary>Quando abre de novo, por exemplo "hoje as 18:00".</summary>
         public string? AbreEm { get; set; }
+        /// <summary>Aberta: "HH:mm" em que o turno de agora fecha. Nulo fechada ou sem horario.</summary>
+        public string? FechaAs { get; set; }
+        /// <summary>Endereco da loja em uma linha ("Rua X, 10 - Centro, Cidade/UF"); nulo sem cadastro.</summary>
+        public string? Endereco { get; set; }
+        /// <summary>Telefone da loja (Configuracoes > Loja); nulo sem cadastro.</summary>
+        public string? Telefone { get; set; }
+        /// <summary>Grade da semana, so os dias abertos (0 = domingo). Vazia sem grade.</summary>
+        public List<CardapioHorarioPublicoDto> Horarios { get; set; } = new();
         /// <summary>Falso quando a loja nao tem como receber pedido pela internet (sem WhatsApp), esteja aberta ou nao.</summary>
         public bool AceitaPedidoOnline { get; set; } = true;
         /// <summary>Codigo do motivo (CARDAPIO_SEM_WHATSAPP); nulo quando aceita.</summary>

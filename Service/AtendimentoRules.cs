@@ -147,7 +147,8 @@ namespace APIBack.Service
     }
 
     /// <summary>Se a loja aceita pedido agora, e se nao, por que (para a tela e o bot explicarem).</summary>
-    public sealed record SituacaoPedidos(bool Aberto, string? Motivo, string? AbreEm)
+    /// <param name="FechaAs">Aberta: "HH:mm" em que o turno de agora fecha (vitrine mostra "Aberto até").</param>
+    public sealed record SituacaoPedidos(bool Aberto, string? Motivo, string? AbreEm, string? FechaAs = null)
     {
         public static readonly SituacaoPedidos Aberta = new(true, null, null);
     }
@@ -170,8 +171,13 @@ namespace APIBack.Service
         public static SituacaoPedidos Avaliar(bool aceitaPedidos, HorarioAtendimentoDto? horario, DateTime localNow)
         {
             if (!aceitaPedidos) return new SituacaoPedidos(false, Pausado, null);
-            var abertura = HorarioRegras.Avaliar(AtendimentoConfigRules.ParaSemana(horario), localNow);
-            if (abertura.Dentro) return SituacaoPedidos.Aberta;
+            var semana = AtendimentoConfigRules.ParaSemana(horario);
+            var abertura = HorarioRegras.Avaliar(semana, localNow);
+            if (abertura.Dentro)
+            {
+                var fecha = HorarioRegras.FechamentoDoTurno(semana, localNow);
+                return fecha.HasValue ? SituacaoPedidos.Aberta with { FechaAs = fecha.Value.ToString(@"hh\:mm", CultureInfo.InvariantCulture) } : SituacaoPedidos.Aberta;
+            }
             return new SituacaoPedidos(false, abertura.Motivo == HorarioRegras.SemHorario ? SemHorario : ForaDoHorario, abertura.ProximaAberturaTexto);
         }
 

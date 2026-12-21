@@ -71,7 +71,13 @@ SELECT e.id,
        " + ModulosVigentes.Sql("e") + @"::text[] AS ModulosAtivosRaw,
        e.latitude::double precision AS Latitude,
        e.longitude::double precision AS Longitude,
-       e.raio_entrega_km AS RaioEntregaKm
+       e.raio_entrega_km AS RaioEntregaKm,
+       e.telefone AS Telefone,
+       e.logradouro AS Logradouro,
+       e.numero AS Numero,
+       e.bairro AS Bairro,
+       e.cidade AS Cidade,
+       e.uf AS Uf
   FROM estabelecimentos e
   LEFT JOIN cardapio_web_config cwc
     ON cwc.id_estabelecimento = e.id

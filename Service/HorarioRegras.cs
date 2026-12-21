@@ -63,6 +63,18 @@ namespace APIBack.Service
             return AbertoEm(DiaEfetivo(horario, data), DiaEfetivo(horario, data.AddDays(-1)), localNow.TimeOfDay);
         }
 
+        /// <summary>Hora em que fecha o turno aberto agora (o de hoje ou a madrugada do turno de ontem); nulo fora do horario.</summary>
+        public static TimeSpan? FechamentoDoTurno(HorarioSemana? horario, DateTime localNow)
+        {
+            var data = DateOnly.FromDateTime(localNow);
+            var hora = localNow.TimeOfDay;
+            var hoje = DiaEfetivo(horario, data);
+            var ontem = DiaEfetivo(horario, data.AddDays(-1));
+            if (ontem is { Aberto: true } && ontem.Fecha < ontem.Abre && hora < ontem.Fecha) return ontem.Fecha;
+            if (hoje is { Aberto: true } && hora >= hoje.Abre && (hoje.Fecha <= hoje.Abre || hora < hoje.Fecha)) return hoje.Fecha;
+            return null;
+        }
+
         public static AberturaHorario Avaliar(HorarioSemana? horario, DateTime localNow)
         {
             if (DentroDoHorario(horario, localNow)) return AberturaHorario.Aberta;
