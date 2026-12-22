@@ -162,6 +162,22 @@ public class GestaoCaixaBalcaoTests
     }
 
     [Fact]
+    public void Item43_pix_direto_na_conta_grava_online_para_o_fechamento_nao_esperar_na_maquininha()
+    {
+        // Pix na maquininha (padrão): texto "Pix", não é online — o fechamento espera na maquininha.
+        Assert.Equal("Pix", BalcaoRegras.TipoPagamento("pix"));
+        Assert.False(APIBack.GestaoLogica.Vendas.VendaRegras.PagoOnline("Pix"));
+        // Pix recebido direto na conta/QR da loja: texto "Pix online", que a venda lê como Pix e marca o canal online
+        // (VendaDoPedido grava dados.canal = "online"), então o fechamento não o confere na maquininha física (#43).
+        Assert.Equal("Pix online", BalcaoRegras.TipoPagamento("pix", pixNaConta: true));
+        Assert.Equal(APIBack.GestaoLogica.Vendas.VendaRegras.Pix, APIBack.GestaoLogica.Vendas.VendaRegras.Forma("Pix online").Forma);
+        Assert.True(APIBack.GestaoLogica.Vendas.VendaRegras.PagoOnline("Pix online"));
+        // pixNaConta só muda o Pix: dinheiro e cartão seguem iguais (e vão para a maquininha como antes).
+        Assert.Equal("Dinheiro", BalcaoRegras.TipoPagamento("din", pixNaConta: true));
+        Assert.Equal("Crédito", BalcaoRegras.TipoPagamento("cre", pixNaConta: true));
+    }
+
+    [Fact]
     public void Gestao6C5_balcao_valida_forma_chave_e_valor_recebido()
     {
         Assert.Equal("CAMPO_INVALIDO", Assert.Throws<GestaoException>(() => BalcaoRegras.TipoPagamento("ifood")).Codigo);

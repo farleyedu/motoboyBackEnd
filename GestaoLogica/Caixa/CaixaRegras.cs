@@ -267,11 +267,14 @@ public static class AcertoRegras
 /// <summary>Regras puras da venda de balcão pelo Caixa (6C5).</summary>
 public static class BalcaoRegras
 {
-    /// <summary>Texto da forma gravado no pedido: é o que a venda do livro lê (VendaRegras.Forma).</summary>
-    public static string TipoPagamento(string? forma) => forma?.Trim() switch
+    /// <summary>
+    /// Texto da forma gravado no pedido: é o que a venda do livro lê (VendaRegras.Forma). <paramref name="pixNaConta"/>: o Pix caiu direto
+    /// na conta/QR da loja, não na maquininha — grava "Pix online" para o fechamento não o esperar na maquininha física (#43).
+    /// </summary>
+    public static string TipoPagamento(string? forma, bool pixNaConta = false) => forma?.Trim() switch
     {
         FormaCaixa.Dinheiro => "Dinheiro",
-        FormaCaixa.Pix => "Pix",
+        FormaCaixa.Pix => pixNaConta ? "Pix online" : "Pix",
         FormaCaixa.Debito => "Débito",
         FormaCaixa.Credito => "Crédito",
         _ => throw new GestaoException("CAMPO_INVALIDO", "Forma: din, pix, deb ou cre.", 422),

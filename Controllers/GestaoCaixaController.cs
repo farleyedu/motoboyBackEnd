@@ -230,7 +230,7 @@ public sealed class GestaoCaixaController(ICaixaService service, IPedidoCoreServ
         // Dividida: nasce sem forma, é entregue e recebida em partes aqui mesmo, sem depender da rota de entrega do Delivery.
         var dividida = BalcaoRegras.Partes(r.Pagamentos, concluir);
         var pagaDepois = dividida != null || (!concluir && string.IsNullOrWhiteSpace(r.Forma));
-        var tipoPagamento = pagaDepois ? null : BalcaoRegras.TipoPagamento(r.Forma);
+        var tipoPagamento = pagaDepois ? null : BalcaoRegras.TipoPagamento(r.Forma, r.PixNaConta == true);
         var recebido = pagaDepois ? null : BalcaoRegras.ValorRecebido(r.Forma!, r.ValorRecebido);
         // Venda nova não entra em caixa de expediente que já passou: antes de criar o pedido, o servidor recusa (CAIXA_ATRASADO).
         var hoje = r.Dia;

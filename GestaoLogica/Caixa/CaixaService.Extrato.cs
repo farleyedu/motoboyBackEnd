@@ -118,7 +118,8 @@ public sealed partial class CaixaService : IExtratoDoCaixa
                 "venda" => ParteVenda,
                 "adiant" => ParteAntecipada,
                 // Devolução desfeita (a linha e o estorno dela) e estorno de movimento de gaveta não são devolução a cliente.
-                "canc" when l.Anula is null && !(l.Estornada && l.PedidoId is null) => ParteDevolucao,
+                // Devolução (avulsa ou ligada a um pedido) não aponta a venda (CorrigeVendaId nulo); desfeita, sai da conta.
+                "canc" when l.Anula is null && !(l.Estornada && l.CorrigeVendaId is null) => ParteDevolucao,
                 "corr" when l.PedidoId is not null => ParteDevolucao,
                 _ => null,
             };

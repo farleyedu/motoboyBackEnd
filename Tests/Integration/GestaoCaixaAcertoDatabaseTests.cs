@@ -89,6 +89,36 @@ public partial class DeliverySyncDatabaseTests
     }
 
     [DeliveryDatabaseFact]
+    public async Task Gestao6C5_acerto_marca_o_pedido_como_pago_para_pedidos_e_caixa_concordarem()
+    {
+        await using var db = await VendaDatabase();
+        var livro = Livro(db.Source);
+        var caixa = new CaixaService(db.Source, livro);
+        var operador = GestaoPapeis.Resolver((m, _) => m is "Caixa", false);
+        var hoje = await caixa.Hoje(db.StoreId, default);
+
+        // Pedido 24 entregue pelo motoboy 1, em dinheiro: o dinheiro fica com ele (conta "Dinheiro com motoboys") e o pedido "a receber".
+        await livro.CriarConta(db.StoreId, 7, new ContaRequest { ChaveIdempotencia = "caixa:motoboys", Tipo = TipoConta.Recebivel, Subtipo = VendaDoPedido.SubtipoMotoboys, Nome = "Dinheiro com motoboys" }, default);
+        await db.Execute("UPDATE pedido SET status_pagamento = 'Pendente', motoboy_responsavel = 1 WHERE id = 24");
+        await using (var c = await db.Source.OpenConnectionAsync())
+        {
+            await using var tx = await c.BeginTransactionAsync();
+            await VendaDoPedido.PublicarAsync(livro, c, tx, db.StoreId, 24, 7, ModalidadeVenda.Delivery,
+                new[] { new DeliveryPaymentPart { Method = "dinheiro", Amount = 64, ReceivedConfirmed = false } }, motoboyId: 1);
+            await tx.CommitAsync();
+        }
+        // Antes do acerto: Pedidos ainda vê "a receber" (status_pagamento Pendente) e o dinheiro está com o motoboy.
+        Assert.Equal("Pendente", await db.Scalar<string>("SELECT status_pagamento::text FROM pedido WHERE id = 24"));
+        Assert.Equal(64m, Assert.Single(await caixa.MotoboysDoDia(db.StoreId, hoje, default), m => m.MotoboyId == 1).DinheiroCom);
+
+        // O acerto liquida o dinheiro E marca o pedido como pago: Pedidos (Situação / "a receber no Caixa") passa a concordar com o Caixa.
+        await caixa.Acertar(db.StoreId, 7, operador, new AcertoRequest("a1", hoje, 1, new[] { new ItemAcertoRequest(24) }, 64m, null), default);
+        Assert.Equal("Pago", await db.Scalar<string>("SELECT status_pagamento::text FROM pedido WHERE id = 24"));
+        Assert.Empty((await caixa.MotoboysDoDia(db.StoreId, hoje, default)).SelectMany(m => m.Pendentes));
+        Assert.Empty(await caixa.AReceberNoCaixa(db.StoreId, default));
+    }
+
+    [DeliveryDatabaseFact]
     public async Task Gestao6C5_recebimento_no_caixa_quita_a_venda_que_ficou_a_receber_uma_vez()
     {
         await using var db = await VendaDatabase();
@@ -196,6 +226,45 @@ public partial class DeliverySyncDatabaseTests
         await caixa.Receber(db.StoreId, 7, operador, new RecebimentoRequest("p2", hoje, 24, FormaCaixa.Dinheiro, 44m), default);
         Assert.Empty(await caixa.AReceberNoCaixa(db.StoreId, default));
         Assert.Equal(antes + 64m, Gaveta(await livro.Contas(db.StoreId, default)));
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Devolucao_nao_passa_do_pedido_soma_as_anteriores_e_grava_o_vinculo()
+    {
+        await using var db = await VendaDatabase();
+        var livro = Livro(db.Source);
+        var caixa = new CaixaService(db.Source, livro);
+        var operador = GestaoPapeis.Resolver((m, _) => m is "Caixa", false);
+        var hoje = await caixa.Hoje(db.StoreId, default);
+
+        // Pedido 24 (R$ 64) concluído sem forma e recebido em dinheiro no caixa: R$ 64 em dinheiro na gaveta, ligados ao pedido.
+        await using (var c = await db.Source.OpenConnectionAsync())
+        {
+            await using var tx = await c.BeginTransactionAsync();
+            await VendaDoPedido.PublicarAsync(livro, c, tx, db.StoreId, 24, 7, ModalidadeVenda.Salao);
+            await tx.CommitAsync();
+        }
+        await caixa.Receber(db.StoreId, 7, operador, new RecebimentoRequest("r1", hoje, 24, FormaCaixa.Dinheiro, 64m), default);
+        var gaveta0 = Gaveta(await livro.Contas(db.StoreId, default));
+
+        // 88: devolução acima do que o pedido permite é recusada e nada sai da gaveta.
+        Assert.Equal("CAMPO_INVALIDO", (await Assert.ThrowsAsync<GestaoException>(() => caixa.RegistrarMovimento(db.StoreId, 7, operador,
+            new MovimentoCaixaRequest("dev-x", hoje, MovimentoCaixa.Devolucao, 100m, "cliente desistiu", "24"), default))).Codigo);
+        Assert.Equal(gaveta0, Gaveta(await livro.Contas(db.StoreId, default)));
+
+        // Devolução parcial de R$ 20 ligada ao pedido 24: sai da gaveta e a linha fica ligada ao pedido (#89), não "sem pedido".
+        await caixa.RegistrarMovimento(db.StoreId, 7, operador, new MovimentoCaixaRequest("dev-1", hoje, MovimentoCaixa.Devolucao, 20m, "faltou item", "24"), default);
+        Assert.Equal(CaixaRegras.R2(gaveta0 - 20m), Gaveta(await livro.Contas(db.StoreId, default)));
+        var fita = (await caixa.CarregarDia(db.StoreId, hoje, default))!.Fita;
+        Assert.Equal(24, Assert.Single(fita, l => l.Tipo == "canc" && l.Valor == -20m).PedidoId);
+        var extrato = await caixa.Extrato(db.StoreId, hoje, default);
+        Assert.Contains(Assert.Single(extrato!.Vendas, v => v.PedidoId == 24).Partes, p => p.Tipo == "devolucao" && p.Valor == -20m);
+
+        // 88 (somando devoluções anteriores): 20 já voltaram; outra de R$ 50 passaria de 64 e é recusada; R$ 44 (total 64) é aceita.
+        Assert.Equal("CAMPO_INVALIDO", (await Assert.ThrowsAsync<GestaoException>(() => caixa.RegistrarMovimento(db.StoreId, 7, operador,
+            new MovimentoCaixaRequest("dev-2", hoje, MovimentoCaixa.Devolucao, 50m, "resto", "24"), default))).Codigo);
+        await caixa.RegistrarMovimento(db.StoreId, 7, operador, new MovimentoCaixaRequest("dev-3", hoje, MovimentoCaixa.Devolucao, 44m, "resto", "24"), default);
+        Assert.Equal(CaixaRegras.R2(gaveta0 - 64m), Gaveta(await livro.Contas(db.StoreId, default)));
     }
 
     private static decimal Adiantamentos(IReadOnlyList<ContaDto> contas) => contas.Single(k => k.Nome == "Adiantamentos de clientes").Saldo;

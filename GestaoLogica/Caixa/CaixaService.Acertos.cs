@@ -239,6 +239,10 @@ public sealed partial class CaixaService
             }
             liquidacoes[p.PedidoId] = feitas.ToArray();
         }
+        // O acerto é o momento em que o dinheiro da entrega entra: o pedido deixa de estar "a receber". Marca o pagamento do pedido
+        // (não o livro, que nunca se reescreve) para que Pedidos, Caixa e fechamento digam o mesmo sobre o mesmo pedido (#93).
+        foreach (var p in escolhidos)
+            await MarcarPedidoPago(c, tx, loja, p.PedidoId, formas[p.PedidoId]);
         var diferencaId = diferenca == 0 ? (Guid?)null : await PublicarDiferenca(c, tx, loja, usuario, acesso, contas.Gaveta, hoje,
             $"acerto:{chave}:diferenca", id, rotulo, nome, req.MotoboyId, diferenca, motivo!, "Acerto");
 
@@ -578,6 +582,18 @@ SELECT gen_random_uuid(), @evento, 'delivery-session:' || replace(s.session_id::
  WHERE s.motoboy_id = @motoboyId AND s.id_estabelecimento = @loja AND s.ended_at_utc IS NULL AND s.revoked_at IS NULL",
             new { evento = EventoConferencia, loja, motoboyId, payload }, tx);
     }
+
+    /// <summary>
+    /// O pedido entregue pelo motoboy fica "a receber" até o acerto; liquidado o dinheiro, o pagamento do pedido vira "Pago" para
+    /// Pedidos (Situação e "a receber no Caixa") e o Caixa não se contradizerem. Só mexe no pedido, nunca no livro, e não toca o que
+    /// já estava pago. A forma escolhida no acerto (pedido sem forma) grava o tipo_pagamento; sem ela, o tipo antigo fica.
+    /// </summary>
+    private static Task MarcarPedidoPago(NpgsqlConnection c, NpgsqlTransaction tx, Guid loja, int pedidoId, string? forma) =>
+        c.ExecuteAsync(@"
+UPDATE pedido SET status_pagamento = 'Pago', tipo_pagamento = COALESCE(@forma, tipo_pagamento)
+ WHERE id = @pedido AND id_estabelecimento = @loja
+   AND NOT (lower(coalesce(status_pagamento, '')) IN ('pago', 'paid', 'aprovado', 'approved', 'pago_online', 'settled'))",
+            new { pedido = pedidoId, loja, forma }, tx);
 
     private static async Task<Dictionary<int, string>> NomesMotoboys(NpgsqlConnection c, NpgsqlTransaction? tx, int[] ids)
     {

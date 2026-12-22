@@ -326,6 +326,12 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
         var agora = _relogio.GetUtcNow();
         var dados = JsonSerializer.SerializeToElement(new { movimento = req.Tipo, motivo, referencia = req.Referencia, dia = hoje, auditoria = horario }, Json);
 
+        // Devolução ligada a um pedido não passa do que entrou em dinheiro por ele, menos o que já foi devolvido (#88). Só em movimento
+        // novo: o reenvio (jaGravado) já respondeu acima, e aqui a soma anterior já incluiria esta devolução.
+        if (req.Tipo == MovimentoCaixa.Devolucao && !jaGravado && !string.IsNullOrWhiteSpace(req.Referencia)
+            && await DevolvivelDoPedido(loja, hoje, req.Referencia!, ct) is { } limite && req.Valor > limite + 0.004m)
+            throw Invalido($"A devolução do pedido #{req.Referencia!.Trim().TrimStart('#')} não pode passar de R$ {limite:N2} (o valor do pedido, menos o que já foi devolvido).");
+
         if (req.Tipo == MovimentoCaixa.Devolucao && await VendaParaEstornar(loja, hoje, req.Referencia, req.Valor, contas.Gaveta, ct) is { } venda)
         {
             // A venda inteira em dinheiro volta: estorno da venda (a receita sai do dia e o dinheiro sai da gaveta).
@@ -371,6 +377,8 @@ VALUES (@loja, @dia, @Fundo, @usuario, @agora, @id) ON CONFLICT DO NOTHING",
             default: // devolução sem venda no livro (ou parcial)
                 if (motivo is null) throw Invalido("Diga o motivo da devolução.");
                 pedido.Tipo = TipoDevolucao;
+                // O pedido fica em dados.referencia (gravado acima): a fita e o extrato ligam a devolução a ele por aí (#89). Não se usa
+                // Origem porque o livro só aceita uma origem por acontecimento, e a venda do pedido já a ocupa.
                 pedido.Descricao = Cortar($"Devolução · {motivo}" + (req.Referencia is null ? "" : $" · pedido {req.Referencia}"), 300);
                 pedido.Lancamentos = new() { Saida(Natureza.Despesa, req.Valor, contas.Gaveta, hoje, "devolucao_de_venda", pedido.Descricao) };
                 break;
@@ -907,8 +915,9 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
             foreach (var l in a.Lancamentos.Where(l => l.ContaId == gaveta))
                 fita.Add(Marca(new LinhaFita($"{a.Id}:{l.Linha}", hora, tipo, a.Descricao, FormaCaixa.Dinheiro,
                     l.Sentido == Sentido.Entrada ? l.Valor : -l.Valor,
-                    // Estorno de venda: o pedido é o da venda estornada. Os demais movimentos de gaveta não são de pedido.
-                    PedidoId: a.Correcao == Correcao.Estorno && a.CorrigeId is { } orig && pedidoDaVenda.TryGetValue(orig, out var pe) ? pe : null,
+                    // Estorno de venda: o pedido é o da venda estornada. Devolução ligada a um pedido: o pedido vem de dados.referencia (#89).
+                    PedidoId: a.Correcao == Correcao.Estorno && a.CorrigeId is { } orig && pedidoDaVenda.TryGetValue(orig, out var pe) ? pe
+                        : a.Tipo == TipoDevolucao ? PedidoInformado(a.Dados) : null,
                     Destino: FormaDestino.Gaveta, Anula: anula, AnulaId: anula is null ? null : LinhaDoLancamento(porId[a.CorrigeId!.Value], l),
                     CorrigeVendaId: vendaCorrigida is null ? null : LinhaDoLancamento(vendaCorrigida, l)), a));
             // Algo que estava a pagar (diária, compra) quitado com dinheiro da gaveta: o esperado já conta, a fita mostra.
@@ -944,6 +953,33 @@ SELECT a.acontecimento_id, u.nome::text FROM gestao_caixa_fundo_ajustes a LEFT J
         if (venda is null) return null;
         var naGaveta = venda.Lancamentos.Where(l => l.Natureza == Natureza.Receita && l.ContaId == gaveta).Sum(l => l.Valor);
         return naGaveta == valor ? venda.Id : null;
+    }
+
+    /// <summary>
+    /// Quanto de um pedido ainda pode ser devolvido: o valor das vendas ainda válidas (não estornadas por inteiro) do pedido, menos o que
+    /// já foi devolvido. Usa a receita da venda (não a conta de destino, que para a venda recebida no caixa fica numa liquidação). Nulo
+    /// quando a referência não é um pedido com venda conhecida (não limita, como antes). Usado para recusar devolução acima do pedido (#88).
+    /// </summary>
+    private async Task<decimal?> DevolvivelDoPedido(Guid loja, DateOnly dia, string referencia, CancellationToken ct)
+    {
+        if (!int.TryParse(referencia.Trim().TrimStart('#'), out var pedido) || pedido <= 0) return null;
+        var vendas = (await livro.LinhaDoTempo(loja, new PeriodoFiltro
+        {
+            Mes = new DateOnly(dia.Year, dia.Month, 1), OrigemTipo = "pedido", OrigemId = pedido.ToString(), Tipo = "venda", Limite = 50,
+        }, ct)).Where(v => v.CorrigeId is null && v.CorrigidoPor.Count == 0).ToList();
+        if (vendas.Count == 0) return null;
+        var vendido = CaixaRegras.R2(vendas.Sum(v => v.Lancamentos.Where(l => l.Natureza == Natureza.Receita).Sum(l => l.Valor)));
+        // Devoluções parciais já lançadas para este pedido, fora as desfeitas. A referência não vira origem no livro (a venda já a ocupa),
+        // então soma-se pelos movimentos de devolução cujo dados.referencia aponta o pedido.
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        var devolvido = await c.ExecuteScalarAsync<decimal>(@"
+SELECT coalesce(sum(abs(l.valor)), 0) FROM gestao_acontecimentos a
+  JOIN gestao_lancamentos l ON l.estabelecimento_id = a.estabelecimento_id AND l.acontecimento_id = a.id
+ WHERE a.estabelecimento_id = @loja AND a.tipo = @tipo AND a.corrige_id IS NULL
+   AND replace(a.dados->>'referencia', '#', '') = @ref
+   AND NOT EXISTS (SELECT 1 FROM gestao_acontecimentos e WHERE e.estabelecimento_id = a.estabelecimento_id AND e.corrige_id = a.id AND e.correcao = 'estorno')",
+            new { loja, tipo = TipoDevolucao, @ref = pedido.ToString() });
+        return CaixaRegras.R2(Math.Max(0m, vendido - CaixaRegras.R2(devolvido)));
     }
 
     private async Task<FechamentoDto> Fechamento(NpgsqlConnection c, Guid loja, DiaRow d) =>

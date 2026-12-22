@@ -52,6 +52,11 @@ public static class PedidosEmAbertoQuery
   LEFT JOIN ifood_order_snapshots s ON s.merchant_id = l.merchant_id AND s.external_order_id = l.external_order_id
                                    AND s.estabelecimento_id = l.estabelecimento_id"
             : "";
+        // Pedido do iFood concluído/cancelado no app é terminal: o status da loja pode ter ficado "rascunho", mas ele não está mais
+        // em operação e não entra em "em aberto" (#103). Pedido sem iFood (snapshot nulo) nunca é filtrado por aqui. Só filtra se a
+        // coluna remote_status existir (o import real a grava; esquemas antigos ou tabelas de teste mínimas, não).
+        var temRemoteStatus = temIfood && await APIBack.Repository.SondaDeEsquema.ColunaAsync(c, null, "ifood_order_snapshots", "remote_status", ct);
+        var terminalIfood = temRemoteStatus ? " AND (s.remote_status IS NULL OR s.remote_status NOT IN ('CANCELLED', 'CONCLUDED'))" : "";
 
         var linhas = await c.QueryAsync<Linha>(new CommandDefinition($@"
 SELECT p.id AS Id, p.status_pedido AS Status, p.value::text AS Valor, p.data_pedido::text AS DataPedido,
@@ -59,7 +64,7 @@ SELECT p.id AS Id, p.status_pedido AS Status, p.value::text AS Valor, p.data_ped
        {motoboy} AS MotoboyResponsavel, {modalidade} AS Modalidade, {ifood}
   FROM pedido p
   {juncoes}
- WHERE p.id_estabelecimento = @loja AND COALESCE(p.status_pedido, 1) = ANY(@status)
+ WHERE p.id_estabelecimento = @loja AND COALESCE(p.status_pedido, 1) = ANY(@status){terminalIfood}
  ORDER BY p.id", new { loja, status = StatusAbertos }, cancellationToken: ct));
 
         return linhas.Select(l => Traduzir(l, contaMaquininha)).ToList();

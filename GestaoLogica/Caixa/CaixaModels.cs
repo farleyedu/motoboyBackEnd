@@ -362,7 +362,7 @@ public sealed record ParteDoRecebimento(string? Forma, decimal Valor, decimal? V
 /// </summary>
 public sealed record VendaBalcaoRequest(string? ChaveIdempotencia, DateOnly Dia, List<APIBack.DTOs.Delivery.PedidoItemRequest>? Itens, string? Forma,
     decimal? ValorRecebido, string? Cliente = null, string? Telefone = null, string? Observacao = null, bool? Concluir = null, string? Modalidade = null,
-    IReadOnlyList<ParteDoRecebimento>? Pagamentos = null);
+    IReadOnlyList<ParteDoRecebimento>? Pagamentos = null, bool? PixNaConta = null);
 
 /// <param name="JaExistia">Reenvio com a mesma chave: o pedido e a venda já existiam (nada foi duplicado).</param>
 /// <param name="Status">Situação do pedido criado: "concluido" (entregue na hora) ou "pendente" (segue o fluxo).</param>
