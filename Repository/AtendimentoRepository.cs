@@ -325,7 +325,7 @@ SELECT p.id AS Id, p.nome_cliente::text AS NomeCliente, m.nome::text AS MotoboyN
             values["motoboy"] = row.MotoboyNome;
             values["previsao"] = QuickReplyRenderer.FormatTime(previsao);
             values["total"] = QuickReplyRenderer.FormatMoney(row.Total);
-            values["itens"] = row.Items;
+            values["itens"] = ItensDoPedidoRules.Texto(row.Items);
             values["endereco"] = row.EnderecoEntrega;
             return values;
         }

@@ -214,7 +214,9 @@ ON CONFLICT (id) DO UPDATE SET
                 Tipo = tipo,
                 Status = status,
                 IdProvedor = (object?)idProv,
-                Conteudo = mensagem.Conteudo,
+                // O código de acesso do cliente (?c=…) nunca é gravado: o link vai inteiro pelo WhatsApp, mas no
+                // banco (e portanto no histórico, prévia e busca do painel) o código fica oculto. Ver #109.
+                Conteudo = APIBack.Service.ClienteLinkCardapioRules.MascararCodigo(mensagem.Conteudo),
                 CodigoErro = (string?)mensagem.CodigoErro,
                 MensagemErro = (string?)mensagem.MensagemErro,
                 Tentativas = mensagem.Tentativas,

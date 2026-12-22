@@ -278,6 +278,29 @@ INSERT INTO mensagem_midia (id_mensagem, id_estabelecimento, tipo, mime, chave, 
         public string LinkParaMeta(string chave) => "https://r2.invalid/" + chave;
     }
 
+    [DeliveryDatabaseFact]
+    public Task MigracaoEscondeOCodigoDoLinkJaGravado() => Com(migrar: false, async (cx, _) =>
+    {
+        // #109: mensagens antigas guardaram o link inteiro com o código do cliente; a migração esconde o código.
+        var conversa = Guid.NewGuid();
+        var codigo = ClienteLinkCardapioRules.GerarCodigo();
+        var comCodigo = Guid.NewGuid();
+        var curto = Guid.NewGuid();
+        await cx.ExecuteAsync(@"INSERT INTO mensagens (id, id_conversa, direcao, conteudo, status, tipo, data_criacao) VALUES
+            (@comCodigo, @conversa, 'saida', @texto, 'enviada', 'texto', NOW()),
+            (@curto, @conversa, 'saida', 'veja x?c=ab aqui', 'enviada', 'texto', NOW())",
+            new { comCodigo, curto, conversa, texto = $"Toque aqui: https://app.zippygo.com.br/cardapio/{conversa}?c={codigo}" });
+
+        await cx.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(Pasta, "20270104_01_mascarar_codigo_link_cliente.sql")));
+
+        var gravado = await cx.ExecuteScalarAsync<string>("SELECT conteudo FROM mensagens WHERE id = @comCodigo", new { comCodigo });
+        Assert.DoesNotContain(codigo, gravado);
+        Assert.Contains("?c=oculto", gravado);
+        // c= curto não é código do cliente: fica intacto.
+        Assert.Equal("veja x?c=ab aqui", await cx.ExecuteScalarAsync<string>("SELECT conteudo FROM mensagens WHERE id = @curto", new { curto }));
+        Assert.Equal(1, await cx.ExecuteScalarAsync<int>("SELECT COUNT(*)::int FROM delivery_tracking_schema_versions WHERE version = '20270104_01_mascarar_codigo_link_cliente'"));
+    });
+
     private static async Task Com(bool migrar, Func<NpgsqlConnection, NpgsqlDataSource, Task> teste)
     {
         var baseOptions = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("TEST_DELIVERY_DATABASE")!);

@@ -15,6 +15,11 @@ public interface IClienteAcessoService
     /// <summary>Sessão aberta pelo link libera a outra tela que mostra o mesmo código.</summary>
     Task<bool> LiberarOutraTelaAsync(Guid estabelecimentoId, string? token, string? conferencia);
     Task<bool> RecusarOutraTelaAsync(Guid estabelecimentoId, string? token, string? conferencia);
+    /// <summary>
+    /// O cliente escreveu na conversa o código de conferência que o site mostra? Devolve o que o robô responde (basta tocar no
+    /// link); nulo se a mensagem não é o código de uma espera aberta deste número. Não libera nada.
+    /// </summary>
+    Task<string?> RespostaAoCodigoDeConferenciaAsync(Guid estabelecimentoId, string telefone, string? texto);
     Task<ClienteSessao> RequireAsync(Guid estabelecimentoId, string? token, string? telefone = null);
     Task<ClienteSessaoDto> ProfileAsync(Guid estabelecimentoId, string? token);
     Task LogoutAsync(Guid estabelecimentoId, string? token);

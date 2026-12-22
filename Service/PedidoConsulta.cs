@@ -144,6 +144,18 @@ namespace APIBack.Service
         }
     }
 
+    /// <summary>Itens do pedido como o cliente le no WhatsApp: uma linha por item, nunca o JSON da coluna pedido.items.</summary>
+    public static class ItensDoPedidoRules
+    {
+        public static string? Texto(string? raw)
+        {
+            var linhas = LegacyItemsParser.Parse(raw).Select(item => CardapioConfirmacaoRules.LinhaDoItem(
+                Math.Max(1, item.Quantidade), item.Nome,
+                item.Adicionais.Select(a => a.Quantidade > 1 ? $"{a.Quantidade}x {a.Nome}" : a.Nome))).ToList();
+            return linhas.Count == 0 ? null : string.Join("\n", linhas);
+        }
+    }
+
     /// <summary>
     /// Le a coluna legada pedido.items (texto livre ou JSON) e devolve linhas de pedido. Usada quando
     /// o pedido nao tem itens estruturados (pedido_item), ou seja, pedidos antigos e iFood.

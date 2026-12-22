@@ -916,6 +916,26 @@ namespace APIBack.Tests.Unit
             f.Rastreio.Verify(r => r.EnsureTokenAsync(It.IsAny<int>()), Times.Never);
         }
 
+        [Theory]
+        [InlineData("retirada", "pendente", true, true)]
+        [InlineData("retirada", "pendente", false, false)]
+        [InlineData("retirada", "concluido", true, false)]
+        [InlineData("entrega", "pendente", true, false)]
+        public async Task An_open_pickup_marked_ready_tells_the_customer_to_come(string tipo, string statusReal, bool pronto, bool esperado)
+        {
+            var f = new Fixture();
+            var pedido = Pedido(CardapioPedidoStatus.Aceito, tipoEntrega: tipo);
+            pedido.IdPedido = 81;
+            f.Repo.Setup(r => r.ObterAsync(pedido.Id)).ReturnsAsync(pedido);
+            f.Repo.Setup(r => r.ObterStatusPedidoRealAsync(Estabelecimento, 81)).ReturnsAsync(statusReal);
+            f.Repo.Setup(r => r.PedidoRealProntoAsync(Estabelecimento, 81)).ReturnsAsync(pronto);
+
+            var status = await f.Build().ObterStatusAsync(pedido.Id);
+
+            Assert.Equal(esperado, status!.ProntoParaRetirar);
+            Assert.Equal(statusReal, status.StatusEntrega);
+        }
+
         [Fact]
         public async Task Ready_for_pickup_notice_does_nothing_when_disabled_in_settings()
         {

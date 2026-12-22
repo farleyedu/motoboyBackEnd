@@ -57,6 +57,20 @@ WHERE l.estabelecimento_id=@Store AND l.merchant_id=@Merchant AND l.external_ord
             await RenumberActiveStopsAsync(c, tx, store, stop.MotoboyId);
             await EnterReturningIfIdleAsync(c, tx, store, stop.MotoboyId);
         }
+        else if (remote == "DISPATCHED")
+        {
+            // Despacho confirmado: se o motoboy está online e não pausou, a parada iFood vira a entrega atual
+            // e dá para coletar/entregar. TryPromoteNextAsync só promove quando o bloqueio de saída (preparo
+            // pronto + despacho) já caiu; antes desta chamada nenhuma transição re-promovia uma parada
+            // 'assigned' de um motoboy ocioso, e o pedido ficava preso em "Aguardando". Pausado espera o
+            // próprio resume (ResumeAsync), que já promove. O despacho não conta como coleta.
+            var elegivel = await GetEligibilityAsync(c, tx, stop.MotoboyId, store);
+            if (elegivel.SessionId.HasValue && !elegivel.IsPaused)
+            {
+                await TryPromoteNextAsync(c, tx, store, stop.MotoboyId);
+                await RenumberActiveStopsAsync(c, tx, store, stop.MotoboyId);
+            }
+        }
         // DSP não comprova coleta: somente o comando de coleta grava picked_up_at_utc.
         var version = await BumpRouteVersionAsync(c, tx, store, stop.MotoboyId);
         await EmitQueueEventAsync(c, tx, store, stop.MotoboyId, pedido,

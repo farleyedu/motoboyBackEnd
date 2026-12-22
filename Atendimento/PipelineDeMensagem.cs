@@ -70,6 +70,7 @@ namespace APIBack.Atendimento
         private readonly ILogger<PipelineDeMensagem> _logger;
         private readonly IAssistenteInternoWhatsapp? _assistente;
         private readonly IClienteLinkCardapioService? _links;
+        private readonly IClienteAcessoService? _acesso;
 
         public PipelineDeMensagem(
             IIngressoDeConversa ingresso,
@@ -79,8 +80,9 @@ namespace APIBack.Atendimento
             ILogger<PipelineDeMensagem> logger,
             ICardapioPedidoWebService? pedidosWeb = null, IExecucaoAtendimentoRepository? execucoes = null,
             APIBack.Service.ISituacaoComercialService? situacoes = null, IAssistenteInternoWhatsapp? assistente = null,
-            IClienteLinkCardapioService? links = null)
+            IClienteLinkCardapioService? links = null, IClienteAcessoService? acesso = null)
         {
+            _acesso = acesso;
             _links = links;
             _assistente = assistente;
             _situacoes = situacoes;
@@ -204,6 +206,13 @@ namespace APIBack.Atendimento
                 return;
             }
 
+            // O site mostra um código só para conferir entre as telas; quem o manda aqui precisa é tocar no link, não do menu.
+            if (await TentarExplicarCodigoDeConferenciaAsync(idConversa, canal, telefone, textoUsuario))
+            {
+                _logger.LogInformation("[atend] ev=decisao conversa={Conversa} regra=codigo_de_conferencia acao=explicado", idConversa);
+                return;
+            }
+
             var primeira = ingresso.NovaConversa || ingresso.ReiniciadaPorExpiracao || ingresso.AposEncerramentoManualEm.HasValue;
             await _executor.ExecutarAsync(new MensagemRecebida(
                 idConversa, canal, telefone, input.Texto, input.TextoInterpretado, primeira, input.DataMensagemUtc ?? DateTime.UtcNow, wa, input.Mensagem.Tipo));
@@ -305,6 +314,23 @@ namespace APIBack.Atendimento
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "[atend] ev=erro conversa={Conversa} etapa=link_cardapio_pendente", idConversa);
+                return false;
+            }
+        }
+
+        private async Task<bool> TentarExplicarCodigoDeConferenciaAsync(Guid idConversa, CanalWhatsapp canal, string telefone, string? texto)
+        {
+            if (_acesso == null) return false;
+            try
+            {
+                var resposta = await _acesso.RespostaAoCodigoDeConferenciaAsync(canal.IdEstabelecimento, telefone, texto);
+                if (resposta == null) return false;
+                await _enviador.EnviarAsync(idConversa, canal, telefone, new AcaoResponder(resposta));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[atend] ev=erro conversa={Conversa} etapa=codigo_de_conferencia", idConversa);
                 return false;
             }
         }

@@ -302,14 +302,37 @@ VALUES (@Id, @Loja, @PedidoId, 'cancelado', @Ator, @Motivo);",
             return snapshot;
         }
 
-        public async Task<MotoboyQueueDto> GetQueueAsync(Guid estabelecimentoId, int motoboyId, CancellationToken cancellationToken = default)
+        public Task<MotoboyQueueDto> GetQueueAsync(Guid estabelecimentoId, int motoboyId, CancellationToken cancellationToken = default) =>
+            // Leitura sob RepeatableRead: um escritor concorrente da mesma fila pode abortar o snapshot com 40001
+            // (serialization_failure). Como a leitura não muda nada, repetimos poucas vezes em vez de devolver 503 por
+            // um conflito passageiro. Cada tentativa abre conexão e transação novas (uma transação abortada não serve).
+            ComRetryDeSerializacaoAsync(async () =>
+            {
+                await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+                var version = await GetVersionAsync(connection, transaction, estabelecimentoId, motoboyId, cancellationToken);
+                var snapshot = await BuildSnapshotAsync(connection, transaction, estabelecimentoId, motoboyId, version, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return snapshot;
+            }, cancellationToken);
+
+        /// <summary>
+        /// Repete uma leitura idempotente quando o Postgres aborta por conflito passageiro de concorrência
+        /// (40001 serialization_failure ou 40P01 deadlock_detected). Backoff curto e crescente; na última tentativa
+        /// o erro passa adiante. Só para leituras que podem rodar de novo sem efeito colateral.
+        /// </summary>
+        internal static async Task<T> ComRetryDeSerializacaoAsync<T>(Func<Task<T>> leitura, CancellationToken cancellationToken)
         {
-            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
-            var version = await GetVersionAsync(connection, transaction, estabelecimentoId, motoboyId, cancellationToken);
-            var snapshot = await BuildSnapshotAsync(connection, transaction, estabelecimentoId, motoboyId, version, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return snapshot;
+            const int maxTentativas = 4;
+            for (var tentativa = 1; ; tentativa++)
+            {
+                try { return await leitura(); }
+                catch (PostgresException ex) when (tentativa < maxTentativas &&
+                    ex.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(20 * tentativa), cancellationToken);
+                }
+            }
         }
 
         // =====================================================================

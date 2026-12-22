@@ -170,6 +170,23 @@ public sealed class ClienteAcessoTests
 
     // ---- P47: checkout em outro aparelho (computador espera, celular libera) ----
 
+    [Theory]
+    [InlineData("k7p2", true)]
+    [InlineData(" K7P2. ", true)]
+    [InlineData("Código: K7P2", true)]
+    [InlineData("K7P3", false)]
+    [InlineData("casa", false)]
+    [InlineData("quero o k7p2", false)]
+    [InlineData(null, false)]
+    public async Task Codigo_de_conferencia_mandado_na_conversa_e_explicado_sem_liberar_nada(string? texto, bool explica)
+    {
+        _links.Setup(l => l.ConferenciaAguardandoAsync(_est, It.Is<IReadOnlyList<string>>(v => v.Contains("5534991230001")))).ReturnsAsync("K7P2");
+        var resposta = await Service.RespostaAoCodigoDeConferenciaAsync(_est, "+5534991230001", texto);
+        if (explica) Assert.Contains("tocar no link", resposta); else Assert.Null(resposta);
+        Assert.Null(await Service.RespostaAoCodigoDeConferenciaAsync(_est, "+5534998887777", texto));
+        _links.Verify(l => l.LiberarEsperaAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string>(), It.IsAny<Guid>()), Times.Never);
+    }
+
     private string? _esperaHash;
 
     private void EsperaCriada() => _links.Setup(l => l.CriarEsperaAsync(_est, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>()))
@@ -358,5 +375,41 @@ public sealed class ClienteLinkCardapioTests
             .ReturnsAsync(true).ReturnsAsync(false);
         Assert.StartsWith("Toque aqui para continuar seu pedido:", await Service().TextoDoLinkPendenteAsync(_loja, _conversa, "+5534991230001"));
         Assert.Null(await Service().TextoDoLinkPendenteAsync(_loja, _conversa, "+5534991230001"));
+    }
+}
+
+/// <summary>#109: o código de acesso do cliente (?c=…) nunca pode escapar para o painel.</summary>
+public sealed class MascararCodigoLinkClienteTests
+{
+    [Fact]
+    public void Esconde_o_codigo_do_link_e_mantem_o_resto()
+    {
+        var codigo = ClienteLinkCardapioRules.GerarCodigo();
+        var texto = $"Toque aqui para continuar seu pedido: https://app.zippygo.com.br/cardapio/{Guid.NewGuid()}?c={codigo}";
+        var mascarado = ClienteLinkCardapioRules.MascararCodigo(texto)!;
+        Assert.DoesNotContain(codigo, mascarado);
+        Assert.Contains("?c=" + ClienteLinkCardapioRules.CodigoOculto, mascarado);
+        Assert.StartsWith("Toque aqui para continuar seu pedido:", mascarado);
+    }
+
+    [Fact]
+    public void Preserva_nulo_vazio_e_textos_sem_codigo()
+    {
+        Assert.Null(ClienteLinkCardapioRules.MascararCodigo(null));
+        Assert.Equal("", ClienteLinkCardapioRules.MascararCodigo(""));
+        const string semCodigo = "Pedido #5016 confirmado. Veja o cardápio em /cardapio/loja";
+        Assert.Equal(semCodigo, ClienteLinkCardapioRules.MascararCodigo(semCodigo));
+        // c= curto (não é o código de 43 chars) não é tocado.
+        Assert.Equal("x?c=ab", ClienteLinkCardapioRules.MascararCodigo("x?c=ab"));
+    }
+
+    [Fact]
+    public void Esconde_tambem_no_meio_do_texto_e_em_segundo_parametro()
+    {
+        var codigo = ClienteLinkCardapioRules.GerarCodigo();
+        var mascarado = ClienteLinkCardapioRules.MascararCodigo($"antes http://x/cardapio/l?a=1&c={codigo} depois")!;
+        Assert.DoesNotContain(codigo, mascarado);
+        Assert.Contains("&c=" + ClienteLinkCardapioRules.CodigoOculto + " depois", mascarado);
+        Assert.StartsWith("antes ", mascarado);
     }
 }

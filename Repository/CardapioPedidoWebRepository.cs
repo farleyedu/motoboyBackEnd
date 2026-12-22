@@ -454,6 +454,13 @@ SELECT id FROM cardapio_pedido_publico
                 return status.HasValue ? APIBack.Model.Enum.StatusPedidoExtensions.ToApiKey(status) : null;
             });
 
+        public Task<bool> PedidoRealProntoAsync(Guid estabelecimentoId, int pedidoId) =>
+            GuardAsync(async connection =>
+                await APIBack.Atendimento.Chat.ChatSchema.ProntoAsync(connection)
+                && await connection.ExecuteScalarAsync<bool>(
+                    "SELECT EXISTS (SELECT 1 FROM pedido WHERE id = @Id AND id_estabelecimento = @Loja AND pronto_em IS NOT NULL);",
+                    new { Id = pedidoId, Loja = estabelecimentoId }));
+
         private sealed class ConversaRow
         {
             public Guid ConversaId { get; set; }

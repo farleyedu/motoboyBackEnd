@@ -31,6 +31,7 @@ namespace APIBack.Tests.Unit
             public Mock<IExecutorDeAtendimento> Executor { get; } = new();
             public Mock<IEnviadorDeRespostas> Enviador { get; } = new();
             public Mock<ICardapioPedidoWebService> PedidosWeb { get; } = new();
+            public Mock<IClienteAcessoService> Acesso { get; } = new();
             public CanalWhatsapp Canal { get; } = new()
             {
                 Id = Guid.NewGuid(), IdEstabelecimento = Loja, PhoneNumberId = "821317791056700", NumeroE164 = "+5534991480112",
@@ -49,12 +50,27 @@ namespace APIBack.Tests.Unit
             }
 
             public PipelineDeMensagem Build() =>
-                new(Ingresso.Object, Conversas.Object, Executor.Object, Enviador.Object, NullLogger<PipelineDeMensagem>.Instance, PedidosWeb.Object);
+                new(Ingresso.Object, Conversas.Object, Executor.Object, Enviador.Object, NullLogger<PipelineDeMensagem>.Instance, PedidosWeb.Object, acesso: Acesso.Object);
         }
 
         private static ConversationProcessingInput Input(string texto = "oi", string de = "5534999990000") => new(
             new WebhookMessageDto { Id = "wamid.AAA", De = de, Tipo = "text" }, texto, "5534991480112", "821317791056700", DateTime.UtcNow,
             new WebhookChangeValueDto(), texto);
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Codigo_de_conferencia_recebe_a_explicacao_no_lugar_do_menu_e_so_com_o_robo_atendendo(bool roboAtende)
+        {
+            var f = new Fixture();
+            f.Acesso.Setup(a => a.RespostaAoCodigoDeConferenciaAsync(Loja, "+5534999990000", "6fh3")).ReturnsAsync("toque no link");
+            f.Conversas.Setup(c => c.ObterControleConversaAsync(Conversa, null)).ReturnsAsync(new ConversationControlDto { ConversationId = Conversa, CanBotReply = roboAtende });
+
+            await f.Build().ExecutarAsync(Input("6fh3"), f.Canal);
+
+            f.Enviador.Verify(e => e.EnviarAsync(Conversa, f.Canal, "+5534999990000", new AcaoResponder("toque no link")), roboAtende ? Times.Once() : Times.Never());
+            f.Executor.Verify(e => e.ExecutarAsync(It.IsAny<MensagemRecebida>()), Times.Never);
+        }
 
         [Fact]
         public async Task Mensagem_normal_chega_ao_motor_com_o_canal_e_marca_a_primeira_mensagem_da_conversa()

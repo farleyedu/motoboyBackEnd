@@ -132,6 +132,17 @@ namespace APIBack.Tests.Unit
     public class LegacyItemsParserTests
     {
         [Fact]
+        public void Itens_na_mensagem_ao_cliente_saem_um_por_linha_e_nunca_em_json()
+        {
+            var texto = ItensDoPedidoRules.Texto(
+                "[{\"nome\":\"Coxinha de Frango\",\"quantidade\":3,\"preco\":8.00},{\"nome\":\"X-Bacon\",\"quantidade\":1,\"adicionais\":[{\"nome\":\"Ovo\",\"quantidade\":2},{\"nome\":\"Queijo\"}]}]");
+
+            Assert.Equal("3x Coxinha de Frango\n1x X-Bacon (+ 2x Ovo, Queijo)", texto);
+            Assert.Equal("2x Pastel\n1x Suco", ItensDoPedidoRules.Texto("2x Pastel; Suco"));
+            Assert.Null(ItensDoPedidoRules.Texto(null));
+        }
+
+        [Fact]
         public void Empty_returns_no_items()
         {
             Assert.Empty(LegacyItemsParser.Parse(null));

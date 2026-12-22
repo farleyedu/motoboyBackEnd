@@ -193,6 +193,7 @@ namespace APIBack.Service
             {
                 StatusEntrega = statusEntrega,
                 RastreioToken = rastreio,
+                ProntoParaRetirar = await ProntoParaRetirarAsync(pedido, statusEntrega),
                 FormaPagamento = pedido.PagamentoOnline
                     ? CardapioPagamentoRules.FormaPagamentoDoPedido(pedido.MetodoOnline)
                     : pedido.FormaPagamento,
@@ -233,6 +234,14 @@ namespace APIBack.Service
                 _logger.LogWarning(ex, "Link de rastreio do pedido {Pedido} indisponivel.", idPedido);
                 return (status, null);
             }
+        }
+
+        /// <summary>O mesmo "pronto" que dispara o "pode vir retirar" no WhatsApp; pedido encerrado nao esta mais esperando.</summary>
+        private async Task<bool> ProntoParaRetirarAsync(CardapioPedidoPublico pedido, string? statusReal)
+        {
+            if (EhEntrega(pedido) || pedido.IdPedido is not { } idPedido) return false;
+            if (statusReal is null or "concluido" or "cancelado" or "encerrado_auto") return false;
+            return await _repository.PedidoRealProntoAsync(pedido.IdEstabelecimento, idPedido);
         }
 
         // =====================================================================

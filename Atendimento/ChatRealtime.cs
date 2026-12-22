@@ -66,7 +66,8 @@ namespace APIBack.Atendimento
                 providerId = string.IsNullOrWhiteSpace(mensagem.IdProvedor) ? mensagem.IdMensagemWa : mensagem.IdProvedor,
                 direction = entrada ? "in" : "out",
                 type = mensagem.Tipo,
-                text = Cortar(MidiaRecebida.TextoLegivel(mensagem.Conteudo), 4000),
+                // Evento em tempo real do painel: o código de acesso do cliente (?c=…) nunca sai daqui (#109).
+                text = Cortar(APIBack.Service.ClienteLinkCardapioRules.MascararCodigo(MidiaRecebida.TextoLegivel(mensagem.Conteudo)) ?? string.Empty, 4000),
                 createdBy = mensagem.CriadaPor,
                 createdAt = DateTime.SpecifyKind(mensagem.DataHora, DateTimeKind.Utc),
                 status = mensagem.Status,

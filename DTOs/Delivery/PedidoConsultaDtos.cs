@@ -24,6 +24,8 @@ namespace APIBack.DTOs.Delivery
         public int? MotoboyId { get; set; }
         public string? MotoboyNome { get; set; }
         public int QuantidadeItens { get; set; }
+        /// <summary>Produtos diferentes (QuantidadeItens conta unidades). Nulo quando nao se sabe (iFood).</summary>
+        public int? ItensDiferentes { get; set; }
         public Guid? ConversaId { get; set; }
         /// <summary>Produto de maior preco unitario do pedido, usado como capa no historico.</summary>
         public string? CapaItemNome { get; set; }

@@ -122,6 +122,9 @@ namespace APIBack.Repository.Interface
 
         /// <summary>Status do pedido real do delivery (pendente, atribuido, em_rota...), para a fase do cancelamento.</summary>
         Task<string?> ObterStatusPedidoRealAsync(Guid estabelecimentoId, int pedidoId);
+
+        /// <summary>A loja marcou o pedido real como pronto (pedido.pronto_em)? Falso sem a migracao do chat novo.</summary>
+        Task<bool> PedidoRealProntoAsync(Guid estabelecimentoId, int pedidoId);
     }
 
     /// <summary>Resultado de recusa/cancelamento. <see cref="ReembolsoId"/> != null quando o dinheiro vai voltar.</summary>

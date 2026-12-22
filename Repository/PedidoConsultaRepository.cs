@@ -392,7 +392,11 @@ AND (il.display_number ILIKE @Like OR il.external_order_id::text ILIKE @Like OR 
             dto.CriadoEm = DeliveryRules.ParseStoredDateTime(row.DataPedidoRaw);
             dto.MotoboyId = row.MotoboyId;
             dto.MotoboyNome = row.MotoboyNome;
-            dto.QuantidadeItens = LegacyItemsParser.CountUnits(row.Items);
+            var itensDaColuna = LegacyItemsParser.Parse(row.Items);
+            dto.QuantidadeItens = itensDaColuna.Sum(item => Math.Max(1, item.Quantidade));
+            dto.ItensDiferentes = dto.Origem == "ifood" || itensDaColuna.Count == 0
+                ? null
+                : itensDaColuna.Select(item => item.Nome).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             dto.ConversaId = row.ConversaId;
             dto.CapaItemNome = row.CapaItemNome;
             dto.CapaImagemUrl = row.CapaImagemUrl;

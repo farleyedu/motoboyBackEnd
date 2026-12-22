@@ -48,6 +48,18 @@ public static class ClienteLinkCardapioRules
         Regex.Replace(texto, Regex.Escape(urlDoCardapio) + @"(?![\w/?#&=%-])", urlComCodigo.Replace("$", "$$"));
 
     public static string MensagemComLink(string url) => $"Toque aqui para continuar seu pedido: {url}";
+
+    /// <summary>O que o painel vê no lugar do código do cliente.</summary>
+    public const string CodigoOculto = "oculto";
+
+    /// <summary>
+    /// Esconde o código de acesso do cliente (o parâmetro ?c=… do link do cardápio) de qualquer texto antes de
+    /// gravá-lo ou mostrá-lo no painel. O código tem 43 caracteres base64url e nunca deveria ser gravado (segue só
+    /// no link enviado ao WhatsApp); um atendente que o visse poderia abrir o cardápio como o cliente. Preserva nulo
+    /// e não toca em nada além do valor do c= (o resto do link e do texto fica igual).
+    /// </summary>
+    public static string? MascararCodigo(string? texto) =>
+        string.IsNullOrEmpty(texto) ? texto : Regex.Replace(texto, @"(?<=[?&]c=)[A-Za-z0-9_-]{20,}", CodigoOculto);
 }
 
 public interface IClienteLinkCardapioService

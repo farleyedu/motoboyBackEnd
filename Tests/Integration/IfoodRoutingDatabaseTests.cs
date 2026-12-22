@@ -239,4 +239,40 @@ INSERT INTO delivery_settings(estabelecimento_id) VALUES(@StoreA);
         await commands.MarkSendingAsync(claimed!);
         Assert.True(await db.Scalar<bool>("SELECT send_started_at_utc IS NOT NULL FROM ifood_outbound_commands"));
     }
+
+    [DeliveryDatabaseFact]
+    public async Task IfoodRouting_OfficialDispatchPromotesIdleRiderWithoutManualResume()
+    {
+        // Defeito 99: motoboy online e ocioso aceita a rota iFood; a loja despacha; antes da correção o
+        // DISPATCHED projetado não promovia a parada 'assigned', e o pedido ficava preso em "Aguardando".
+        await using var db = await RoutingDatabase(); await EnableRouting(db);
+        await Project(db, await ProjectionEvent(db, "CFM")); await Project(db, await ProjectionEvent(db, "RTP", 2));
+        var queue = new PedidoQueueRepository(db.Source);
+        await queue.AssignAsync(db.StoreA, 1, 1, 100); await queue.AcceptOfferAsync(db.StoreA, 1);
+        // Sem despacho oficial a saída está bloqueada: o ocioso ainda não tem entrega atual.
+        var beforeDispatch = await queue.GetQueueAsync(db.StoreA, 1);
+        Assert.Null(beforeDispatch.Current); Assert.Equal(100, Assert.Single(beforeDispatch.Next).PedidoId);
+        // Despacho oficial projetado: a parada vira a entrega atual sozinha, sem ResumeAsync.
+        Assert.Equal("applied", await Project(db, await ProjectionEvent(db, "DSP", 3)));
+        var afterDispatch = await queue.GetQueueAsync(db.StoreA, 1);
+        Assert.Equal(100, afterDispatch.Current!.PedidoId);
+        Assert.Null(afterDispatch.Current.PickedUpAtUtc); // despacho não conta como coleta
+        Assert.Empty(afterDispatch.Next);
+        Assert.True(await db.Scalar<bool>("SELECT status_pedido=2 FROM pedido WHERE id=100"));
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task IfoodRouting_OfficialDispatchDoesNotPromoteWhileRiderIsPaused()
+    {
+        // Pausado espera o próprio resume: o despacho não fura a pausa do motoboy.
+        await using var db = await RoutingDatabase(); await EnableRouting(db);
+        await Project(db, await ProjectionEvent(db, "CFM")); await Project(db, await ProjectionEvent(db, "RTP", 2));
+        var queue = new PedidoQueueRepository(db.Source);
+        await queue.AssignAsync(db.StoreA, 1, 1, 100); await queue.AcceptOfferAsync(db.StoreA, 1);
+        await db.Execute("UPDATE motoboy_active_sessions SET paused_at_utc=NOW() WHERE motoboy_id=1");
+        Assert.Equal("applied", await Project(db, await ProjectionEvent(db, "DSP", 3)));
+        Assert.Null((await queue.GetQueueAsync(db.StoreA, 1)).Current);
+        // Ao retomar, aí sim promove.
+        Assert.Equal(100, (await queue.ResumeAsync(db.StoreA, 1, 1)).Current!.PedidoId);
+    }
 }

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using APIBack.Automation.Interfaces;
 using APIBack.DTOs.Clientes;
 using APIBack.Repository.Interface;
@@ -98,6 +99,22 @@ public sealed class ClienteAcessoService(IClienteEnderecoRepository enderecos, I
         var sessao = await RequireAsync(estabelecimentoId, token);
         if (!ClienteLinkCardapioRules.ConferenciaValida(conferencia)) return false;
         return await links.RecusarEsperaAsync(estabelecimentoId, CardapioConfirmacaoRules.VariantesTelefone(sessao.Telefone), conferencia!);
+    }
+
+    public const string RespostaDoCodigoDeConferencia =
+        "Não precisa enviar o código. 😉\n\nÉ só *tocar no link* que mandamos aqui na conversa e conferir se o código é o mesmo da outra tela.";
+
+    private static readonly Regex CodigoNaMensagem = new(@"^\s*(?:c[oó]digo[\s:]*)?([a-z0-9]{4})\s*[.!]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public async Task<string?> RespostaAoCodigoDeConferenciaAsync(Guid estabelecimentoId, string telefone, string? texto)
+    {
+        var match = CodigoNaMensagem.Match(texto ?? "");
+        if (!match.Success) return null;
+        var codigo = match.Groups[1].Value.ToUpperInvariant();
+        if (!ClienteLinkCardapioRules.ConferenciaValida(codigo)) return null;
+        // "Oito" ou "casa" também têm 4 letras: só vale o código que está mesmo esperando para este WhatsApp.
+        var aguardando = await links.ConferenciaAguardandoAsync(estabelecimentoId, CardapioConfirmacaoRules.VariantesTelefone(telefone));
+        return aguardando == codigo ? RespostaDoCodigoDeConferencia : null;
     }
 
     public async Task<ClienteSessaoDto> PedirLinkAsync(Guid estabelecimentoId, string telefone)

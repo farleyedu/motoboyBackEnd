@@ -40,6 +40,8 @@ namespace APIBack.DTOs.Cardapio
         /// encerrado_auto). Nulo antes do aceite e na retirada.
         /// </summary>
         public string? StatusEntrega { get; set; }
+        /// <summary>Retirada aceita, ainda em aberto, que a loja ja marcou como pronta: o cliente pode ir buscar.</summary>
+        public bool ProntoParaRetirar { get; set; }
         /// <summary>Token do link publico de rastreio (/rastreio/{token}), so enquanto ha motoboy com o pedido.</summary>
         public string? RastreioToken { get; set; }
         /// <summary>Forma escolhida no checkout: a tela diz se esta pago online ou como pagar na entrega ou retirada.</summary>
