@@ -174,6 +174,8 @@ namespace APIBack.DTOs.Cardapio
     public class TrocarTelefonePedidoPublicoRequest
     {
         public string? Telefone { get; set; }
+        /// <summary>Codigo do pedido (o "CDP-..." que o cliente ve). Exigido para autorizar a troca, alem do id (GUID).</summary>
+        public string? Codigo { get; set; }
     }
 
     public class AceitarCardapioPedidoResultDto

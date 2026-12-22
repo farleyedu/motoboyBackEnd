@@ -255,6 +255,14 @@ builder.Services.AddScoped<APIBack.Mesas.Pedidos.PedidosSistema>();
 builder.Services.AddScoped<APIBack.Mesas.Sessao.IMesasSessaoGancho, APIBack.Mesas.Pedidos.PedidosSessaoGancho>();
 builder.Services.AddScoped<APIBack.Mesas.Sessao.IMesasAlertaFonte, APIBack.Mesas.Pedidos.PedidosAlertaFonte>();
 builder.Services.AddHostedService<APIBack.Mesas.Pedidos.PedidosWorker>();
+// Mesas P14: conta, divisao, pagamentos manuais e a ponte para o Caixa (/api/v2/mesas/conta). O gancho de encerrar/reabrir entra
+// DEPOIS do P08 (entrega presumida roda antes do saldo e da ponte). ContaService tambem responde a autorizacao do gerente (desconto/estorno/taxa).
+builder.Services.AddScoped<APIBack.Mesas.Conta.ContaService>();
+builder.Services.AddScoped<APIBack.Mesas.Nucleo.IMesasAcaoExecutor>(sp => sp.GetRequiredService<APIBack.Mesas.Conta.ContaService>());
+builder.Services.AddScoped<APIBack.Mesas.Sessao.IMesasSessaoGancho, APIBack.Mesas.Ponte.ContaEncerramentoGancho>();
+// Mesas P15: gorjeta, avaliacao, repasse (D14) e ganhos do garcom (/api/v2/mesas/ganhos, /relatorios). Lanca o repasse no livro/Equipe.
+builder.Services.AddScoped<APIBack.Mesas.Ganhos.GanhosService>();
+builder.Services.AddScoped<APIBack.Mesas.Relatorios.RelatoriosService>();
 // Mesas P12: resumo do app do garcom e avisos (push) no celular dele (/api/v2/mesas/garcom).
 builder.Services.AddSingleton<APIBack.Mesas.Garcom.GarcomPushFila>();
 builder.Services.AddSingleton<APIBack.Mesas.Garcom.GarcomPushService>();
@@ -425,6 +433,9 @@ builder.Services.AddRateLimiter(options =>
             _ => new TokenBucketRateLimiterOptions { TokenLimit = 5, TokensPerPeriod = 1,
                 ReplenishmentPeriod = TimeSpan.FromSeconds(2), AutoReplenishment = true, QueueLimit = 0 });
     });
+    // Login/refresh/esqueci-senha (bloco B da auditoria): trava forca-bruta por IP e, quando ha e-mail no corpo,
+    // por IP+e-mail. A chave reutiliza o X-Forwarded-For so quando vem do proxy (rede privada).
+    options.AddPolicy(APIBack.Seguranca.RateLimitAutenticacao.Politica, APIBack.Seguranca.RateLimitAutenticacao.Particionar);
 });
 builder.Services.AddHostedService<DeliveryMigrationHostedService>();
 builder.Services.AddHostedService<APIBack.Printing.PrintWorker>();
@@ -565,6 +576,8 @@ var corsAllowedOrigins = builder.Configuration
         "http://127.0.0.1:8081"
     };
 
+// Em producao o CORS aceita apenas Cors:AllowedOrigins; fora de producao tambem libera preview da Vercel e localhost (bloco F).
+var ehProducaoCors = builder.Environment.IsProduction();
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowAll", policy =>
@@ -575,6 +588,9 @@ builder.Services.AddCors(options =>
                   if (corsAllowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)) return true;
 
                   if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+
+                  // Fora da lista explicita, em producao nada mais e aceito (sem preview da Vercel nem localhost).
+                  if (ehProducaoCors) return false;
 
                   // Deploys de preview da Vercel trocam de subdominio a cada build.
                   if (uri.Scheme == Uri.UriSchemeHttps && uri.Host.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase))
@@ -657,6 +673,8 @@ app.UseMiddleware<JwtAuthenticationMiddleware>();
 app.UseMiddleware<APIBack.Middleware.SituacaoComercialMiddleware>();
 // Modulo comercial valendo no servidor para as rotas sem [RequireModule] (ModuleEnforcement: warn por padrao, enforce, off).
 app.UseMiddleware<APIBack.Middleware.ModuloPorRotaMiddleware>();
+// Coleta o e-mail do corpo (login/esqueci-senha) antes do rate limiter, para particionar por IP+e-mail (bloco B).
+app.UseMiddleware<APIBack.Seguranca.RateLimitAutenticacao.EmailMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
 

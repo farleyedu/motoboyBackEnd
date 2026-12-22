@@ -254,6 +254,10 @@ namespace APIBack.Controllers
         [HttpPost("pedidos/{id:guid}/novo-codigo")]
         public async Task<IActionResult> GerarNovoCodigo(Guid id)
         {
+            if (!LimitePublicoDoCardapio.Permitir(HttpContext, _cache, "novo-codigo", 10, TimeSpan.FromMinutes(10)))
+            {
+                return StatusCode(429, ApiResponse<object>.Fail("Muitas tentativas. Tente de novo em alguns minutos."));
+            }
             try
             {
                 var response = await _pedidosWeb.GerarNovoCodigoAsync(id);
@@ -308,10 +312,18 @@ namespace APIBack.Controllers
             {
                 return BadRequestErrorResponse("Informe o WhatsApp do pedido.");
             }
+            if (string.IsNullOrWhiteSpace(request.Codigo))
+            {
+                return BadRequestErrorResponse("Informe o codigo do pedido.");
+            }
+            if (!LimitePublicoDoCardapio.Permitir(HttpContext, _cache, "trocar-telefone", 10, TimeSpan.FromMinutes(10)))
+            {
+                return StatusCode(429, ApiResponse<object>.Fail("Muitas tentativas. Tente de novo em alguns minutos."));
+            }
 
             try
             {
-                var response = await _pedidosWeb.TrocarTelefoneAsync(id, request.Telefone);
+                var response = await _pedidosWeb.TrocarTelefoneAsync(id, request.Telefone, request.Codigo);
                 return Ok(ApiResponse<CardapioConfirmacaoDto>.Ok(response));
             }
             catch (KeyNotFoundException ex)

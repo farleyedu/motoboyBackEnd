@@ -130,10 +130,16 @@ namespace APIBack.Service
             return await GerarCodigoAsync(id);
         }
 
-        public async Task<CardapioConfirmacaoDto> TrocarTelefoneAsync(Guid id, string telefoneBruto)
+        public async Task<CardapioConfirmacaoDto> TrocarTelefoneAsync(Guid id, string telefoneBruto, string? codigo)
         {
             var pedido = await _repository.ObterAsync(id)
                 ?? throw new KeyNotFoundException("Pedido nao encontrado.");
+            // Alem do id (GUID), exige o codigo atual do pedido: so quem fez o pedido o conhece. Codigo ausente ou
+            // errado responde igual a pedido inexistente, para nao revelar se o id existe.
+            if (string.IsNullOrWhiteSpace(codigo) || !string.Equals(pedido.Codigo, codigo.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KeyNotFoundException("Pedido nao encontrado.");
+            }
             await ExigirCardapioDisponivelAsync(pedido.IdEstabelecimento);
             var telefone = PhoneKey.ToE164(telefoneBruto);
             if (telefone == null)

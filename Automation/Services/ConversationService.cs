@@ -94,7 +94,7 @@ namespace APIBack.Automation.Services
         {
             if (string.IsNullOrWhiteSpace(idMensagemWa))
             {
-                _logger.LogWarning("Mensagem de entrada sem IdMensagemWa para IdWa={WaId}", idWa);
+                _logger.LogWarning("Mensagem de entrada sem IdMensagemWa para IdWa={WaId}", APIBack.Seguranca.Logs.MascararTelefone(idWa));
                 return null;
             }
 
@@ -142,7 +142,7 @@ WHERE m.id_provedor = @Wa AND c.id_estabelecimento = @Loja AND c.id_canal = @Can
                     "[Automation] Entrada ignorada por empresa desativada. Empresa={EmpresaId} Estabelecimento={EstabelecimentoId} WaId={WaId}",
                     estadoOperacional.EmpresaId,
                     idEstabelecimento.Value,
-                    idWa);
+                    APIBack.Seguranca.Logs.MascararTelefone(idWa));
                 return null;
             }
 
@@ -156,7 +156,7 @@ WHERE m.id_provedor = @Wa AND c.id_estabelecimento = @Loja AND c.id_canal = @Can
 
                 if (telefoneE164.Length < 13 || telefoneE164 == "+55")
                 {
-                    _logger.LogWarning("Telefone incompleto após normalização: {Telefone}. Tentando fallback para idWa.", telefoneE164);
+                    _logger.LogWarning("Telefone incompleto após normalização: {Telefone}. Tentando fallback para idWa.", APIBack.Seguranca.Logs.MascararTelefone(telefoneE164));
 
                     if (!string.Equals(telefonePreferencialBruto, idWa, StringComparison.Ordinal))
                     {
@@ -166,19 +166,19 @@ WHERE m.id_provedor = @Wa AND c.id_estabelecimento = @Loja AND c.id_canal = @Can
 
                             if (telefoneE164.Length < 13)
                             {
-                                _logger.LogError("Impossível obter telefone válido. idWa: {IdWa}, telefoneContato: {TelefoneContato}", idWa, telefoneContato);
+                                _logger.LogError("Impossível obter telefone válido. idWa: {IdWa}, telefoneContato: {TelefoneContato}", APIBack.Seguranca.Logs.MascararTelefone(idWa), APIBack.Seguranca.Logs.MascararTelefone(telefoneContato));
                             }
                         }
                         catch (Exception exFallback)
                         {
-                            _logger.LogError(exFallback, "Falha ao normalizar idWa como telefone: {IdWa}", idWa);
+                            _logger.LogError(exFallback, "Falha ao normalizar idWa como telefone: {IdWa}", APIBack.Seguranca.Logs.MascararTelefone(idWa));
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Erro ao normalizar telefone. Usando idWa como fallback: {IdWa}", idWa);
+                _logger.LogError(ex, "Erro ao normalizar telefone. Usando idWa como fallback: {IdWa}", APIBack.Seguranca.Logs.MascararTelefone(idWa));
                 telefoneE164 = APIBack.Automation.Helpers.TelefoneHelper.ToE164(idWa);
             }
 
@@ -258,7 +258,7 @@ WHERE m.id_provedor = @Wa AND c.id_estabelecimento = @Loja AND c.id_canal = @Can
                 _logger.LogInformation(
                     "[Automation] Nova conversa criada: {ConversationId} para WaId={WaId}",
                     idConversa,
-                    idWa);
+                    APIBack.Seguranca.Logs.MascararTelefone(idWa));
             }
 
             // Criar mensagem

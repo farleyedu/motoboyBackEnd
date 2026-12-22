@@ -152,13 +152,14 @@ namespace APIBack.Controllers
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or DeliveryDomainException)
             {
-                _logger.LogInformation("Senha definida para {Email}, login automatico recusado: {Motivo}", email, ex.Message);
+                _logger.LogInformation("Senha definida para {Email}, login automatico recusado: {Motivo}", APIBack.Seguranca.Logs.MascararEmail(email), ex.Message);
                 return Ok(ApiResponse<DefinirSenhaResponse>.Ok(new DefinirSenhaResponse(email, null, ex.Message)));
             }
         }
 
         /// <summary>Sempre responde igual, exista o e-mail ou nao. O pedido aparece no bloco Acesso da loja para a Gestao enviar o link.</summary>
         [AllowAnonymous]
+        [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting(APIBack.Seguranca.RateLimitAutenticacao.Politica)]
         [HttpPost("api/auth/esqueci-senha")]
         public async Task<IActionResult> EsqueciSenha([FromBody] EsqueciSenhaRequest request)
         {

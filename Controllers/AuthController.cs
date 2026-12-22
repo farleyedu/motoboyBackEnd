@@ -32,6 +32,7 @@ namespace APIBack.Controllers
 
         [HttpPost("login")]
         [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+        [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting(APIBack.Seguranca.RateLimitAutenticacao.Politica)]
         [ProducesResponseType(typeof(ApiResponse<TokenResponse>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
@@ -58,7 +59,7 @@ namespace APIBack.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Erro ao processar login para o e-mail {Email}", request.Email);
+                _logger.LogError(ex, "Erro ao processar login para o e-mail {Email}", APIBack.Seguranca.Logs.MascararEmail(request.Email));
                 return StatusCode(500, ApiResponse<object>.Fail("Erro ao processar login."));
             }
         }
@@ -69,6 +70,7 @@ namespace APIBack.Controllers
 
         [HttpPost("refresh")]
         [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+        [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting(APIBack.Seguranca.RateLimitAutenticacao.Politica)]
         [ProducesResponseType(typeof(ApiResponse<TokenResponse>), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]

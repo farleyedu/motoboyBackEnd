@@ -23,7 +23,7 @@ namespace APIBack.Service.Interface
         Task<CardapioConfirmacaoDto> GerarNovoCodigoAsync(Guid id);
 
         /// <summary>Troca o telefone do pedido pendente e gera um codigo novo.</summary>
-        Task<CardapioConfirmacaoDto> TrocarTelefoneAsync(Guid id, string telefoneBruto);
+        Task<CardapioConfirmacaoDto> TrocarTelefoneAsync(Guid id, string telefoneBruto, string? codigo);
 
         /// <summary>
         /// Chamado pelo webhook com cada mensagem recebida. True quando a mensagem era uma confirmacao (o fluxo
