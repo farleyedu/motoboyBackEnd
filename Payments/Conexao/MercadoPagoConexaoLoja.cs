@@ -23,7 +23,7 @@ namespace APIBack.Payments.Conexao
         public const string OAuthExpirado = "PAG_OAUTH_EXPIRADO";                      // callback: passou dos 10 minutos
         public const string OAuthCancelado = "PAG_OAUTH_CANCELADO";                    // callback: a loja recusou no MP
         public const string OAuthFalhou = "PAG_OAUTH_FALHOU";                          // callback: troca do codigo recusada
-        public const string ContaDeOutraLoja = "PAG_CONTA_MP_DE_OUTRA_LOJA";           // callback: conta MP ja recebe por outra loja
+        public const string ContaDeOutraLoja = "PAG_CONTA_MP_DE_OUTRA_LOJA";           // Gestao: a conta da Zippy nao pode ser a de uma loja
         public const string AmbienteDivergente = "PAG_OAUTH_AMBIENTE_DIVERGENTE";      // callback: conta de teste em producao (ou o contrario)
         public const string VerificacaoPendente = "PAG_VERIFICACAO_PENDENTE";          // 422: habilitar ambiente sem verificacao aprovada
     }
@@ -294,16 +294,8 @@ RETURNING id, id_estabelecimento, ambiente, usuario_id, code_verifier_cifrado, e
             await cx.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtext('mp_conta_loja:' || @Loja::text))",
                 new { Loja = t.IdEstabelecimento }, tx, cancellationToken: ct));
 
-            // A mesma conta MP nao recebe por duas lojas: o dinheiro de uma loja nunca cai na conta de outra.
-            var outra = await cx.ExecuteScalarAsync<Guid?>(new CommandDefinition(@"
-SELECT id_estabelecimento FROM mp_conta_loja
- WHERE ambiente = @Amb AND mp_user_id = @U AND id_estabelecimento <> @Loja AND estado IN ('ativa', 'expirada', 'erro') LIMIT 1",
-                new { Amb = t.Ambiente, U = token.UserId, Loja = t.IdEstabelecimento }, tx, cancellationToken: ct));
-            if (outra != null)
-            {
-                await tx.RollbackAsync(ct);
-                return ConexaoCodigos.ContaDeOutraLoja;
-            }
+            // A mesma conta MP pode receber por varias lojas (decisao do dono, 12/2026): cada venda continua presa a loja da intencao dela.
+            await ContaMpCompartilhada.TravarAsync(cx, tx, t.Ambiente, token.UserId, ct);
 
             var viva = await ContaVivaAsync(cx, tx, t.IdEstabelecimento, true, ct, t.Ambiente);
             var escopos = (token.Scope ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -352,6 +344,7 @@ VALUES (@Id, @Loja, @Amb, @U, @Mascara, @A, @R, @Pk, @Esc, @Live, @Expira, 'ativ
                 }, tx, cancellationToken: ct));
             }
 
+            await ContaMpCompartilhada.RepassarAsync(cx, tx, _protector, idConta, t.Ambiente, token.UserId, token.AccessToken, token.RefreshToken, token.PublicKey, expira, ct);
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE mp_oauth_tentativa SET estado = 'concluida', erro_codigo = NULL, id_conta_loja = @Conta, concluida_em = NOW(), code_verifier_cifrado = NULL
  WHERE id = @Id", new { Id = t.Id, Conta = idConta }, tx, cancellationToken: ct));

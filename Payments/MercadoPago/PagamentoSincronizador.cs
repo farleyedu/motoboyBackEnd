@@ -104,9 +104,31 @@ namespace APIBack.Payments.MercadoPago
             if (intent == null)
                 return new SincronizacaoResultado(ResultadoSincronizacao.Desconhecido, null, null, null, "referencia_desconhecida");
 
-            var r = await AplicarNaTransacaoAsync(cx, tx, intent, credencial, mp, idTentativa, ator, ct);
+            var r = await AplicarNaTransacaoAsync(cx, tx, intent, await ContaDaIntencaoAsync(cx, tx, intent, credencial, ct), mp, idTentativa, ator, ct);
             await tx.CommitAsync(ct);
             return r;
+        }
+
+        /// <summary>
+        /// O aviso do MP so diz a conta (user_id), e a mesma conta pode receber por varias lojas: a credencial que buscou o pagamento pode ser a de
+        /// outra loja. Quem decide a loja e a intencao, e so quando a conta gravada nela e do MESMO usuario do MP, no mesmo ambiente.
+        /// </summary>
+        private static async Task<CredencialRecebedora> ContaDaIntencaoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, PagamentoIntent intent, CredencialRecebedora cred, CancellationToken ct)
+        {
+            var daLoja = intent.ContaTipo == CredencialRegras.ContaTipo(ContextoCredencial.Loja);
+            var certa = daLoja ? cred.Contexto == ContextoCredencial.Loja && cred.IdContaLoja == intent.IdContaLoja
+                : cred.Contexto == ContextoCredencial.RecebedorZippy && cred.IdContaZippy == intent.IdContaZippy;
+            if (certa || cred.Ambiente != intent.Ambiente || cred.MpUserId == 0) return cred;
+            var dono = await cx.ExecuteScalarAsync<long?>(new CommandDefinition(
+                $"SELECT mp_user_id FROM {(daLoja ? "mp_conta_loja" : "mp_conta_zippy")} WHERE id = @Id AND ambiente = @Amb",
+                new { Id = daLoja ? intent.IdContaLoja : intent.IdContaZippy, Amb = intent.Ambiente }, tx, cancellationToken: ct));
+            if (dono != cred.MpUserId) return cred;
+            return new CredencialRecebedora
+            {
+                Contexto = daLoja ? ContextoCredencial.Loja : ContextoCredencial.RecebedorZippy, Ambiente = cred.Ambiente, MpUserId = cred.MpUserId,
+                IdEstabelecimento = daLoja ? intent.IdEstabelecimento : null, IdContaLoja = daLoja ? intent.IdContaLoja : null,
+                IdContaZippy = daLoja ? null : intent.IdContaZippy, PublicKey = cred.PublicKey, AccessToken = cred.AccessToken
+            };
         }
 
         /// <summary>Por que o retrato nao pode ser aceito (null = ok). Publico para os testes.</summary>

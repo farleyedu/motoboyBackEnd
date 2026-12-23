@@ -241,6 +241,10 @@ INSERT INTO estabelecimentos VALUES (@L, 'Loja Teste');
 INSERT INTO conversas VALUES (@C);
 INSERT INTO cardapio_pedido_publico (id, id_estabelecimento) VALUES (@P, @L);", new { L = db.Loja, C = db.Conversa, P = db.PrePedido });
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261031_01_mercadopago_nucleo.sql")));
+            // Colunas de migrations posteriores (varios provedores e orders) que o nucleo le.
+            await db.Execute(@"
+ALTER TABLE pagamento_intent ADD COLUMN IF NOT EXISTS provedor text NOT NULL DEFAULT 'mercadopago', ADD COLUMN IF NOT EXISTS id_infinitepay_conta_versao uuid;
+ALTER TABLE pagamento ADD COLUMN IF NOT EXISTS provedor text NOT NULL DEFAULT 'mercadopago', ADD COLUMN IF NOT EXISTS referencia_provedor text, ADD COLUMN IF NOT EXISTS mp_order_id text;");
             await db.Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", "20261102_60_mercadopago_orders.sql")));
 
             var chave = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

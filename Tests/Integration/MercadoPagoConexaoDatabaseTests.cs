@@ -24,7 +24,7 @@ namespace APIBack.Tests.Integration;
 
 /// <summary>
 /// OAuth da loja e Gestao contra PostgreSQL real (TEST_DELIVERY_DATABASE) e um MP falso. Prova: state de uso unico amarrado a loja que
-/// iniciou, PKCE enviado na troca, expiracao, conta MP de uma loja nao vira de outra, desconectar preserva transacoes, mp-connect revoga,
+/// iniciou, PKCE enviado na troca, expiracao, a mesma conta MP em varias lojas sem misturar vendas, desconectar preserva transacoes, mp-connect revoga,
 /// e a Gestao so libera o ambiente com verificacao aprovada.
 /// </summary>
 public sealed class MercadoPagoConexaoDatabaseTests
@@ -68,11 +68,11 @@ public sealed class MercadoPagoConexaoDatabaseTests
         Assert.Contains(ConexaoCodigos.OAuthStateInvalido, await svc.ConcluirAsync("code-a", stateA, null));
         Assert.Equal(trocas, db.Mp.Trocas);
 
-        // A loja B autoriza a MESMA conta MP da loja A: recusado, a conta continua so na A.
+        // A loja B autoriza a MESMA conta MP da loja A: aceito, cada loja com a linha dela.
         db.Mp.UsuarioPorCodigo["code-b"] = 111;
-        Assert.Contains(ConexaoCodigos.ContaDeOutraLoja, await svc.ConcluirAsync("code-b", stateB, null));
-        Assert.Equal(0L, await db.Scalar<long>($"SELECT count(*) FROM mp_conta_loja WHERE id_estabelecimento = '{db.LojaB}'"));
-        Assert.Equal("erro", await db.Scalar<string>($"SELECT estado FROM mp_oauth_tentativa WHERE id = '{b.TentativaId}'"));
+        Assert.Contains("mercadopago=ok", await svc.ConcluirAsync("code-b", stateB, null));
+        Assert.Equal(1L, await db.Scalar<long>($"SELECT count(*) FROM mp_conta_loja WHERE id_estabelecimento = '{db.LojaB}' AND estado = 'ativa'"));
+        Assert.Equal("concluida", await db.Scalar<string>($"SELECT estado FROM mp_oauth_tentativa WHERE id = '{b.TentativaId}'"));
         // A loja B nao enxerga a tentativa da A.
         await Assert.ThrowsAsync<PagamentoException>(() => svc.TentativaAsync(db.LojaB, a.TentativaId));
         Assert.Equal("concluida", (await svc.TentativaAsync(db.LojaA, a.TentativaId)).Estado);
@@ -80,7 +80,68 @@ public sealed class MercadoPagoConexaoDatabaseTests
         // State inventado ou malformado nao toca o banco.
         Assert.Contains(ConexaoCodigos.OAuthStateInvalido, await svc.ConcluirAsync("x", OAuthPkce.NovoState(), null));
         Assert.Contains(ConexaoCodigos.OAuthStateInvalido, await svc.ConcluirAsync("x", "abc", null));
-        Assert.Equal(1L, await db.Scalar<long>("SELECT count(*) FROM mp_conta_loja"));
+        Assert.Equal(2L, await db.Scalar<long>("SELECT count(*) FROM mp_conta_loja"));
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task MesmaContaEmDuasLojasNaoMisturaVendasNemDeixaTokenVelho()
+    {
+        await using var db = await Banco.Criar();
+        await db.Liberar();
+        var svc = db.Get<IMercadoPagoConexaoLojaService>();
+        var cred = db.Get<IMercadoPagoCredencialResolver>();
+        db.Mp.UsuarioPorCodigo["a"] = db.Mp.UsuarioPorCodigo["b"] = 777;
+        db.Mp.UsuarioPorCodigo["outra"] = 888;
+        async Task Ligar(Guid loja, int usuario, string codigo) =>
+            Assert.Contains("mercadopago=ok", await svc.ConcluirAsync(codigo, Query((await svc.ConectarAsync(loja, usuario, false)).UrlAutorizacao, "state"), null));
+        await Ligar(db.LojaA, 10, "a");
+        await Ligar(db.LojaB, 20, "b");
+
+        // Conectar pela B troca a autorizacao no MP: a A passa a usar o mesmo token novo.
+        var a = await cred.LojaAsync(db.LojaA);
+        var b = await cred.LojaAsync(db.LojaB);
+        Assert.Equal(b.AccessToken, a.AccessToken);
+
+        // Renovar por uma loja atualiza as duas (o refresh token gira no uso) e a segunda nao gasta outra renovacao.
+        await db.Execute("UPDATE mp_conta_loja SET token_expira_em = NOW() + INTERVAL '1 day'");
+        var antes = a.AccessToken;
+        a = await cred.LojaAsync(db.LojaA);
+        b = await cred.LojaAsync(db.LojaB);
+        Assert.NotEqual(antes, a.AccessToken);
+        Assert.Equal(a.AccessToken, b.AccessToken);
+        Assert.Equal(1, db.Mp.Renovacoes);
+
+        // O aviso do MP so traz a conta: a venda da A buscada com a credencial da B cai na A, e vice-versa.
+        await db.Execute(@"
+INSERT INTO pagamento_intent (id, id_estabelecimento, ambiente, origem, conta_tipo, id_conta_loja, valor, descricao, status, external_reference, idempotency_key)
+VALUES (gen_random_uuid(), @A, 'sandbox', 'chat', 'loja', @Ca, 10, 'x', 'aguardando_pagamento', 'zp_s_chat_a', 'k'),
+       (gen_random_uuid(), @B, 'sandbox', 'chat', 'loja', @Cb, 10, 'x', 'aguardando_pagamento', 'zp_s_chat_b', 'k')",
+            new { A = db.LojaA, B = db.LojaB, Ca = a.IdContaLoja, Cb = b.IdContaLoja });
+        var sync = db.Get<IPagamentoSincronizador>();
+        MpPagamento Pago(long id, string referencia, long recebedor) => new()
+        {
+            Id = id, Status = "approved", ExternalReference = referencia, TransactionAmount = 10, CurrencyId = "BRL", PaymentMethodId = "pix", CollectorId = recebedor
+        };
+        Assert.Equal(ResultadoSincronizacao.Aplicado, (await sync.AplicarAsync(b, Pago(1, "zp_s_chat_a", 777), null, "webhook")).Resultado);
+        Assert.Equal(db.LojaA, await db.Scalar<Guid>("SELECT id_estabelecimento FROM pagamento WHERE mp_payment_id = 1"));
+        Assert.Equal("pago", await db.Scalar<string>("SELECT status FROM pagamento_intent WHERE external_reference = 'zp_s_chat_a'"));
+        Assert.Equal("aguardando_pagamento", await db.Scalar<string>("SELECT status FROM pagamento_intent WHERE external_reference = 'zp_s_chat_b'"));
+
+        // Desconectar a A nao derruba a B.
+        await svc.DesconectarAsync(db.LojaA, 10, true);
+        Assert.Equal(b.AccessToken, (await cred.LojaAsync(db.LojaB)).AccessToken);
+
+        // Conta MP DIFERENTE continua barrada.
+        await Ligar(db.LojaA, 10, "outra");
+        var recusado = await sync.AplicarAsync(await cred.LojaAsync(db.LojaA), Pago(2, "zp_s_chat_b", 888), null, "webhook");
+        Assert.Equal(ResultadoSincronizacao.Rejeitado, recusado.Resultado);
+        Assert.Equal("aguardando_pagamento", await db.Scalar<string>("SELECT status FROM pagamento_intent WHERE external_reference = 'zp_s_chat_b'"));
+
+        // Retirar a autorizacao no MP derruba todas as lojas daquela conta, e so elas.
+        var handler = db.Get<IEnumerable<IMercadoPagoTopicoHandler>>().Single(h => h.Atende("mp-connect"));
+        await handler.ProcessarAsync(new MpWebhookEvento { Ambiente = "sandbox", Topico = "mp-connect", Acao = "application.deauthorized", MpUserId = 777, DataId = "1" }, CancellationToken.None);
+        Assert.False((await svc.EstadoAsync(db.LojaB)).Conectada);
+        Assert.True((await svc.EstadoAsync(db.LojaA)).Conectada);
     }
 
     [DeliveryDatabaseFact]
@@ -258,6 +319,10 @@ CREATE TABLE delivery_tracking_schema_versions (version text PRIMARY KEY);
 INSERT INTO estabelecimentos VALUES (@A, 'Loja A'), (@B, 'Loja B');", new { A = db.LojaA, B = db.LojaB });
             var dir = Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery");
             await db.Execute(File.ReadAllText(Path.Combine(dir, "20261031_01_mercadopago_nucleo.sql")));
+            // Colunas de migrations posteriores (varios provedores e orders) que o nucleo le.
+            await db.Execute(@"
+ALTER TABLE pagamento_intent ADD COLUMN IF NOT EXISTS provedor text NOT NULL DEFAULT 'mercadopago', ADD COLUMN IF NOT EXISTS id_infinitepay_conta_versao uuid;
+ALTER TABLE pagamento ADD COLUMN IF NOT EXISTS provedor text NOT NULL DEFAULT 'mercadopago', ADD COLUMN IF NOT EXISTS referencia_provedor text, ADD COLUMN IF NOT EXISTS mp_order_id text;");
             await db.Execute(File.ReadAllText(Path.Combine(dir, "20261101_20_pagamentos_gestao_oauth.sql")));
             await db.Execute(File.ReadAllText(Path.Combine(dir, "20261101_21_pagamentos_gestao_oauth_verify.sql")));
 
@@ -309,6 +374,7 @@ UPDATE mp_ambiente_estado SET habilitado = TRUE, lojas_podem_conectar = TRUE WHE
         private readonly Dictionary<string, long> _donoDoToken = new();
         public string? UltimoVerifier { get; private set; }
         public int Trocas { get; private set; }
+        public int Renovacoes { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -317,6 +383,14 @@ UPDATE mp_ambiente_estado SET habilitado = TRUE, lojas_podem_conectar = TRUE WHE
             {
                 var corpo = JsonSerializer.Deserialize<Dictionary<string, string>>(await request.Content!.ReadAsStringAsync(ct))!;
                 if (corpo["grant_type"] == "client_credentials") return Json(new { access_token = "APP", user_id = 1, expires_in = 21600 });
+                if (corpo["grant_type"] == "refresh_token")
+                {
+                    var dono = long.Parse(corpo["refresh_token"].Split('-')[1]);
+                    var novo = $"TOKEN-{dono}-{Guid.NewGuid():N}";
+                    _donoDoToken[novo] = dono;
+                    Renovacoes++;
+                    return Json(new { access_token = novo, refresh_token = "REFRESH-" + dono, user_id = dono, expires_in = 15552000, live_mode = false });
+                }
                 if (corpo["grant_type"] != "authorization_code" || !UsuarioPorCodigo.TryGetValue(corpo["code"], out var user))
                     return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":\"invalid_grant\"}") };
                 Trocas++;

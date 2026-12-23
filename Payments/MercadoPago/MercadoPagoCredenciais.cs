@@ -281,6 +281,35 @@ SELECT id, id_estabelecimento, mp_user_id, access_token_cifrado, refresh_token_c
         }
     }
 
+    /// <summary>
+    /// Lojas que recebem na mesma conta MP sao a mesma autorizacao no Mercado Pago (aplicacao + usuario). Todas guardam sempre o token mais novo:
+    /// reconectar ou renovar por uma loja nunca deixa outra com um token velho.
+    /// </summary>
+    internal static class ContaMpCompartilhada
+    {
+        /// <summary>Uma troca de token por conta MP de cada vez, seja qual for a loja. Vem antes de travar as linhas.</summary>
+        public static Task TravarAsync(NpgsqlConnection cx, NpgsqlTransaction tx, string ambiente, long mpUserId, CancellationToken ct) =>
+            cx.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtext('mp_user:' || @Amb || ':' || @U::text))",
+                new { Amb = ambiente, U = mpUserId }, tx, cancellationToken: ct));
+
+        public static async Task RepassarAsync(NpgsqlConnection cx, NpgsqlTransaction tx, IPagamentoSegredoProtector protector, Guid idOrigem, string ambiente,
+            long mpUserId, string access, string refresh, string? publicKey, DateTime expira, CancellationToken ct)
+        {
+            var outras = (await cx.QueryAsync<Guid>(new CommandDefinition(@"
+SELECT id FROM mp_conta_loja WHERE ambiente = @Amb AND mp_user_id = @U AND id <> @Id AND estado IN ('ativa', 'expirada', 'erro') ORDER BY id FOR UPDATE",
+                new { Amb = ambiente, U = mpUserId, Id = idOrigem }, tx, cancellationToken: ct))).ToList();
+            foreach (var id in outras)
+                await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, public_key = COALESCE(@Pk, public_key), token_expira_em = @E,
+       estado = 'ativa', ultimo_erro = NULL, ultimo_refresh_em = NOW(), updated_at = NOW()
+ WHERE id = @Id", new
+                {
+                    Id = id, A = protector.Proteger(access, SegredoContexto.LojaAccessToken(id)), R = protector.Proteger(refresh, SegredoContexto.LojaRefreshToken(id)),
+                    Pk = publicKey, E = expira
+                }, tx, cancellationToken: ct));
+        }
+    }
+
     /// <summary>Renova o token OAuth de uma loja (refresh_token gira a cada uso: uma renovacao por vez, com a linha travada).</summary>
     public interface IContaLojaTokenRenovador
     {
@@ -310,6 +339,10 @@ SELECT id, id_estabelecimento, mp_user_id, access_token_cifrado, refresh_token_c
         {
             await using var cx = await _db.OpenConnectionAsync(ct);
             await using var tx = await cx.BeginTransactionAsync(ct);
+            var dono = await cx.QueryFirstOrDefaultAsync<(string Ambiente, long MpUserId)>(new CommandDefinition(
+                "SELECT ambiente, mp_user_id FROM mp_conta_loja WHERE id = @Id", new { Id = idContaLoja }, tx, cancellationToken: ct));
+            if (dono.Ambiente == null) return null;
+            await ContaMpCompartilhada.TravarAsync(cx, tx, dono.Ambiente, dono.MpUserId, ct);
             var linha = await cx.QueryFirstOrDefaultAsync<(string Ambiente, string? Refresh, string? Access, DateTime? Expira, Guid Loja)>(new CommandDefinition(@"
 SELECT ambiente, refresh_token_cifrado, access_token_cifrado, token_expira_em, id_estabelecimento
   FROM mp_conta_loja WHERE id = @Id AND estado IN ('ativa', 'expirada', 'erro') FOR UPDATE", new { Id = idContaLoja }, tx, cancellationToken: ct));
@@ -325,6 +358,7 @@ SELECT ambiente, refresh_token_cifrado, access_token_cifrado, token_expira_em, i
             {
                 var app = await _resolver.Value.AplicacaoAsync(linha.Ambiente, ct);
                 var token = await _client.RenovarTokenAsync(app, refresh, ct);
+                var expira = DateTime.UtcNow.AddSeconds(token.ExpiresIn);
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, token_expira_em = @E, estado = 'ativa',
        ultimo_refresh_em = NOW(), ultimo_erro = NULL, updated_at = NOW()
@@ -333,8 +367,9 @@ UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, 
                     Id = idContaLoja,
                     A = _protector.Proteger(token.AccessToken, SegredoContexto.LojaAccessToken(idContaLoja)),
                     R = _protector.Proteger(token.RefreshToken, SegredoContexto.LojaRefreshToken(idContaLoja)),
-                    E = DateTime.UtcNow.AddSeconds(token.ExpiresIn)
+                    E = expira
                 }, tx, cancellationToken: ct));
+                await ContaMpCompartilhada.RepassarAsync(cx, tx, _protector, idContaLoja, dono.Ambiente, dono.MpUserId, token.AccessToken, token.RefreshToken, null, expira, ct);
                 await PagamentoAuditoria.RegistrarAsync(cx, tx, linha.Loja, "conta_loja", idContaLoja.ToString(), "token_renovado", "sistema", null, null, ct);
                 await tx.CommitAsync(ct);
                 return token.AccessToken;
