@@ -1,0 +1,47 @@
+### Mesas P15 — gorjeta, avaliação, repasse e ganhos (CONTRATO-API §3.7, §4.1)
+### Ajuste @host, @token, @mesa, @comanda, @garcom. Precisa de mesa aberta (P07) e garçom com ponto (P02).
+@host = http://localhost:5000
+@token = COLE_O_TOKEN_AQUI
+@mesa = 00000000-0000-0000-0000-000000000000
+@comanda = 00000000-0000-0000-0000-000000000000
+@garcom = 00000000-0000-0000-0000-000000000000
+
+### Gorjeta de R$ 10 (regra vigente decide direto/fundo) — o dono: ver o repasse em Equipe e remuneração
+POST {{host}}/api/v2/mesas/ganhos/deixar-gorjeta
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "chave": "11111111-1111-1111-1111-111111111111", "mesaId": "{{mesa}}", "garcomId": "{{garcom}}", "valor": 10, "forma": "pix" }
+
+### Gorjeta em dinheiro na mão que FICOU com o garçom (100% dele, não vai ao livro)
+POST {{host}}/api/v2/mesas/ganhos/deixar-gorjeta
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "chave": "22222222-2222-2222-2222-222222222222", "mesaId": "{{mesa}}", "garcomId": "{{garcom}}", "valor": 15, "forma": "dinheiro_mao", "dinheiroMao": "ficou" }
+
+### Avaliação pública 5★ com gorjeta
+POST {{host}}/api/v2/mesas/ganhos/avaliar
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "chave": "33333333-3333-3333-3333-333333333333", "comandaId": "{{comanda}}", "estrelas": 5, "elogios": ["Atencioso"], "gorjeta": 8 }
+
+### Avaliação ANÔNIMA (entra só no total; sem mesa, sem autor, sem gorjeta)
+POST {{host}}/api/v2/mesas/ganhos/avaliar
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "chave": "44444444-4444-4444-4444-444444444444", "comandaId": "{{comanda}}", "estrelas": 2, "texto": "Demorou", "anonimo": true }
+
+### Quanto ganhei hoje (ao vivo)
+GET {{host}}/api/v2/mesas/ganhos/{{garcom}}
+Authorization: Bearer {{token}}
+
+### Minhas avaliações (anônimas só no total)
+GET {{host}}/api/v2/mesas/ganhos/{{garcom}}/avaliacoes
+Authorization: Bearer {{token}}
+
+### Como foi o dia (gestor) — anterior = mesmo dia da semana passada, real
+GET {{host}}/api/v2/mesas/relatorios/dia
+Authorization: Bearer {{token}}

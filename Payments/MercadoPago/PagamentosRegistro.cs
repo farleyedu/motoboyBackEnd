@@ -41,6 +41,9 @@ namespace APIBack.Payments.MercadoPago
             services.AddScoped<PagamentoCriacaoBase>();
             services.AddScoped<IPixChargeService, PixChargeService>();
             services.AddScoped<ICardPaymentService, CardPaymentService>();
+            services.Configure<APIBack.Payments.Apps.AppsPagamentosOptions>(configuration.GetSection(APIBack.Payments.Apps.AppsPagamentosOptions.Secao));
+            services.AddScoped<APIBack.Payments.Apps.AppSistemaAtual>();
+            services.AddScoped<APIBack.Payments.Apps.IAppsPagamentosService, APIBack.Payments.Apps.AppsPagamentosService>();
             services.AddScoped<IPagamentoEstornoService, PagamentoEstornoService>();
             services.AddScoped<IInfinitePayConexaoLojaService, InfinitePayConexaoLojaService>();
             services.AddScoped<PagamentoProvedorLojaService>();

@@ -29,7 +29,8 @@ namespace APIBack.Repository
             using var connection = new NpgsqlConnection(_connectionString);
             {
                 return connection.Query<Pedido>(
-                    "SELECT * FROM pedido WHERE id_estabelecimento = @EstabelecimentoId AND COALESCE(status_pedido, 1) <> 6",
+                    // modalidade 'salao' (ponte do Mesas, P14) nunca entra nas listas de delivery.
+                    "SELECT * FROM pedido WHERE id_estabelecimento = @EstabelecimentoId AND COALESCE(status_pedido, 1) <> 6 AND COALESCE(modalidade, '') <> 'salao'",
                     new { EstabelecimentoId = estabelecimentoId }).ToList();
             }
         }
@@ -65,7 +66,8 @@ namespace APIBack.Repository
 FROM pedido p
 LEFT JOIN motoboy m ON m.id = p.motoboy_responsavel
 WHERE p.id_estabelecimento = @EstabelecimentoId
-  AND COALESCE(p.status_pedido, 1) <> 6;  -- 6 = Rascunho: nao aparece em listas
+  AND COALESCE(p.status_pedido, 1) <> 6  -- 6 = Rascunho: nao aparece em listas
+  AND COALESCE(p.modalidade, '') <> 'salao';  -- salao = ponte do Mesas (P14): nunca no mapa/fila de delivery
 ";
 
                 var pedidos = connection.Query<PedidoDTOs, MotoboyDTO, PedidoDTOs>(

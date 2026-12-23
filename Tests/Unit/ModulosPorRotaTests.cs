@@ -89,7 +89,9 @@ public class ModulosPorRotaTests
         // envia o mesmo endereco, e so dentro da loja do login. Um modulo so (Clientes ou Pedidos) quebraria as outras telas.
         "api/endereco",
         // recado do teste no navegador (sem login, so grava resultado de teste da Gestao > Testes): nao e da loja
-        "api/testes/recado"
+        "api/testes/recado",
+        // outros sistemas do dono (sem login de loja): a porta exige a chave do sistema em X-Apps-Chave e so abre se estiver configurada
+        "api/apps/pagamentos"
     };
 
     [Fact]

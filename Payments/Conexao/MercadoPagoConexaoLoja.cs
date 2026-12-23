@@ -138,6 +138,8 @@ namespace APIBack.Payments.Conexao
         private readonly IPagamentoSegredoProtector _protector;
         private readonly MercadoPagoOptions _options;
         private readonly IConfiguration _config;
+        /// <summary>Loja da tentativa consumida nesta volta do MP: decide para qual painel a pessoa retorna.</summary>
+        private Guid? _lojaDaVolta;
         private readonly ILogger<MercadoPagoConexaoLojaService> _logger;
 
         public MercadoPagoConexaoLojaService(NpgsqlDataSource db, IMercadoPagoCredencialResolver credenciais, IMercadoPagoClient client,
@@ -244,6 +246,7 @@ UPDATE mp_oauth_tentativa SET estado = 'erro', erro_codigo = 'em_andamento'
  WHERE state_hash = @Hash AND estado = 'iniciada'
 RETURNING id, id_estabelecimento, ambiente, usuario_id, code_verifier_cifrado, expira_em", new { Hash = OAuthPkce.HashState(state!) }, cancellationToken: ct));
             if (t == null) return ConexaoCodigos.OAuthStateInvalido;
+            _lojaDaVolta = t.IdEstabelecimento;
 
             async Task<string> Falhar(string estado, string codigo)
             {
@@ -521,6 +524,8 @@ SELECT i.id, i.origem, i.status, i.valor, i.valor_pago, i.valor_estornado, i.des
 
         private string Retorno(bool ok, string? codigo)
         {
+            var apps = _config.GetSection(APIBack.Payments.Apps.AppsPagamentosOptions.Secao).Get<APIBack.Payments.Apps.AppsPagamentosOptions>();
+            if (apps?.Retorno(_lojaDaVolta, ok, codigo) is { } volta) return volta;
             var painel = (_options.PainelUrl ?? _config["Rastreio:PublicBaseUrl"])?.Trim().TrimEnd('/');
             if (string.IsNullOrWhiteSpace(painel) || painel.StartsWith("__", StringComparison.Ordinal)) painel = string.Empty;
             var url = $"{painel}/apps/configuracoes/integracoes?mercadopago={(ok ? "ok" : "erro")}";

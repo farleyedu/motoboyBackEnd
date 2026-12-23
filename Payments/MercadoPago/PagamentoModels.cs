@@ -8,6 +8,8 @@ namespace APIBack.Payments.MercadoPago
         public const string Chat = "chat";
         public const string Assinatura = "assinatura";
         public const string CompraExtra = "compra_extra";
+        /// <summary>Venda de outro sistema do dono (Payments/Apps), na conta conectada pela loja dele.</summary>
+        public const string Apps = "apps";
     }
 
     public static class MetodosPagamento

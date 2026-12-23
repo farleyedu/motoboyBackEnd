@@ -547,7 +547,7 @@ SELECT i.id, i.id_estabelecimento AS estabelecimento_id, e.nome_fantasia AS loja
             if (tipo is not ("loja" or "zippy")) throw PagamentoException.Invalida("Conta deve ser loja ou zippy.", "conta");
             if (de > ate) throw PagamentoException.Invalida("Período inválido.", "de");
             var org = Limpo(origem);
-            if (org != null && !new[] { OrigensPagamento.Cardapio, OrigensPagamento.Chat, OrigensPagamento.Assinatura, OrigensPagamento.CompraExtra }.Contains(org))
+            if (org != null && !new[] { OrigensPagamento.Cardapio, OrigensPagamento.Chat, OrigensPagamento.Assinatura, OrigensPagamento.CompraExtra, OrigensPagamento.Apps }.Contains(org))
                 throw PagamentoException.Invalida("Origem desconhecida.", "origem");
             var prov = Limpo(provedor);
             if (prov != null && !APIBack.Payments.Provedores.ProvedoresPagamento.Valido(prov)) throw PagamentoException.Invalida("Provedor desconhecido.", "provedor");

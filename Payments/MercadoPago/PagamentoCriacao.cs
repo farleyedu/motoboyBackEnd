@@ -93,6 +93,8 @@ namespace APIBack.Payments.MercadoPago
         /// <summary>credit_card (padrao) ou debit_card: o paymentTypeId que o Payment Brick informa.</summary>
         public string? TipoCartao { get; set; }
         public int Parcelas { get; set; } = 1;
+        /// <summary>Nome na fatura; null = o padrao do servidor (ZIPPY).</summary>
+        public string? TextoFatura { get; set; }
     }
 
     public sealed class CardPaymentResult
@@ -564,7 +566,7 @@ SELECT public_key, estado FROM mp_conta_loja WHERE id_estabelecimento = @Loja AN
                 Type = string.Equals(r.TipoCartao, "debit_card", StringComparison.OrdinalIgnoreCase) ? "debit_card" : "credit_card",
                 Token = r.Token.Trim(),
                 Installments = r.Parcelas,
-                StatementDescriptor = _base.Options.StatementDescriptor
+                StatementDescriptor = r.TextoFatura ?? _base.Options.StatementDescriptor
             };
 
             MpPagamento mp;

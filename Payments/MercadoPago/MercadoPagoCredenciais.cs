@@ -58,7 +58,7 @@ namespace APIBack.Payments.MercadoPago
     {
         public static ContextoCredencial ContextoDaOrigem(string origem) => origem switch
         {
-            OrigensPagamento.Cardapio or OrigensPagamento.Chat => ContextoCredencial.Loja,
+            OrigensPagamento.Cardapio or OrigensPagamento.Chat or OrigensPagamento.Apps => ContextoCredencial.Loja,
             OrigensPagamento.Assinatura or OrigensPagamento.CompraExtra => ContextoCredencial.RecebedorZippy,
             _ => throw PagamentoException.Invalida($"Origem de pagamento desconhecida: {origem}.", "origem")
         };

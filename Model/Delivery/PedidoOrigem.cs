@@ -15,6 +15,11 @@ namespace APIBack.Model.Delivery
         public const string Ifood = "ifood";
         public const string IaWhatsapp = "ia_whatsapp";
         public const string Simulador = "simulador";
+        /// <summary>
+        /// Pedido gerado pela ponte do módulo Mesas ao encerrar a mesa (P14). Nunca é delivery e nunca é criado pela entrada de pedidos:
+        /// por isso fica FORA de <see cref="All"/> (que valida origens de entrada). O CHECK do banco o aceita pela migração 20270105_01_mesas_conta.
+        /// </summary>
+        public const string Salao = "salao";
 
         public static readonly IReadOnlyList<string> All = new[] { Atendente, CardapioWeb, Ifood, IaWhatsapp, Simulador };
 

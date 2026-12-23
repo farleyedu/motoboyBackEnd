@@ -216,6 +216,7 @@ public sealed class MercadoPagoNucleoTests
     {
         Assert.Equal(ContextoCredencial.Loja, CredencialRegras.ContextoDaOrigem(OrigensPagamento.Cardapio));
         Assert.Equal(ContextoCredencial.Loja, CredencialRegras.ContextoDaOrigem(OrigensPagamento.Chat));
+        Assert.Equal(ContextoCredencial.Loja, CredencialRegras.ContextoDaOrigem(OrigensPagamento.Apps));
         Assert.Equal(ContextoCredencial.RecebedorZippy, CredencialRegras.ContextoDaOrigem(OrigensPagamento.Assinatura));
         Assert.Equal(ContextoCredencial.RecebedorZippy, CredencialRegras.ContextoDaOrigem(OrigensPagamento.CompraExtra));
 

@@ -103,7 +103,7 @@ SELECT COUNT(DISTINCT p.id)::int AS PedidosAbertos,
     ON s.pedido_id = p.id AND s.estabelecimento_id = p.id_estabelecimento
    AND s.stop_status IN ('assigned', 'en_route')
  WHERE p.id_estabelecimento = @EstabelecimentoId
-   AND COALESCE(p.status_pedido, 1) IN (1, 2, 5, 8) {excludeExternal};", new { EstabelecimentoId = estabelecimentoId });
+   AND COALESCE(p.status_pedido, 1) IN (1, 2, 5, 8) AND COALESCE(p.modalidade, '') <> 'salao' {excludeExternal};", new { EstabelecimentoId = estabelecimentoId });
         }
 
         /// <summary>Pedidos em aberto do estabelecimento com o instante em que foram feitos (null = sem horario confiavel).</summary>
@@ -116,7 +116,7 @@ SELECT COUNT(DISTINCT p.id)::int AS PedidosAbertos,
 SELECT p.id AS Id, p.data_pedido::text AS DataPedidoRaw, p.horario_pedido::text AS HorarioPedidoRaw
   FROM pedido p
  WHERE p.id_estabelecimento = @EstabelecimentoId
-   AND COALESCE(p.status_pedido, 1) IN (1, 2, 5, 8) {excludeExternal};", new { EstabelecimentoId = estabelecimentoId });
+   AND COALESCE(p.status_pedido, 1) IN (1, 2, 5, 8) AND COALESCE(p.modalidade, '') <> 'salao' {excludeExternal};", new { EstabelecimentoId = estabelecimentoId });
 
             return rows.Select(row =>
             {
