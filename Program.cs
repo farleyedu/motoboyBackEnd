@@ -555,6 +555,8 @@ builder.Services.AddHostedService<APIBack.Atendimento.WaEventoWorker>();
 builder.Services.AddPagamentosMercadoPago(builder.Configuration);
 // Cakto: modulo apartado (Payments/Cakto), nao depende do nucleo de pagamentos acima
 APIBack.Payments.Cakto.CaktoRegistro.AddCakto(builder.Services, builder.Configuration);
+// Gestao > Produtos: repassa ao servidor dos apps do dono (usa o sistema ja cadastrado em Payments:Apps)
+APIBack.GestaoProdutos.ProdutosDigitaisRegistro.AddProdutosDigitais(builder.Services);
 // InfinitePay: checkout hospedado + webhook sem assinatura (confirma por /payment_check). Depende das migrations 20261129_*; sem elas o worker so registra aviso.
 APIBack.Payments.InfinitePay.InfinitePayRegistro.AddPagamentosInfinitePay(builder.Services, builder.Configuration);
 APIBack.Payments.Assinaturas.AssinaturasRegistro.AddAssinaturasZippy(builder.Services);

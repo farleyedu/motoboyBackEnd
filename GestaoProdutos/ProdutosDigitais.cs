@@ -1,0 +1,104 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using APIBack.Payments.Apps;
+using Microsoft.Extensions.Options;
+
+namespace APIBack.GestaoProdutos
+{
+    /// <summary>Resposta do sistema dos produtos, ja traduzida: nunca devolve 401 (derrubaria a sessao do painel).</summary>
+    public sealed record ProdutosResultado(int Status, JsonElement? Dados, string? Erro, string? Codigo = null)
+    {
+        public bool Ok => Status is >= 200 and < 300;
+    }
+
+    public interface IProdutosDigitaisService
+    {
+        /// <summary>Endereco do Gestor antigo, para o que continua la (conectar a conta que recebe). Null = nao configurado.</summary>
+        string? GestorUrl { get; }
+        Task<ProdutosResultado> EstadoAsync(CancellationToken ct);
+        Task<ProdutosResultado> AcaoAsync(string rota, JsonElement corpo, int usuarioId, CancellationToken ct);
+        Task<ProdutosResultado> EnviarPdfAsync(Stream pdf, int usuarioId, CancellationToken ct);
+    }
+
+    /// <summary>
+    /// Gestao > Produtos: os apps de assinatura e as Cartinhas, que tem servidor e banco proprios. A Zippy so repassa, de servidor para servidor,
+    /// uma lista fechada de rotas. O endereco vem do sistema ja cadastrado em <c>Payments:Apps:Sistemas</c> e a senha e tirada da chave dele
+    /// (HMAC), entao nao ha segredo novo e a chave de cobrar nunca sai daqui.
+    /// </summary>
+    public sealed class ProdutosDigitaisService(IHttpClientFactory http, IOptions<AppsPagamentosOptions> apps, ILogger<ProdutosDigitaisService> log) : IProdutosDigitaisService
+    {
+        public const string Cliente = "produtos-digitais";
+        public const string Cabecalho = "X-Zippy-Gestor";
+        public const long TetoPdf = 25L * 1024 * 1024;
+
+        /// <summary>O que o painel pode pedir. Conta que recebe, senha e convite ficam de fora de proposito.</summary>
+        public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta"
+        };
+
+        private AppSistema? Sistema => apps.Value.Ligados.FirstOrDefault();
+        public string? GestorUrl => Sistema?.RetornoUrl;
+
+        public static string Senha(string chave) => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(chave), Encoding.UTF8.GetBytes("gestor-v1"))).ToLowerInvariant();
+
+        public Task<ProdutosResultado> EstadoAsync(CancellationToken ct) => ChamarAsync(HttpMethod.Get, "estado", null, ct);
+
+        public Task<ProdutosResultado> AcaoAsync(string rota, JsonElement corpo, int usuarioId, CancellationToken ct)
+        {
+            if (!Rotas.Contains(rota)) return Task.FromResult(new ProdutosResultado(404, null, "Essa ação não existe."));
+            if (corpo.ValueKind != JsonValueKind.Object) return Task.FromResult(new ProdutosResultado(400, null, "Dados inválidos."));
+            log.LogInformation("Gestão de produtos: usuário {Usuario} pediu {Rota}", usuarioId, rota);
+            return ChamarAsync(HttpMethod.Post, rota, new StringContent(corpo.GetRawText(), Encoding.UTF8, "application/json"), ct);
+        }
+
+        public Task<ProdutosResultado> EnviarPdfAsync(Stream pdf, int usuarioId, CancellationToken ct)
+        {
+            log.LogInformation("Gestão de produtos: usuário {Usuario} enviou um PDF", usuarioId);
+            var corpo = new StreamContent(pdf);
+            corpo.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            return ChamarAsync(HttpMethod.Post, "arquivo", corpo, ct);
+        }
+
+        private async Task<ProdutosResultado> ChamarAsync(HttpMethod metodo, string rota, HttpContent? corpo, CancellationToken ct)
+        {
+            if (Sistema is not { } s) return new(503, null, "Os produtos ainda não estão ligados à Zippy.", "nao_configurado");
+            using var pedido = new HttpRequestMessage(metodo, new Uri(new Uri(new Uri(s.RetornoUrl!).GetLeftPart(UriPartial.Authority)), "/api/gestor/" + rota)) { Content = corpo };
+            pedido.Headers.Add(Cabecalho, Senha(s.Chave!));
+            try
+            {
+                using var r = await http.CreateClient(Cliente).SendAsync(pedido, ct);
+                var texto = await r.Content.ReadAsStringAsync(ct);
+                JsonElement? dados = null;
+                try { using var d = JsonDocument.Parse(texto); dados = d.RootElement.Clone(); } catch (JsonException) { }
+                if (r.IsSuccessStatusCode && dados != null) return new(200, dados, null);
+
+                var status = (int)r.StatusCode;
+                var erro = dados is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("erro", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+                // 401 = o servidor dos produtos ainda nao tem esta porta, ou a chave dos dois lados nao bate.
+                if (status == 401) return new(502, null, "O servidor dos produtos não reconheceu a Zippy.", "sem_acesso");
+                if (erro != null && status is >= 400 and < 500) return new(status, dados, erro);
+                log.LogWarning("Gestão de produtos: {Rota} respondeu {Status}", rota, status);
+                return new(502, null, erro ?? "O servidor dos produtos não respondeu direito. Tente de novo.", "fora_do_ar");
+            }
+            catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+                log.LogWarning(ex, "Gestão de produtos: {Rota} sem resposta", rota);
+                return new(502, null, "O servidor dos produtos não respondeu. Tente de novo.", "fora_do_ar");
+            }
+        }
+    }
+
+    public static class ProdutosDigitaisRegistro
+    {
+        public static IServiceCollection AddProdutosDigitais(this IServiceCollection services)
+        {
+            // Sem seguir redirecionamento: o cabecalho com a senha nunca vai para outro endereco.
+            services.AddHttpClient(ProdutosDigitaisService.Cliente, c => c.Timeout = TimeSpan.FromSeconds(100))
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+            return services.AddScoped<IProdutosDigitaisService, ProdutosDigitaisService>();
+        }
+    }
+}
