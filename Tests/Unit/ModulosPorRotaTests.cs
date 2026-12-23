@@ -91,7 +91,9 @@ public class ModulosPorRotaTests
         // recado do teste no navegador (sem login, so grava resultado de teste da Gestao > Testes): nao e da loja
         "api/testes/recado",
         // outros sistemas do dono (sem login de loja): a porta exige a chave do sistema em X-Apps-Chave e so abre se estiver configurada
-        "api/apps/pagamentos"
+        "api/apps/pagamentos",
+        // Cakto para os sistemas do dono: exige X-Cakto-Chave e so abre se estiver configurada
+        "api/apps/cakto"
     };
 
     [Fact]

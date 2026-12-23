@@ -553,6 +553,8 @@ builder.Services.AddHostedService<APIBack.Atendimento.WaEventoWorker>();
 // Mercado Pago (Pix/cartao, webhook, conciliador, outbox). O Asaas saiu do caminho ativo; tabelas checkout_* ficam como historico.
 // Contrato para as demais sessoes: docs/pagamentos/CONTRATOS.md.
 builder.Services.AddPagamentosMercadoPago(builder.Configuration);
+// Cakto: modulo apartado (Payments/Cakto), nao depende do nucleo de pagamentos acima
+APIBack.Payments.Cakto.CaktoRegistro.AddCakto(builder.Services, builder.Configuration);
 // InfinitePay: checkout hospedado + webhook sem assinatura (confirma por /payment_check). Depende das migrations 20261129_*; sem elas o worker so registra aviso.
 APIBack.Payments.InfinitePay.InfinitePayRegistro.AddPagamentosInfinitePay(builder.Services, builder.Configuration);
 APIBack.Payments.Assinaturas.AssinaturasRegistro.AddAssinaturasZippy(builder.Services);
