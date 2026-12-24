@@ -21,6 +21,8 @@ public class ProdutosDigitaisTests
 {
     private const string Chave = "chave-de-teste-0123456789abcdef0123456789";
 
+    private static readonly Guid Loja = Guid.Parse("11111111-1111-1111-1111-111111111111"), Outra = Guid.Parse("22222222-2222-2222-2222-222222222222");
+
     private sealed class Falso : HttpMessageHandler, IHttpClientFactory
     {
         public readonly List<(string Url, string? Senha, string Corpo, string? Tipo)> Chamadas = new();
@@ -39,7 +41,7 @@ public class ProdutosDigitaisTests
 
     private static ProdutosDigitaisService Servico(Falso f, bool ligado = true) => new(f, Microsoft.Extensions.Options.Options.Create(new AppsPagamentosOptions
     {
-        Sistemas = ligado ? new() { ["mensagens"] = new AppSistema { Chave = Chave, IdEstabelecimento = Guid.NewGuid(), RetornoUrl = "https://apps.teste/gestor" } } : new()
+        Sistemas = ligado ? new() { ["mensagens"] = new AppSistema { Chave = Chave, IdEstabelecimento = Loja, RetornoUrl = "https://apps.teste/gestor" } } : new()
     }), NullLogger<ProdutosDigitaisService>.Instance);
 
     private static JsonElement Json(string s) => JsonDocument.Parse(s).RootElement.Clone();
@@ -48,7 +50,7 @@ public class ProdutosDigitaisTests
     public async Task Le_o_estado_com_a_senha_derivada_e_nunca_a_chave()
     {
         var f = new Falso();
-        Assert.True((await Servico(f).EstadoAsync(default)).Ok);
+        Assert.True((await Servico(f).EstadoAsync(Loja, default)).Ok);
         var c = Assert.Single(f.Chamadas);
         Assert.Equal("https://apps.teste/api/gestor/estado", c.Url);
         Assert.Matches("^[0-9a-f]{64}$", c.Senha);
@@ -65,10 +67,11 @@ public class ProdutosDigitaisTests
     [InlineData("estado")]
     [InlineData("../pedido")]
     [InlineData("pdf/../desligar")]
+    [InlineData("produto/apagar")]
     public async Task So_repassa_o_que_esta_na_lista(string rota)
     {
         var f = new Falso();
-        Assert.Equal(404, (await Servico(f).AcaoAsync(rota, Json("{}"), 1, default)).Status);
+        Assert.Equal(404, (await Servico(f).AcaoAsync(Loja, rota, Json("{}"), 1, default)).Status);
         Assert.Empty(f.Chamadas);
     }
 
@@ -76,8 +79,8 @@ public class ProdutosDigitaisTests
     public async Task Repassa_o_corpo_e_o_pdf()
     {
         var f = new Falso();
-        await Servico(f).AcaoAsync("pdf/mudar", Json("{\"id\":\"a\",\"como\":\"tirar\"}"), 1, default);
-        await Servico(f).EnviarPdfAsync(new MemoryStream(Encoding.ASCII.GetBytes("%PDF-1")), 1, default);
+        await Servico(f).AcaoAsync(Loja, "pdf/mudar", Json("{\"id\":\"a\",\"como\":\"tirar\"}"), 1, default);
+        await Servico(f).EnviarArquivoAsync(Loja, new MemoryStream(Encoding.ASCII.GetBytes("%PDF-1")), "application/pdf", 1, default);
         Assert.Equal(("https://apps.teste/api/gestor/pdf/mudar", "{\"id\":\"a\",\"como\":\"tirar\"}", "application/json"), (f.Chamadas[0].Url, f.Chamadas[0].Corpo, f.Chamadas[0].Tipo));
         Assert.Equal(("%PDF-1", "application/pdf"), (f.Chamadas[1].Corpo, f.Chamadas[1].Tipo));
     }
@@ -86,33 +89,85 @@ public class ProdutosDigitaisTests
     public async Task Falhas_viram_mensagem_e_nunca_401()
     {
         var f = new Falso { Status = HttpStatusCode.Unauthorized, Resposta = "{\"erro\":\"Entre de novo\"}" };
-        var r = await Servico(f).EstadoAsync(default);
+        var r = await Servico(f).EstadoAsync(Loja, default);
         Assert.Equal((502, "sem_acesso"), (r.Status, r.Codigo));
         f.Status = HttpStatusCode.Conflict; f.Resposta = "{\"erro\":\"O preço mudou\",\"precos\":{\"anual\":89.9}}";
-        r = await Servico(f).AcaoAsync("precos", Json("{}"), 1, default);
+        r = await Servico(f).AcaoAsync(Loja, "precos", Json("{}"), 1, default);
         Assert.Equal((409, "O preço mudou"), (r.Status, r.Erro));
         Assert.Equal(89.9, r.Dados!.Value.GetProperty("precos").GetProperty("anual").GetDouble());
         f.Status = HttpStatusCode.OK; f.Resposta = "<html>";
-        Assert.Equal("fora_do_ar", (await Servico(f).EstadoAsync(default)).Codigo);
+        Assert.Equal("fora_do_ar", (await Servico(f).EstadoAsync(Loja, default)).Codigo);
         f.Falha = new HttpRequestException("caiu");
-        Assert.Equal("fora_do_ar", (await Servico(f).EstadoAsync(default)).Codigo);
-        Assert.Equal((503, "nao_configurado"), ((await Servico(f, false).EstadoAsync(default)) is var n ? (n.Status, n.Codigo) : default));
+        Assert.Equal("fora_do_ar", (await Servico(f).EstadoAsync(Loja, default)).Codigo);
+        Assert.Equal((503, "nao_configurado"), ((await Servico(f, false).EstadoAsync(Loja, default)) is var n ? (n.Status, n.Codigo) : default));
     }
 
     [Fact]
-    public async Task Rota_so_abre_para_o_dono_da_plataforma()
+    public async Task Cada_loja_so_alcanca_o_proprio_sistema()
+    {
+        const string outraChave = "outra-chave-de-teste-0123456789abcdef0123";
+        var f = new Falso();
+        var s = new ProdutosDigitaisService(f, Microsoft.Extensions.Options.Options.Create(new AppsPagamentosOptions
+        {
+            Sistemas = new()
+            {
+                ["mensagens"] = new AppSistema { Chave = Chave, IdEstabelecimento = Loja, RetornoUrl = "https://apps.teste/gestor" },
+                ["outro"] = new AppSistema { Chave = outraChave, IdEstabelecimento = Outra, RetornoUrl = "https://outro.teste/gestor" }
+            }
+        }), NullLogger<ProdutosDigitaisService>.Instance);
+        await s.EstadoAsync(Loja, default);
+        await s.AcaoAsync(Outra, "produto/salvar", Json("{}"), 1, default);
+        Assert.Equal(("https://apps.teste/api/gestor/estado", ProdutosDigitaisService.Senha(Chave)), (f.Chamadas[0].Url, f.Chamadas[0].Senha));
+        Assert.Equal(("https://outro.teste/api/gestor/produto/salvar", ProdutosDigitaisService.Senha(outraChave)), (f.Chamadas[1].Url, f.Chamadas[1].Senha));
+        Assert.Equal("https://outro.teste/gestor", s.GestorUrl(Outra));
+        Assert.Equal("nao_configurado", (await s.EstadoAsync(Guid.NewGuid(), default)).Codigo);
+        Assert.Equal(2, f.Chamadas.Count);
+    }
+
+    private static GestaoProdutosController Rota(Falso f, Guid loja, bool superAdmin = false, string? permissao = null)
+    {
+        var c = new DefaultHttpContext();
+        c.Items["UserId"] = 7; c.Items["EstabelecimentoId"] = loja; if (superAdmin) c.Items["IsSuperAdmin"] = true;
+        if (permissao != null) c.Items["Permissoes"] = new Dictionary<string, List<string>> { ["Configuracoes"] = new() { permissao } };
+        return new(Servico(f)) { ControllerContext = new() { HttpContext = c } };
+    }
+
+    private static bool Vende(GestaoProdutosController c) =>
+        JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(c.Acesso()).Value).GetRawText().Contains("\"vende\":true");
+
+    [Fact]
+    public async Task So_abre_na_loja_dona_e_para_quem_cuida_dela()
     {
         var f = new Falso();
-        GestaoProdutosController Rota(bool superAdmin, Guid? loja)
+        // Nem o dono da plataforma ve daqui de fora: ele entra na loja.
+        foreach (var c in new[] { Rota(f, APIBack.Security.PlatformAdministration.EstablishmentId, true), Rota(f, Outra, true), Rota(f, Loja) })
         {
-            var c = new DefaultHttpContext();
-            c.Items["UserId"] = 7; c.Items["EstabelecimentoId"] = loja!.Value; if (superAdmin) c.Items["IsSuperAdmin"] = true;
-            return new(Servico(f)) { ControllerContext = new() { HttpContext = c } };
+            Assert.False(Vende(c));
+            Assert.Equal(403, Assert.IsType<ObjectResult>(await c.Obter()).StatusCode);
+            Assert.Equal(403, Assert.IsType<ObjectResult>(await c.Acao("precos", Json("{}"))).StatusCode);
+            Assert.Equal(403, Assert.IsType<ObjectResult>(await c.Arquivo()).StatusCode);
         }
-        Assert.Equal(403, Assert.IsType<ObjectResult>(await Rota(false, APIBack.Security.PlatformAdministration.EstablishmentId).Obter()).StatusCode);
-        Assert.Equal(403, Assert.IsType<ObjectResult>(await Rota(true, Guid.NewGuid()).Acao("precos", Json("{}"))).StatusCode);
         Assert.Empty(f.Chamadas);
-        Assert.IsType<OkObjectResult>(await Rota(true, APIBack.Security.PlatformAdministration.EstablishmentId).Obter());
-        Assert.Single(f.Chamadas);
+        foreach (var c in new[] { Rota(f, Loja, true), Rota(f, Loja, permissao: "configurar") })
+        {
+            Assert.True(Vende(c));
+            Assert.IsType<OkObjectResult>(await c.Obter());
+        }
+        Assert.Equal(2, f.Chamadas.Count);
+    }
+
+    [Theory]
+    [InlineData("application/pdf", 200)]
+    [InlineData("image/webp", 200)]
+    [InlineData("image/svg+xml", 415)]
+    [InlineData("text/html", 415)]
+    [InlineData(null, 415)]
+    public async Task Arquivo_so_pdf_ou_foto(string? tipo, int esperado)
+    {
+        var f = new Falso();
+        var c = Rota(f, Loja, true);
+        c.Request.ContentType = tipo; c.Request.Body = new MemoryStream(new byte[] { 1 });
+        Assert.Equal(esperado, Assert.IsAssignableFrom<ObjectResult>(await c.Arquivo()).StatusCode ?? 200);
+        if (esperado == 200) Assert.Equal(tipo, Assert.Single(f.Chamadas).Tipo); else Assert.Empty(f.Chamadas);
     }
 }

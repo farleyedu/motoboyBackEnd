@@ -16,15 +16,17 @@ namespace APIBack.GestaoProdutos
     public interface IProdutosDigitaisService
     {
         /// <summary>Endereco do Gestor antigo, para o que continua la (conectar a conta que recebe). Null = nao configurado.</summary>
-        string? GestorUrl { get; }
-        Task<ProdutosResultado> EstadoAsync(CancellationToken ct);
-        Task<ProdutosResultado> AcaoAsync(string rota, JsonElement corpo, int usuarioId, CancellationToken ct);
-        Task<ProdutosResultado> EnviarPdfAsync(Stream pdf, int usuarioId, CancellationToken ct);
+        string? GestorUrl(Guid loja);
+        /// <summary>Ha um sistema de produtos cadastrado para esta loja.</summary>
+        bool Vende(Guid loja);
+        Task<ProdutosResultado> EstadoAsync(Guid loja, CancellationToken ct);
+        Task<ProdutosResultado> AcaoAsync(Guid loja, string rota, JsonElement corpo, int usuarioId, CancellationToken ct);
+        Task<ProdutosResultado> EnviarArquivoAsync(Guid loja, Stream arquivo, string tipo, int usuarioId, CancellationToken ct);
     }
 
     /// <summary>
-    /// Gestao > Produtos: os apps de assinatura e as Cartinhas, que tem servidor e banco proprios. A Zippy so repassa, de servidor para servidor,
-    /// uma lista fechada de rotas. O endereco vem do sistema ja cadastrado em <c>Payments:Apps:Sistemas</c> e a senha e tirada da chave dele
+    /// Produtos da loja: os apps de assinatura, as Cartinhas e os criados no painel, que tem servidor e banco proprios. A Zippy so repassa, de servidor para servidor,
+    /// uma lista fechada de rotas, e sempre para o sistema da loja que pediu. O endereco vem do sistema ja cadastrado em <c>Payments:Apps:Sistemas</c> e a senha e tirada da chave dele
     /// (HMAC), entao nao ha segredo novo e a chave de cobrar nunca sai daqui.
     /// </summary>
     public sealed class ProdutosDigitaisService(IHttpClientFactory http, IOptions<AppsPagamentosOptions> apps, ILogger<ProdutosDigitaisService> log) : IProdutosDigitaisService
@@ -36,35 +38,40 @@ namespace APIBack.GestaoProdutos
         /// <summary>O que o painel pode pedir. Conta que recebe, senha e convite ficam de fora de proposito.</summary>
         public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
         {
-            "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta"
+            "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta",
+            "produto/salvar", "produto/situacao", "produto/duplicar"
         };
 
-        private AppSistema? Sistema => apps.Value.Ligados.FirstOrDefault();
-        public string? GestorUrl => Sistema?.RetornoUrl;
+        /// <summary>Arquivo de entrega e foto do produto. O servidor dos produtos confere o conteudo e o tamanho de cada um.</summary>
+        public static readonly IReadOnlySet<string> Tipos = new HashSet<string>(StringComparer.Ordinal) { "application/pdf", "image/jpeg", "image/png", "image/webp" };
+
+        private AppSistema? Sistema(Guid loja) => apps.Value.Ligados.FirstOrDefault(s => s.IdEstabelecimento == loja);
+        public string? GestorUrl(Guid loja) => Sistema(loja)?.RetornoUrl;
+        public bool Vende(Guid loja) => Sistema(loja) != null;
 
         public static string Senha(string chave) => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(chave), Encoding.UTF8.GetBytes("gestor-v1"))).ToLowerInvariant();
 
-        public Task<ProdutosResultado> EstadoAsync(CancellationToken ct) => ChamarAsync(HttpMethod.Get, "estado", null, ct);
+        public Task<ProdutosResultado> EstadoAsync(Guid loja, CancellationToken ct) => ChamarAsync(loja, HttpMethod.Get, "estado", null, ct);
 
-        public Task<ProdutosResultado> AcaoAsync(string rota, JsonElement corpo, int usuarioId, CancellationToken ct)
+        public Task<ProdutosResultado> AcaoAsync(Guid loja, string rota, JsonElement corpo, int usuarioId, CancellationToken ct)
         {
             if (!Rotas.Contains(rota)) return Task.FromResult(new ProdutosResultado(404, null, "Essa ação não existe."));
             if (corpo.ValueKind != JsonValueKind.Object) return Task.FromResult(new ProdutosResultado(400, null, "Dados inválidos."));
-            log.LogInformation("Gestão de produtos: usuário {Usuario} pediu {Rota}", usuarioId, rota);
-            return ChamarAsync(HttpMethod.Post, rota, new StringContent(corpo.GetRawText(), Encoding.UTF8, "application/json"), ct);
+            log.LogInformation("Gestão de produtos: usuário {Usuario} da loja {Loja} pediu {Rota}", usuarioId, loja, rota);
+            return ChamarAsync(loja, HttpMethod.Post, rota, new StringContent(corpo.GetRawText(), Encoding.UTF8, "application/json"), ct);
         }
 
-        public Task<ProdutosResultado> EnviarPdfAsync(Stream pdf, int usuarioId, CancellationToken ct)
+        public Task<ProdutosResultado> EnviarArquivoAsync(Guid loja, Stream arquivo, string tipo, int usuarioId, CancellationToken ct)
         {
-            log.LogInformation("Gestão de produtos: usuário {Usuario} enviou um PDF", usuarioId);
-            var corpo = new StreamContent(pdf);
-            corpo.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
-            return ChamarAsync(HttpMethod.Post, "arquivo", corpo, ct);
+            log.LogInformation("Gestão de produtos: usuário {Usuario} da loja {Loja} enviou {Tipo}", usuarioId, loja, tipo);
+            var corpo = new StreamContent(arquivo);
+            corpo.Headers.ContentType = new MediaTypeHeaderValue(tipo);
+            return ChamarAsync(loja, HttpMethod.Post, "arquivo", corpo, ct);
         }
 
-        private async Task<ProdutosResultado> ChamarAsync(HttpMethod metodo, string rota, HttpContent? corpo, CancellationToken ct)
+        private async Task<ProdutosResultado> ChamarAsync(Guid loja, HttpMethod metodo, string rota, HttpContent? corpo, CancellationToken ct)
         {
-            if (Sistema is not { } s) return new(503, null, "Os produtos ainda não estão ligados à Zippy.", "nao_configurado");
+            if (Sistema(loja) is not { } s) return new(503, null, "Os produtos ainda não estão ligados à Zippy.", "nao_configurado");
             using var pedido = new HttpRequestMessage(metodo, new Uri(new Uri(new Uri(s.RetornoUrl!).GetLeftPart(UriPartial.Authority)), "/api/gestor/" + rota)) { Content = corpo };
             pedido.Headers.Add(Cabecalho, Senha(s.Chave!));
             try
