@@ -117,6 +117,18 @@ public sealed class AppsPagamentosDatabaseTests
         Assert.Equal(HttpStatusCode.NotFound, (await s.Http.GetAsync($"api/apps/pagamentos/mensalidades/{Guid.NewGuid()}")).StatusCode);
         var fim = await s.Http.DeleteAsync($"api/apps/pagamentos/mensalidades/{m}?id={mensal["id"]}");
         Assert.Contains("cancelled", await fim.Content.ReadAsStringAsync());
+        Assert.Equal(1, (int)mensal["meses"]!);
+
+        // Assinatura anual: o MP recebe 12 meses e a resposta devolve o que ele confirmou. Outro intervalo nao passa.
+        Assert.Equal(new[] { 1, 12 }, (await s.Get("conta"))["mesesAceitos"]!.AsArray().Select(x => (int)x!));
+        var a = Guid.NewGuid();
+        var anual = await s.Post("mensalidades", new { referencia = a, valor = 59.9, descricao = "Manancial, todo ano", email = "a@b.com", token = "tok", meses = 12 });
+        Assert.Equal(12, (int)anual["meses"]!);
+        Assert.Equal(12, (int)s.Mp.Mensal!["auto_recurring"]!["frequency"]!);
+        Assert.Equal("months", (string)s.Mp.Mensal["auto_recurring"]!["frequency_type"]!);
+        Assert.Equal(12, (int)(await s.Get($"mensalidades/{a}"))["meses"]!);
+        var errado = await s.Http.PostAsJsonAsync("api/apps/pagamentos/mensalidades", new { referencia = Guid.NewGuid(), valor = 9.9, descricao = "x", email = "a@b.com", token = "tok", meses = 6 });
+        Assert.False(errado.IsSuccessStatusCode);
 
         Assert.All(s.Mp.Autorizacoes.Where(a => a.Caminho != "oauth/token"), a => Assert.Equal("Bearer TOKEN-DO-DONO", a.Token));
         Assert.Equal(0, await s.Scalar<long>("SELECT count(*) FROM pagamento_intent WHERE conta_tipo <> 'loja' OR id_conta_zippy IS NOT NULL"));
@@ -257,6 +269,7 @@ ON CONFLICT (ambiente) DO UPDATE SET habilitado = TRUE, lojas_podem_conectar = T
         private long _proximo = 9_000_000_000;
         private readonly ConcurrentDictionary<string, long> _porChave = new();
         private JsonObject? _mensal;
+        public JsonObject? Mensal => _mensal;
         public ConcurrentDictionary<long, MpPagamento> Pagamentos { get; } = new();
         public ConcurrentQueue<(string Caminho, string? Token)> Autorizacoes { get; } = new();
         public (string Status, string Detalhe) ProximoCartao { get; set; } = ("approved", "accredited");

@@ -86,6 +86,8 @@ namespace APIBack.Payments.Apps
         public string? PublicKey { get; set; }
         public bool Teste { get; set; }
         public DateTime? ConectadaEm { get; set; }
+        /// <summary>De quantos em quantos meses a assinatura pode cobrar. O sistema dos apps so vende assinatura anual se o 12 estiver aqui.</summary>
+        public int[] MesesAceitos { get; set; } = AppsMensalRequest.MesesAceitos;
     }
 
     public sealed class AppsCartao
@@ -133,6 +135,9 @@ namespace APIBack.Payments.Apps
         public string? Email { get; set; }
         public string? Token { get; set; }
         public string? Voltar { get; set; }
+        /// <summary>De quantos em quantos meses cobra: 1 (todo mes, o padrao) ou 12 (todo ano). Valor e o preco de cada cobranca.</summary>
+        public int Meses { get; set; } = 1;
+        internal static int[] MesesAceitos => new[] { 1, 12 };
     }
 
     public sealed class AppsMensalParcela
@@ -150,6 +155,8 @@ namespace APIBack.Payments.Apps
         public string Id { get; set; } = string.Empty;
         /// <summary>authorized | pending | paused | cancelled (como o MP informa).</summary>
         public string? Status { get; set; }
+        /// <summary>De quantos em quantos meses o MP confirmou que cobra. Nulo quando ele nao informou.</summary>
+        public int? Meses { get; set; }
         public List<AppsMensalParcela> Parcelas { get; set; } = new();
     }
 
@@ -305,23 +312,27 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
         }
 
         // ---- mensalidade ---------------------------------------------------------------------------------------------
-        // O MP cobra sozinho todo mes. Nao cria pagamento_intent: a referencia e do sistema dos apps, e e ele quem registra cada parcela.
+        // O MP cobra sozinho todo mes (ou todo ano, com Meses = 12). Nao cria pagamento_intent: a referencia e do sistema dos apps, e e ele quem registra cada parcela.
 
         public async Task<AppsMensalDto> AssinarAsync(AppsMensalRequest r, CancellationToken ct = default)
         {
             if (r.Referencia == Guid.Empty) throw PagamentoException.Invalida("Referência obrigatória.", "referencia");
             if (r.Valor <= 0 || r.Valor > 9_999.99m || decimal.Round(r.Valor, 2) != r.Valor)
                 throw PagamentoException.Regra(PagamentoCodigos.ValorInvalido, "Valor da mensalidade inválido.");
+            if (!AppsMensalRequest.MesesAceitos.Contains(r.Meses)) throw PagamentoException.Invalida("A assinatura cobra de 1 em 1 mês ou de 12 em 12.", "meses");
             if (string.IsNullOrWhiteSpace(r.Email) || string.IsNullOrWhiteSpace(r.Token) || string.IsNullOrWhiteSpace(r.Descricao) || r.Descricao.Length > 60)
                 throw PagamentoException.Invalida("Confira e-mail, cartão e descrição.");
             var cred = await _credenciais.LojaAsync(Loja, null, ct);
             var a = await MpAsync<MpPreapproval>(cred, HttpMethod.Post, "preapproval", new MpCriarPreapproval
             {
                 Reason = r.Descricao, ExternalReference = r.Referencia.ToString(), PayerEmail = r.Email, CardTokenId = r.Token, BackUrl = r.Voltar,
-                AutoRecurring = new MpPreapprovalRecorrencia { TransactionAmount = r.Valor }
+                AutoRecurring = new MpPreapprovalRecorrencia { TransactionAmount = r.Valor, Frequency = r.Meses }
             }, r.Referencia.ToString("N"), ct);
-            return new AppsMensalDto { Id = a.Id, Status = a.Status };
+            return new AppsMensalDto { Id = a.Id, Status = a.Status, Meses = MesesDe(a) };
         }
+
+        // Vem da resposta do MP, nunca do pedido: e assim que quem chamou confere que a cobranca ficou como combinado.
+        private static int? MesesDe(MpPreapproval a) => a.AutoRecurring?.FrequencyType == "months" ? a.AutoRecurring.Frequency : null;
 
         public async Task<AppsMensalDto> MensalAsync(Guid referencia, string? id, CancellationToken ct = default)
         {
@@ -331,7 +342,7 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
                 $"authorized_payments/search?preapproval_id={Uri.EscapeDataString(a.Id)}", null, null, ct);
             return new AppsMensalDto
             {
-                Id = a.Id, Status = a.Status,
+                Id = a.Id, Status = a.Status, Meses = MesesDe(a),
                 Parcelas = parcelas.Results.Where(p => p.Payment?.Id != null).Select(p => new AppsMensalParcela
                 {
                     Id = p.Payment!.Id!.Value.ToString(), Status = p.Payment.Status, Detalhe = p.Payment.StatusDetail, Valor = p.TransactionAmount,
@@ -346,7 +357,7 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
             var a = await AcharMensalAsync(cred, referencia, id, ct);
             if (a.Status != "cancelled")
                 a = await MpAsync<MpPreapproval>(cred, HttpMethod.Put, $"preapproval/{Uri.EscapeDataString(a.Id)}", new { status = "cancelled" }, null, ct);
-            return new AppsMensalDto { Id = a.Id, Status = a.Status };
+            return new AppsMensalDto { Id = a.Id, Status = a.Status, Meses = MesesDe(a) };
         }
 
         private async Task<MpPreapproval> AcharMensalAsync(CredencialRecebedora cred, Guid referencia, string? id, CancellationToken ct)

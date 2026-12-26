@@ -68,11 +68,21 @@ public class ProdutosDigitaisTests
     [InlineData("../pedido")]
     [InlineData("pdf/../desligar")]
     [InlineData("produto/apagar")]
+    [InlineData("acesso/usar")]
+    [InlineData("acesso/link/../../entrar")]
     public async Task So_repassa_o_que_esta_na_lista(string rota)
     {
         var f = new Falso();
         Assert.Equal(404, (await Servico(f).AcaoAsync(Loja, rota, Json("{}"), 1, default)).Status);
         Assert.Empty(f.Chamadas);
+    }
+
+    [Fact]
+    public async Task Repassa_o_pedido_de_um_novo_link_de_acesso()
+    {
+        var f = new Falso();
+        await Servico(f).AcaoAsync(Loja, "acesso/link", Json("{\"venda\":\"a\"}"), 1, default);
+        Assert.Equal(("https://apps.teste/api/gestor/acesso/link", "{\"venda\":\"a\"}"), (f.Chamadas[0].Url, f.Chamadas[0].Corpo));
     }
 
     [Fact]
