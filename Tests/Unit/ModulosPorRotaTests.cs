@@ -92,6 +92,8 @@ public class ModulosPorRotaTests
         "api/testes/recado",
         // outros sistemas do dono (sem login de loja): a porta exige a chave do sistema em X-Apps-Chave e so abre se estiver configurada
         "api/apps/pagamentos",
+        // aviso de compra dos mesmos sistemas: mesma chave, e so envia com o modelo configurado
+        "api/apps/mensagens",
         // Cakto para os sistemas do dono: exige X-Cakto-Chave e so abre se estiver configurada
         "api/apps/cakto"
     };

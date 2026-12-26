@@ -32,6 +32,9 @@ namespace APIBack.Payments.Apps
         public int UsuarioId { get; set; }
         /// <summary>Nome na fatura do cartao de quem comprou (ate 13 caracteres).</summary>
         public string TextoFatura { get; set; } = "COMPRA ONLINE";
+        /// <summary>Modelo aprovado na Meta que leva o link da compra a quem pagou. Vazio = nao envia.</summary>
+        public string? ModeloCompra { get; set; }
+        public string ModeloCompraIdioma { get; set; } = "pt_BR";
 
         public bool Ligado => Chave is { Length: >= ChaveMinima } && IdEstabelecimento != Guid.Empty &&
                               Uri.TryCreate(RetornoUrl, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.IsLoopback);

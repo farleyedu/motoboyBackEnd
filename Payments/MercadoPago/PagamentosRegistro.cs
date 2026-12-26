@@ -44,6 +44,7 @@ namespace APIBack.Payments.MercadoPago
             services.Configure<APIBack.Payments.Apps.AppsPagamentosOptions>(configuration.GetSection(APIBack.Payments.Apps.AppsPagamentosOptions.Secao));
             services.AddScoped<APIBack.Payments.Apps.AppSistemaAtual>();
             services.AddScoped<APIBack.Payments.Apps.IAppsPagamentosService, APIBack.Payments.Apps.AppsPagamentosService>();
+            services.AddScoped<APIBack.Payments.Apps.IAppsMensagensService, APIBack.Payments.Apps.AppsMensagensService>();
             services.AddScoped<IPagamentoEstornoService, PagamentoEstornoService>();
             services.AddScoped<IInfinitePayConexaoLojaService, InfinitePayConexaoLojaService>();
             services.AddScoped<PagamentoProvedorLojaService>();
