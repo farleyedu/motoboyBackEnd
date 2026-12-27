@@ -63,6 +63,10 @@ namespace APIBack.Payments.Controllers
         [HttpGet("cobrancas/{referencia:guid}")]
         public Task<IActionResult> Cobranca(Guid referencia) => Executar(() => _apps.CobrancaAsync(referencia, HttpContext.RequestAborted), _logger);
 
+        [HttpPost("cobrancas/{referencia:guid}/devolver")]
+        public Task<IActionResult> Devolver(Guid referencia, [FromBody] AppsDevolverRequest body) =>
+            Executar(() => _apps.DevolverAsync(referencia, body, HttpContext.RequestAborted), _logger);
+
         [HttpGet("cobrancas")]
         public Task<IActionResult> Mudancas([FromQuery] DateTimeOffset desde) =>
             Executar(() => _apps.MudancasAsync(desde.UtcDateTime, HttpContext.RequestAborted), _logger);

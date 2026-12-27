@@ -109,6 +109,26 @@ public sealed class AppsPagamentosDatabaseTests
         Assert.Equal("pago", (string)cartao["status"]!);
         Assert.Contains("\"statement_descriptor\":\"MENSAGENS\"", s.Mp.UltimaOrder);
 
+        // Devolver so o produto extra: volta a parte pedida, uma vez so, e o resto da compra continua pago. Outro sistema nao alcanca.
+        var compra = Guid.NewGuid();
+        await s.Post("cobrancas", new { referencia = compra, forma = "cartao", valor = 24.9, descricao = "Cartinhas e mais 1", email = "a@b.com",
+            cartao = new { token = "tok", metodo = "visa", tipo = "CPF", documento = "12345678909" } });
+        object Parte(Guid chave, decimal valor) => new { valor, chave };
+        var extra = Guid.NewGuid();
+        s.Mp.RecusarDevolucao = true;
+        Assert.False((await s.Http.PostAsJsonAsync($"api/apps/pagamentos/cobrancas/{compra}/devolver", Parte(extra, 7.9m))).IsSuccessStatusCode);
+        s.Mp.RecusarDevolucao = false;
+        Assert.Equal("concluido", (string)(await s.Post($"cobrancas/{compra}/devolver", Parte(extra, 7.9m)))["status"]!);
+        Assert.Equal("concluido", (string)(await s.Post($"cobrancas/{compra}/devolver", Parte(extra, 7.9m)))["status"]!);
+        Assert.Equal(7.9m, s.Mp.Pagamentos[s.Mp.Pagamentos.Keys.Max()].Refunds!.Sum(x => x.Amount));
+        Assert.Equal("estornado_parcial", (string)(await s.Get($"cobrancas/{compra}"))["status"]!);
+        Assert.False((await s.Http.PostAsJsonAsync($"api/apps/pagamentos/cobrancas/{compra}/devolver", Parte(Guid.NewGuid(), 20m))).IsSuccessStatusCode);
+        Assert.False((await s.Http.PostAsJsonAsync($"api/apps/pagamentos/cobrancas/{compra}/devolver", Parte(Guid.Empty, 1m))).IsSuccessStatusCode);
+        Assert.False((await s.Http.PostAsJsonAsync($"api/apps/pagamentos/cobrancas/{compra}/devolver", Parte(Guid.NewGuid(), 0m))).IsSuccessStatusCode);
+        s.Trocar(ChaveOutro);
+        Assert.Equal(HttpStatusCode.NotFound, (await s.Http.PostAsJsonAsync($"api/apps/pagamentos/cobrancas/{compra}/devolver", Parte(Guid.NewGuid(), 1m))).StatusCode);
+        s.Trocar(Chave);
+
         // Mensalidade na conta conectada; acha pela referencia e cancela.
         var m = Guid.NewGuid();
         var mensal = await s.Post("mensalidades", new { referencia = m, valor = 9.9, descricao = "Manancial, plano mensal", email = "a@b.com", token = "tok" });
@@ -274,6 +294,7 @@ ON CONFLICT (ambiente) DO UPDATE SET habilitado = TRUE, lojas_podem_conectar = T
         public ConcurrentQueue<(string Caminho, string? Token)> Autorizacoes { get; } = new();
         public (string Status, string Detalhe) ProximoCartao { get; set; } = ("approved", "accredited");
         public string UltimaOrder { get; private set; } = "";
+        public bool RecusarDevolucao { get; set; }
 
         public void Mudar(long id, string status, string detalhe)
         {
@@ -316,6 +337,16 @@ ON CONFLICT (ambiente) DO UPDATE SET habilitado = TRUE, lojas_podem_conectar = T
                     return n;
                 });
                 return MpOrdersFalso.Resposta(Pagamentos[id]);
+            }
+            if (q.Method == HttpMethod.Post && caminho.EndsWith("/refund") && MpOrdersFalso.TentaPagamento(caminho.Split('/')[2], out var dev))
+            {
+                if (RecusarDevolucao) return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                var p = Pagamentos[dev];
+                var valor = string.IsNullOrEmpty(texto) ? p.TransactionAmount : decimal.Parse(JsonNode.Parse(texto)!["transactions"]![0]!["amount"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+                p.Refunds = (p.Refunds ?? new()).Append(new MpRefund { Id = Interlocked.Increment(ref _proximo), Amount = valor, Status = "approved" }).ToList();
+                p.TransactionAmountRefunded = p.Refunds.Sum(x => x.Amount);
+                p.DateLastUpdated = DateTimeOffset.UtcNow;
+                return MpOrdersFalso.Resposta(p);
             }
             if (caminho.StartsWith("v1/orders/") && MpOrdersFalso.TentaPagamento(caminho.Split('/')[2], out var pid) && Pagamentos.TryGetValue(pid, out var pag))
                 return MpOrdersFalso.Resposta(pag);

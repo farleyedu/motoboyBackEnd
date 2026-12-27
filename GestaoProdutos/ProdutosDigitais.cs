@@ -39,7 +39,8 @@ namespace APIBack.GestaoProdutos
         public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
         {
             "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta",
-            "produto/salvar", "produto/situacao", "produto/duplicar", "acesso/link"
+            "produto/salvar", "produto/situacao", "produto/duplicar", "acesso/link",
+            "oferta/listar", "oferta/salvar", "oferta/ligar", "oferta/ordem", "oferta/tirar", "oferta/regras", "oferta/devolver"
         };
 
         /// <summary>Arquivo de entrega e foto do produto. O servidor dos produtos confere o conteudo e o tamanho de cada um.</summary>

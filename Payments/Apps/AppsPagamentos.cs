@@ -115,6 +115,21 @@ namespace APIBack.Payments.Apps
         public AppsCartao? Cartao { get; set; }
     }
 
+    public sealed class AppsDevolverRequest
+    {
+        /// <summary>Quanto devolver. Sempre dito por quem chama: devolver "o que sobrou" sem querer seria devolver a compra inteira.</summary>
+        public decimal Valor { get; set; }
+        /// <summary>O que esta sendo devolvido, no sistema dos apps (ex.: id do produto extra). Mesma chave = mesma devolucao, mesmo se a chamada repetir.</summary>
+        public Guid Chave { get; set; }
+    }
+
+    public sealed class AppsDevolucaoDto
+    {
+        /// <summary>concluido | processando | solicitado (sem resposta do MP: conferir antes de repetir).</summary>
+        public string Status { get; set; } = string.Empty;
+        public decimal Valor { get; set; }
+    }
+
     public class AppsCobrancaDto
     {
         public Guid Id { get; set; }
@@ -170,6 +185,8 @@ namespace APIBack.Payments.Apps
         Task<DesconectarResultado> DesconectarAsync(CancellationToken ct = default);
         Task<AppsCobrancaDto> CobrarAsync(AppsCobrarRequest r, CancellationToken ct = default);
         Task<AppsCobrancaDto> CobrancaAsync(Guid referencia, CancellationToken ct = default);
+        /// <summary>Devolve uma parte de uma cobranca paga (ex.: so o produto extra). O resto da compra continua pago.</summary>
+        Task<AppsDevolucaoDto> DevolverAsync(Guid referencia, AppsDevolverRequest r, CancellationToken ct = default);
         Task<IReadOnlyList<AppsCobrancaDto>> MudancasAsync(DateTime desde, CancellationToken ct = default);
         Task<AppsMensalDto> AssinarAsync(AppsMensalRequest r, CancellationToken ct = default);
         /// <param name="id">Id da assinatura no MP, se ja conhecido (a busca por referencia demora a enxergar a recem-criada).</param>
@@ -190,12 +207,13 @@ namespace APIBack.Payments.Apps
         private readonly IPixChargeService _pix;
         private readonly ICardPaymentService _cartao;
         private readonly IPagamentoSincronizador _sync;
+        private readonly IPagamentoEstornoService _estornos;
         private readonly IHttpClientFactory _http;
         private readonly ILogger<AppsPagamentosService> _logger;
 
         public AppsPagamentosService(AppSistemaAtual atual, NpgsqlDataSource db, IMercadoPagoConexaoLojaService conexao,
             IMercadoPagoCredencialResolver credenciais, IPixChargeService pix, ICardPaymentService cartao, IPagamentoSincronizador sync,
-            IHttpClientFactory http, ILogger<AppsPagamentosService> logger)
+            IPagamentoEstornoService estornos, IHttpClientFactory http, ILogger<AppsPagamentosService> logger)
         {
             _atual = atual;
             _db = db;
@@ -204,6 +222,7 @@ namespace APIBack.Payments.Apps
             _pix = pix;
             _cartao = cartao;
             _sync = sync;
+            _estornos = estornos;
             _http = http;
             _logger = logger;
         }
@@ -291,6 +310,23 @@ namespace APIBack.Payments.Apps
             await using var cx = await _db.OpenConnectionAsync(ct);
             return (await cx.QueryAsync<Linha>(new CommandDefinition(Sql + " AND i.updated_at >= @Desde ORDER BY i.updated_at, i.id LIMIT 500",
                 new { Loja, Origem = OrigensPagamento.Apps, Desde = desde.ToUniversalTime() }, cancellationToken: ct))).ToList();
+        }
+
+        public async Task<AppsDevolucaoDto> DevolverAsync(Guid referencia, AppsDevolverRequest r, CancellationToken ct = default)
+        {
+            if (r.Chave == Guid.Empty) throw PagamentoException.Invalida("Chave da devolução obrigatória.", "chave");
+            if (r.Valor <= 0) throw PagamentoException.Regra(PagamentoCodigos.ValorInvalido, "Valor da devolução inválido.");
+            var linha = await LerAsync(referencia, ct) ?? throw PagamentoException.NaoEncontrado();
+            // Devolucao recusada pelo MP guarda a chave para sempre; a tentativa seguinte ganha a sua. Qualquer outro resultado e devolvido como esta, sem repetir.
+            for (var n = 0; ; n++)
+            {
+                var e = await _estornos.EstornarAsync(new EstornoRequest
+                {
+                    IntentId = linha.Id, IdEstabelecimento = Loja, Valor = r.Valor, Motivo = "Produto extra devolvido", UsuarioId = Sistema.UsuarioId == 0 ? null : Sistema.UsuarioId,
+                    IdempotencyKey = $"apps-devolver:{r.Chave:N}" + (n == 0 ? "" : $":{n}")
+                }, ct);
+                if (e.Status is not (StatusEstorno.Recusado or StatusEstorno.Falhou) || n >= 20) return new AppsDevolucaoDto { Status = e.Status, Valor = e.Valor };
+            }
         }
 
         private static string Chave(Guid referencia) => $"apps:{referencia:N}";

@@ -69,6 +69,8 @@ public class ProdutosDigitaisTests
     [InlineData("pdf/../desligar")]
     [InlineData("produto/apagar")]
     [InlineData("acesso/usar")]
+    [InlineData("oferta/medir")]
+    [InlineData("oferta/salvar/../../desligar")]
     [InlineData("acesso/link/../../entrar")]
     public async Task So_repassa_o_que_esta_na_lista(string rota)
     {
@@ -83,6 +85,23 @@ public class ProdutosDigitaisTests
         var f = new Falso();
         await Servico(f).AcaoAsync(Loja, "acesso/link", Json("{\"venda\":\"a\"}"), 1, default);
         Assert.Equal(("https://apps.teste/api/gestor/acesso/link", "{\"venda\":\"a\"}"), (f.Chamadas[0].Url, f.Chamadas[0].Corpo));
+    }
+
+    [Theory]
+    [InlineData("listar")]
+    [InlineData("salvar")]
+    [InlineData("ligar")]
+    [InlineData("ordem")]
+    [InlineData("tirar")]
+    [InlineData("regras")]
+    [InlineData("devolver")]
+    public async Task Repassa_a_oferta_extra_so_para_o_sistema_da_loja(string acao)
+    {
+        var f = new Falso();
+        Assert.True((await Servico(f).AcaoAsync(Loja, "oferta/" + acao, Json("{}"), 1, default)).Ok);
+        Assert.Equal("https://apps.teste/api/gestor/oferta/" + acao, Assert.Single(f.Chamadas).Url);
+        Assert.Equal(503, (await Servico(f).AcaoAsync(Outra, "oferta/" + acao, Json("{}"), 1, default)).Status);
+        Assert.Single(f.Chamadas);
     }
 
     [Fact]
