@@ -45,6 +45,12 @@ namespace APIBack.Payments.MercadoPago
             services.AddScoped<APIBack.Payments.Apps.AppSistemaAtual>();
             services.AddScoped<APIBack.Payments.Apps.IAppsPagamentosService, APIBack.Payments.Apps.AppsPagamentosService>();
             services.AddScoped<APIBack.Payments.Apps.IAppsMensagensService, APIBack.Payments.Apps.AppsMensagensService>();
+            services.Configure<APIBack.Payments.Apps.AvisoCompraOptions>(configuration.GetSection(APIBack.Payments.Apps.AvisoCompraOptions.Secao));
+            services.AddScoped<APIBack.Payments.Apps.IAvisoCompraStore, APIBack.Payments.Apps.AvisoCompraPostgresStore>();
+            services.AddScoped<APIBack.Payments.Apps.IAvisoCompraRecibos, APIBack.Payments.Apps.AvisoCompraRecibos>();
+            services.AddScoped<APIBack.Payments.Apps.AvisoCompraEnvio>();
+            services.AddScoped<APIBack.Payments.Apps.IAvisoCompraPainelService, APIBack.Payments.Apps.AvisoCompraPainelService>();
+            services.AddHttpClient(APIBack.Payments.Apps.AvisoCompraPainelService.Cliente, c => c.Timeout = TimeSpan.FromSeconds(6));
             services.AddScoped<IPagamentoEstornoService, PagamentoEstornoService>();
             services.AddScoped<IInfinitePayConexaoLojaService, InfinitePayConexaoLojaService>();
             services.AddScoped<PagamentoProvedorLojaService>();

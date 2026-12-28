@@ -1,3 +1,4 @@
+using System;
 using System.Threading.Tasks;
 using APIBack.Payments.Apps;
 using Microsoft.AspNetCore.Authorization;
@@ -23,6 +24,10 @@ namespace APIBack.Payments.Controllers
         }
 
         [HttpPost("compra")]
-        public Task<IActionResult> Compra([FromBody] AppsAvisoCompraRequest body) => Executar(() => _mensagens.AvisarCompraAsync(body), _logger);
+        public Task<IActionResult> Compra([FromBody] AppsAvisoCompraRequest body) => Executar(() => _mensagens.AvisarCompraAsync(body, HttpContext.RequestAborted), _logger);
+
+        /// <summary>O aviso esta ligado para esta loja e o que mudou nos envios dela desde a ultima pergunta.</summary>
+        [HttpGet("compra")]
+        public Task<IActionResult> Avisos([FromQuery] DateTimeOffset desde) => Executar(() => _mensagens.AvisosAsync(desde.UtcDateTime, HttpContext.RequestAborted), _logger);
     }
 }

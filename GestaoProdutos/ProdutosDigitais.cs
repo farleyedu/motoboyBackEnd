@@ -38,9 +38,10 @@ namespace APIBack.GestaoProdutos
         /// <summary>O que o painel pode pedir. Conta que recebe, senha e convite ficam de fora de proposito.</summary>
         public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
         {
-            "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta",
+            "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta", "conta/assinaturas",
             "produto/salvar", "produto/situacao", "produto/duplicar", "acesso/link",
-            "oferta/listar", "oferta/salvar", "oferta/ligar", "oferta/ordem", "oferta/tirar", "oferta/regras", "oferta/devolver"
+            "oferta/listar", "oferta/salvar", "oferta/ligar", "oferta/ordem", "oferta/tirar", "oferta/regras", "oferta/devolver",
+            "aviso/mandar", "ligacao/ver", "ligacao/salvar", "ligacao/segredo", "ligacao/testar", "ligacao/reenviar"
         };
 
         /// <summary>Arquivo de entrega e foto do produto. O servidor dos produtos confere o conteudo e o tamanho de cada um.</summary>
@@ -106,6 +107,8 @@ namespace APIBack.GestaoProdutos
             // Sem seguir redirecionamento: o cabecalho com a senha nunca vai para outro endereco.
             services.AddHttpClient(ProdutosDigitaisService.Cliente, c => c.Timeout = TimeSpan.FromSeconds(100))
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+            services.AddScoped<ContaQueRecebeService>();
+            services.AddScoped<APIBack.Payments.Conexao.IAssinaturasDaConta, AssinaturasDosProdutos>();
             return services.AddScoped<IProdutosDigitaisService, ProdutosDigitaisService>();
         }
     }

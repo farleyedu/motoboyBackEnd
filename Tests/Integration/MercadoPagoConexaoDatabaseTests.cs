@@ -178,6 +178,53 @@ VALUES (gen_random_uuid(), @A, 'sandbox', 'chat', 'loja', @Ca, 10, 'x', 'aguarda
     }
 
     [DeliveryDatabaseFact]
+    public async Task PelosProdutosVoltaParaElesEComAssinaturaAtivaSoAceitaAMesmaConta()
+    {
+        await using var db = await Banco.Criar();
+        await db.Liberar();
+        var ativas = new AssinaturasFalsas { Ativas = 3 };
+        IMercadoPagoConexaoLojaService Svc() => db.ComAssinaturas(ativas);
+        db.Mp.UsuarioPorCodigo["a"] = db.Mp.UsuarioPorCodigo["a2"] = 222;
+        db.Mp.UsuarioPorCodigo["b"] = db.Mp.UsuarioPorCodigo["b2"] = db.Mp.UsuarioPorCodigo["b3"] = db.Mp.UsuarioPorCodigo["b4"] = 333;
+        async Task<string> Ligar(string codigo, string? origem = IMercadoPagoConexaoLojaService.OrigemProdutos)
+        {
+            var t = await Svc().ConectarAsync(db.LojaA, 10, true, default, origem);
+            return await Svc().ConcluirAsync(codigo, Query(t.UrlAutorizacao, "state"), null);
+        }
+
+        // A primeira conta nem pergunta das assinaturas; quem comecou nos produtos volta para eles.
+        Assert.Equal("https://painel.teste/apps/produtos?mercadopago=ok", await Ligar("a"));
+        Assert.Equal(0, ativas.Perguntas);
+        Assert.Equal(10, await db.Scalar<int>("SELECT ator_id FROM pagamento_auditoria WHERE acao = 'conta_conectada'"));
+        // A mesma conta de novo: liberada com assinatura ativa. Por Integracoes, volta para Integracoes.
+        Assert.Equal("https://painel.teste/apps/configuracoes/integracoes?mercadopago=ok", await Ligar("a2", null));
+
+        // Outra conta: barrada por qualquer porta, e a de antes continua recebendo.
+        Assert.Equal("https://painel.teste/apps/produtos?mercadopago=erro&codigo=PAG_TROCA_COM_ASSINATURAS", await Ligar("b"));
+        Assert.Contains("PAG_TROCA_COM_ASSINATURAS", await Ligar("b2", null));
+        Assert.Equal("ativa", await db.Scalar<string>("SELECT estado FROM mp_conta_loja WHERE mp_user_id = 222"));
+        Assert.Equal(0L, await db.Scalar<long>("SELECT count(*) FROM mp_conta_loja WHERE mp_user_id = 333"));
+
+        // Sem saber se ha assinatura, nao troca. Desconectar antes tambem nao burla.
+        ativas.Ativas = null;
+        Assert.Contains("PAG_TROCA_SEM_CONFERIR", await Ligar("b3"));
+        ativas.Ativas = 1;
+        await Svc().DesconectarAsync(db.LojaA, 10, true);
+        Assert.Contains("PAG_TROCA_COM_ASSINATURAS", await Ligar("b4"));
+
+        ativas.Ativas = 0;
+        db.Mp.UsuarioPorCodigo["b5"] = 333;
+        Assert.Contains("mercadopago=ok", await Ligar("b5"));
+        Assert.Equal("ativa", await db.Scalar<string>("SELECT estado FROM mp_conta_loja WHERE mp_user_id = 333"));
+    }
+
+    private sealed class AssinaturasFalsas : IAssinaturasDaConta
+    {
+        public int? Ativas; public int Perguntas;
+        public Task<int?> AtivasAsync(Guid loja, CancellationToken ct = default) { Perguntas++; return Task.FromResult(Ativas); }
+    }
+
+    [DeliveryDatabaseFact]
     public async Task DesconectarPreservaTransacoesEMpConnectRevoga()
     {
         await using var db = await Banco.Criar();
@@ -298,6 +345,8 @@ INSERT INTO comercial_cobranca VALUES ('ciclo', 'aberta', 249), ('ciclo', 'proce
         private string _base = "";
 
         public T Get<T>() where T : notnull => _sp.CreateScope().ServiceProvider.GetRequiredService<T>();
+
+        public IMercadoPagoConexaoLojaService ComAssinaturas(IAssinaturasDaConta a) => ActivatorUtilities.CreateInstance<MercadoPagoConexaoLojaService>(_sp.CreateScope().ServiceProvider, a);
 
         public static async Task<Banco> Criar()
         {

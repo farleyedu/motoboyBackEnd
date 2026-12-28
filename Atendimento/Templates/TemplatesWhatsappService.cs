@@ -18,6 +18,8 @@ namespace APIBack.Atendimento.Templates
         Task<TemplateView> ObterAsync(AtendimentoAtor ator, Guid estabelecimentoId, Guid canalId, Guid templateId);
         /// <summary>Confere sem gravar nada se a conexao permite gerenciar modelos (token, WABA, permissao). Quem le a loja.</summary>
         Task<DiagnosticoTemplatesView> DiagnosticarAsync(AtendimentoAtor ator, Guid estabelecimentoId, Guid canalId);
+        /// <summary>O modelo como esta agora na Meta, na conta deste numero (null = nao existe). So leitura, para uso interno do servidor.</summary>
+        Task<MetaTemplate?> ConsultarNaMetaAsync(CanalWhatsapp canal, string nome, string idioma);
         /// <summary>So valida e monta os componentes como iriam para a Meta (sem chamar a Meta).</summary>
         ValidacaoTemplateView Validar(CriarTemplateRequest? request);
         /// <summary>Valida, grava e envia para analise da Meta. Sem resposta da Meta o modelo fica "verificando" (Confirmado = false).</summary>
@@ -469,6 +471,14 @@ namespace APIBack.Atendimento.Templates
             await _templates.AtualizarAsync(t);
             if (mudou && !forcarGravacao) await Evento(t, "status", usuarioId, new { de = anterior, para = status, motivo });
             return mudou;
+        }
+
+        public async Task<MetaTemplate?> ConsultarNaMetaAsync(CanalWhatsapp canal, string nome, string idioma)
+        {
+            var ctx = await ResolverAsync(canal);
+            var r = await _meta.ListarAsync(ctx.Waba, ctx.Token, nome);
+            if (!r.Ok) throw TemplateErros.DaMeta(r.Falha!);
+            return r.Valor!.Itens.FirstOrDefault(t => t.Nome == nome && t.Idioma == idioma); // a Meta filtra por "contem"
         }
 
         private bool Expirado(TemplateWhatsapp t) => Agora() - (t.EnviadoEm ?? t.CriadoEm) > EnvioExpira;

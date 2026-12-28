@@ -152,9 +152,10 @@ namespace APIBack.Automation.Services
         /// <summary>
         /// Modelo aprovado da Meta (unico envio permitido fora da janela de 24 h). <paramref name="corpo"/> preenche {{1}}, {{2}}... do corpo;
         /// <paramref name="sufixoBotaoUrl"/> preenche o {{1}} do primeiro botao de URL. Uma tentativa so: repetir poderia duplicar a mensagem.
+        /// <paramref name="marca"/> volta nos recibos desta mensagem: liga o recibo ao envio mesmo quando a resposta da Meta se perdeu.
         /// </summary>
         public Task<string?> SendTemplateAsync(Guid idConversa, string phoneNumberId, string numeroDestino, string nome, string idioma,
-            IReadOnlyList<string> corpo, string? sufixoBotaoUrl, Guid? idMensagem = null, bool incertoSemResposta = false)
+            IReadOnlyList<string> corpo, string? sufixoBotaoUrl, Guid? idMensagem = null, bool incertoSemResposta = false, string? marca = null)
         {
             var componentes = new List<object>();
             if (corpo.Count > 0)
@@ -162,13 +163,14 @@ namespace APIBack.Automation.Services
             if (!string.IsNullOrEmpty(sufixoBotaoUrl))
                 componentes.Add(new { type = "button", sub_type = "url", index = "0", parameters = new[] { new { type = "text", text = sufixoBotaoUrl } } });
 
-            var payload = new
+            var payload = new Dictionary<string, object>
             {
-                messaging_product = "whatsapp",
-                to = TelefoneHelper.NormalizeBrazilianForWhatsappTo(numeroDestino),
-                type = "template",
-                template = new { name = nome, language = new { code = idioma }, components = componentes }
+                ["messaging_product"] = "whatsapp",
+                ["to"] = TelefoneHelper.NormalizeBrazilianForWhatsappTo(numeroDestino),
+                ["type"] = "template",
+                ["template"] = new { name = nome, language = new { code = idioma }, components = componentes }
             };
+            if (marca != null) payload["biz_opaque_callback_data"] = marca;
             return SendPayloadAsync(idConversa, phoneNumberId, payload, "template", idMensagem, singleAttempt: true, incertoSemResposta: incertoSemResposta);
         }
 
@@ -286,6 +288,9 @@ namespace APIBack.Automation.Services
         }
 
         /// <summary>A Meta nao respondeu: a mensagem pode ter saido. Ninguem reenvia sozinho.</summary>
+        /// <summary>Chave em Exception.Data com o codigo de erro da Meta, quando ela recusou.</summary>
+        public const string CodigoDaMeta = "meta_codigo";
+
         public sealed class EnvioIncertoException(string mensagem) : HttpRequestException(mensagem);
 
         private async Task<string?> SendPayloadAsync(Guid idConversa, string phoneNumberId, object payload, string payloadType, Guid? idMensagem, bool singleAttempt = false, bool incertoSemResposta = false)
@@ -393,7 +398,7 @@ namespace APIBack.Automation.Services
 
             if (canal != null) await _canais.MarcarErroAsync(canal.Id, $"{ultimoCodigo}/{ultimoSubcodigo}: {motivo}", desativar: permanente);
 
-            throw new HttpRequestException($"WhatsApp API retornou erro {ultimoStatus}: {ultimoCorpo}");
+            throw new HttpRequestException($"WhatsApp API retornou erro {ultimoStatus}: {ultimoCorpo}") { Data = { [CodigoDaMeta] = ultimoCodigo } };
         }
 
         internal static string? ExtrairWamid(string corpo)

@@ -75,14 +75,17 @@ namespace APIBack.Atendimento
         private readonly IIdentidadeWhatsappService? _identidade;
         private readonly GestaoMensagens.IGestaoMensagensRetorno? _gestaoMensagens;
         private readonly Chat.IReacoesDoChat? _reacoes;
+        private readonly Payments.Apps.IAvisoCompraRecibos? _avisosDeCompra;
         /// <summary>O objeto "message" do webhook, como veio (midia, localizacao, contato, citacao, reacao).</summary>
         private JsonElement _bruta;
 
         public WaEventoProcessor(
             ICanalRepository canais, IMessageService mensagens, IPipelineDeMensagem pipeline, ILogger<WaEventoProcessor> logger,
             ConexaoMeta.IConexaoMetaRepository? conexoes = null, IIdentidadeWhatsappService? identidade = null,
-            GestaoMensagens.IGestaoMensagensRetorno? gestaoMensagens = null, Chat.IReacoesDoChat? reacoes = null)
+            GestaoMensagens.IGestaoMensagensRetorno? gestaoMensagens = null, Chat.IReacoesDoChat? reacoes = null,
+            Payments.Apps.IAvisoCompraRecibos? avisosDeCompra = null)
         {
+            _avisosDeCompra = avisosDeCompra;
             _reacoes = reacoes;
             _gestaoMensagens = gestaoMensagens;
             _canais = canais;
@@ -416,6 +419,8 @@ namespace APIBack.Atendimento
             var daGestao = _gestaoMensagens != null && await _gestaoMensagens.AplicarReciboAsync(wamid, situacao, codigo, detalhe);
             var atualizada = await _mensagens.AtualizarStatusPorProvedorAsync(wamid, situacao, codigo, detalhe);
             if (!atualizada && daGestao) return ResultadoEvento.Processado();
+            // Aviso de compra nao vira mensagem de conversa: o recibo vai direto para a tentativa de envio.
+            if (!atualizada && _avisosDeCompra != null && await _avisosDeCompra.AplicarAsync(wamid, Texto(status, "biz_opaque_callback_data"), situacao, codigo)) return ResultadoEvento.Processado();
             if (!atualizada)
             {
                 // O recibo pode chegar milissegundos antes de a mensagem receber o id da Meta: tenta de novo algumas vezes.

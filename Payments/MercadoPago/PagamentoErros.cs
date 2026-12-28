@@ -29,6 +29,8 @@ namespace APIBack.Payments.MercadoPago
         public const string MercadoPagoErro = "PAG_MP_ERRO";                            // 502
         public const string MercadoPagoRespostaInconsistente = "PAG_MP_RESPOSTA_INCONSISTENTE"; // 502
         public const string AvisoNaoEnviado = "PAG_AVISO_NAO_ENVIADO";                  // 502
+        public const string AvisoDesligado = "PAG_AVISO_DESLIGADO";                     // 409
+        public const string AvisoSemWhatsapp = "PAG_AVISO_SEM_WHATSAPP";                // 422
         public const string MercadoPagoIndisponivel = "PAG_MP_INDISPONIVEL";            // 503
         public const string NaoConfigurado = "PAG_NAO_CONFIGURADO";                     // 503
     }

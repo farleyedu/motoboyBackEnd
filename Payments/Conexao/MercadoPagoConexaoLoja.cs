@@ -25,6 +25,8 @@ namespace APIBack.Payments.Conexao
         public const string OAuthFalhou = "PAG_OAUTH_FALHOU";                          // callback: troca do codigo recusada
         public const string ContaDeOutraLoja = "PAG_CONTA_MP_DE_OUTRA_LOJA";           // Gestao: a conta da Zippy nao pode ser a de uma loja
         public const string AmbienteDivergente = "PAG_OAUTH_AMBIENTE_DIVERGENTE";      // callback: conta de teste em producao (ou o contrario)
+        public const string TrocaComAssinaturas = "PAG_TROCA_COM_ASSINATURAS";         // callback: outra conta com assinatura ativa na de antes
+        public const string TrocaSemConferir = "PAG_TROCA_SEM_CONFERIR";               // callback: nao deu para saber se ha assinatura ativa
         public const string VerificacaoPendente = "PAG_VERIFICACAO_PENDENTE";          // 422: habilitar ambiente sem verificacao aprovada
     }
 
@@ -78,6 +80,15 @@ namespace APIBack.Payments.Conexao
 
     public sealed record ConectarResultado(string UrlAutorizacao, Guid TentativaId, DateTime ExpiraEm);
 
+    /// <summary>
+    /// Quantas assinaturas ainda cobram na conta conectada. Elas vivem na conta em que nasceram: trocar de conta com alguma ativa deixaria a
+    /// loja sem acompanhar nem cancelar. Null = nao deu para saber (a troca nao acontece).
+    /// </summary>
+    public interface IAssinaturasDaConta
+    {
+        Task<int?> AtivasAsync(Guid loja, CancellationToken ct = default);
+    }
+
     public sealed record TentativaDto(string Estado, string? ErroCodigo);
 
     public sealed class EtapaVerificacao
@@ -118,7 +129,9 @@ namespace APIBack.Payments.Conexao
     public interface IMercadoPagoConexaoLojaService
     {
         Task<ConexaoLojaDto> EstadoAsync(Guid loja, CancellationToken ct = default);
-        Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default);
+        /// <param name="origem">De qual tela partiu (<see cref="OrigemProdutos"/>): decide para onde a pessoa volta. Null = o destino de sempre.</param>
+        Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default, string? origem = null);
+        const string OrigemProdutos = "produtos";
         /// <summary>Callback anonimo: devolve para onde mandar o navegador (painel) com resultado e codigo. Nunca lanca.</summary>
         Task<string> ConcluirAsync(string? code, string? state, string? erro, CancellationToken ct = default);
         Task<TentativaDto> TentativaAsync(Guid loja, Guid tentativaId, CancellationToken ct = default);
@@ -140,11 +153,15 @@ namespace APIBack.Payments.Conexao
         private readonly IConfiguration _config;
         /// <summary>Loja da tentativa consumida nesta volta do MP: decide para qual painel a pessoa retorna.</summary>
         private Guid? _lojaDaVolta;
+        private string? _origemDaVolta;
+        private readonly IAssinaturasDaConta? _assinaturas;
         private readonly ILogger<MercadoPagoConexaoLojaService> _logger;
 
         public MercadoPagoConexaoLojaService(NpgsqlDataSource db, IMercadoPagoCredencialResolver credenciais, IMercadoPagoClient client,
-            IPagamentoSegredoProtector protector, IOptions<MercadoPagoOptions> options, IConfiguration config, ILogger<MercadoPagoConexaoLojaService> logger)
+            IPagamentoSegredoProtector protector, IOptions<MercadoPagoOptions> options, IConfiguration config, ILogger<MercadoPagoConexaoLojaService> logger,
+            IAssinaturasDaConta? assinaturas = null)
         {
+            _assinaturas = assinaturas;
             _db = db;
             _credenciais = credenciais;
             _client = client;
@@ -182,7 +199,7 @@ namespace APIBack.Payments.Conexao
             return dto;
         }
 
-        public async Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default)
+        public async Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default, string? origem = null)
         {
             var amb = Ambiente;
             if (!_protector.Configurado) throw PagamentoException.NaoConfigurado("Pagamentos ainda nao configurados pela Zippy.");
@@ -215,7 +232,7 @@ VALUES (@Id, @Loja, @Amb, @Usuario, @Hash, @Verifier, @Expira)", new
                 Verifier = _protector.Proteger(verifier, SegredoContexto.OAuthCodeVerifier(id)), Expira = expira
             }, tx, cancellationToken: ct));
             await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "conta_loja", id.ToString(), "oauth_iniciado", "usuario", usuarioId,
-                new { ambiente = amb, reconectar }, ct);
+                new { ambiente = amb, reconectar, origem }, ct);
             await tx.CommitAsync(ct);
             return new ConectarResultado(OAuthPkce.UrlAutorizacao(app.ClientId, app.RedirectUri!, state, OAuthPkce.Challenge(verifier)), id, expira);
         }
@@ -247,6 +264,9 @@ UPDATE mp_oauth_tentativa SET estado = 'erro', erro_codigo = 'em_andamento'
 RETURNING id, id_estabelecimento, ambiente, usuario_id, code_verifier_cifrado, expira_em", new { Hash = OAuthPkce.HashState(state!) }, cancellationToken: ct));
             if (t == null) return ConexaoCodigos.OAuthStateInvalido;
             _lojaDaVolta = t.IdEstabelecimento;
+            _origemDaVolta = await cx.ExecuteScalarAsync<string?>(new CommandDefinition(@"
+SELECT dados ->> 'origem' FROM pagamento_auditoria WHERE entidade = 'conta_loja' AND entidade_id = @Id AND acao = 'oauth_iniciado' ORDER BY id LIMIT 1",
+                new { Id = t.Id.ToString() }, cancellationToken: ct));
 
             async Task<string> Falhar(string estado, string codigo)
             {
@@ -280,6 +300,16 @@ RETURNING id, id_estabelecimento, ambiente, usuario_id, code_verifier_cifrado, e
                 return await Falhar("erro", PagamentoCodigos.MercadoPagoRespostaInconsistente);
             if (_options.ExigirLiveModeDoAmbiente && token.LiveMode != Ambientes.LiveMode(t.Ambiente))
                 return await Falhar("erro", ConexaoCodigos.AmbienteDivergente);
+
+            if (_assinaturas != null)
+            {
+                // Vale tambem depois de desconectar: a assinatura continua presa a ultima conta que recebeu.
+                var ultima = await cx.ExecuteScalarAsync<long?>(new CommandDefinition(@"
+SELECT mp_user_id FROM mp_conta_loja WHERE id_estabelecimento = @Loja AND ambiente = @Amb
+ ORDER BY (estado IN ('ativa', 'expirada', 'erro')) DESC, updated_at DESC LIMIT 1", new { Loja = t.IdEstabelecimento, Amb = t.Ambiente }, cancellationToken: ct));
+                if (ultima != null && ultima != token.UserId && await _assinaturas.AtivasAsync(t.IdEstabelecimento, ct) is not 0 and var ativas)
+                    return await Falhar("erro", ativas == null ? ConexaoCodigos.TrocaSemConferir : ConexaoCodigos.TrocaComAssinaturas);
+            }
 
             var r = await GravarContaAsync(cx, t, token, ct);
             if (r != null) return await Falhar("erro", r);
@@ -517,11 +547,12 @@ SELECT i.id, i.origem, i.status, i.valor, i.valor_pago, i.valor_estornado, i.des
 
         private string Retorno(bool ok, string? codigo)
         {
+            var tela = _origemDaVolta == IMercadoPagoConexaoLojaService.OrigemProdutos ? "/apps/produtos" : "/apps/configuracoes/integracoes";
             var apps = _config.GetSection(APIBack.Payments.Apps.AppsPagamentosOptions.Secao).Get<APIBack.Payments.Apps.AppsPagamentosOptions>();
-            if (apps?.Retorno(_lojaDaVolta, ok, codigo) is { } volta) return volta;
+            if (_origemDaVolta != IMercadoPagoConexaoLojaService.OrigemProdutos && apps?.Retorno(_lojaDaVolta, ok, codigo) is { } volta) return volta;
             var painel = (_options.PainelUrl ?? _config["Rastreio:PublicBaseUrl"])?.Trim().TrimEnd('/');
             if (string.IsNullOrWhiteSpace(painel) || painel.StartsWith("__", StringComparison.Ordinal)) painel = string.Empty;
-            var url = $"{painel}/apps/configuracoes/integracoes?mercadopago={(ok ? "ok" : "erro")}";
+            var url = $"{painel}{tela}?mercadopago={(ok ? "ok" : "erro")}";
             return codigo == null ? url : url + "&codigo=" + Uri.EscapeDataString(codigo);
         }
 
