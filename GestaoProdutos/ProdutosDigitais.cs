@@ -43,7 +43,8 @@ namespace APIBack.GestaoProdutos
             "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta", "conta/assinaturas",
             "produto/salvar", "produto/situacao", "produto/duplicar", "produto/aparencia", "acesso/link",
             "oferta/listar", "oferta/salvar", "oferta/ligar", "oferta/ordem", "oferta/tirar", "oferta/regras", "oferta/devolver",
-            "aviso/mandar", "ligacao/ver", "ligacao/salvar", "ligacao/segredo", "ligacao/testar", "ligacao/reenviar"
+            "aviso/mandar", "ligacao/ver", "ligacao/salvar", "ligacao/segredo", "ligacao/testar", "ligacao/reenviar",
+            "pixel/ver", "pixel/salvar", "pixel/tirar"
         };
 
         /// <summary>Arquivo de entrega e foto do produto. O servidor dos produtos confere o conteudo e o tamanho de cada um.</summary>

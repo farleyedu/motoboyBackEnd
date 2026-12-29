@@ -107,6 +107,9 @@ public class ProdutosDigitaisTests
     [Theory]
     [InlineData("produto/salvar")]
     [InlineData("produto/aparencia")]
+    [InlineData("pixel/ver")]
+    [InlineData("pixel/salvar")]
+    [InlineData("pixel/tirar")]
     public async Task Repassa_as_acoes_do_produto_so_para_o_sistema_da_loja(string rota)
     {
         var f = new Falso();
