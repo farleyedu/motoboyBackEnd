@@ -174,7 +174,12 @@ namespace APIBack.Service
             }
             // Editar nao cria: a chave de idempotencia nao se aplica.
             // Editar pedido existente nunca depende de a loja estar aberta.
-            var order = (await BuildAsync(estabelecimentoId, request, idempotencyKey: null, exigirLojaAberta: false)) with { OrigemRef = null };
+            // Modalidade so muda quando quem edita a informa: sem ela, uma retirada nao vira entrega em silencio.
+            var order = (await BuildAsync(estabelecimentoId, request, idempotencyKey: null, exigirLojaAberta: false)) with
+            {
+                OrigemRef = null,
+                Modalidade = PedidoModalidade.Normalize(request.Modalidade)
+            };
             var updated = await _queue.UpdatePedidoAsync(estabelecimentoId, actorUserId, pedidoId, order);
             await SaveAddressAsync(estabelecimentoId, order, request);
             return updated;

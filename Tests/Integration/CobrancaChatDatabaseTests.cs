@@ -155,6 +155,26 @@ public sealed class CobrancaChatDatabaseTests
     }
 
     [DeliveryDatabaseFact]
+    public async Task SemContaPedeParaConectarESoDepoisFalaDoPixDesligado()
+    {
+        await using var db = await Banco.Criar();
+        var s = db.Service();
+        async Task<string?> Codigo(string chave) =>
+            (await Assert.ThrowsAsync<PagamentoException>(() => s.CriarAsync(db.Loja, db.Conversa, Avulsa(10m, chave), Atendente, default))).Codigo;
+
+        // Conta conectada e Pix desligado: o aviso e do Pix.
+        await db.Execute("UPDATE pagamento_preferencia_loja SET pix_ativo = FALSE WHERE id_estabelecimento = @L", new { L = db.Loja });
+        Assert.Equal(PagamentoCodigos.PixDesativado, await Codigo("ord-1"));
+
+        // Sem conta conectada, o motivo e a conta, com o Pix ligado ou nao.
+        await db.Execute("UPDATE mp_conta_loja SET estado = 'revogada' WHERE id_estabelecimento = @L", new { L = db.Loja });
+        Assert.Equal(PagamentoCodigos.ContaLojaNaoConectada, await Codigo("ord-2"));
+        await db.Execute("UPDATE pagamento_preferencia_loja SET pix_ativo = TRUE WHERE id_estabelecimento = @L", new { L = db.Loja });
+        Assert.Equal(PagamentoCodigos.ContaLojaNaoConectada, await Codigo("ord-3"));
+        Assert.Empty(db.Mp.Criacoes);
+    }
+
+    [DeliveryDatabaseFact]
     public async Task OutraLojaNaoVeNemCobraNada()
     {
         await using var db = await Banco.Criar();

@@ -33,7 +33,9 @@ namespace APIBack.GestaoProdutos
     {
         public const string Cliente = "produtos-digitais";
         public const string Cabecalho = "X-Zippy-Gestor";
-        public const long TetoPdf = 25L * 1024 * 1024;
+        public const long TetoPdf = 100L * 1024 * 1024;
+        /// <summary>Um arquivo grande demora mais que as outras chamadas.</summary>
+        private static readonly TimeSpan Prazo = TimeSpan.FromSeconds(100), PrazoDoArquivo = TimeSpan.FromMinutes(10);
 
         /// <summary>O que o painel pode pedir. Conta que recebe, senha e convite ficam de fora de proposito.</summary>
         public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
@@ -68,18 +70,20 @@ namespace APIBack.GestaoProdutos
             log.LogInformation("Gestão de produtos: usuário {Usuario} da loja {Loja} enviou {Tipo}", usuarioId, loja, tipo);
             var corpo = new StreamContent(arquivo);
             corpo.Headers.ContentType = new MediaTypeHeaderValue(tipo);
-            return ChamarAsync(loja, HttpMethod.Post, "arquivo", corpo, ct);
+            return ChamarAsync(loja, HttpMethod.Post, "arquivo", corpo, ct, PrazoDoArquivo);
         }
 
-        private async Task<ProdutosResultado> ChamarAsync(Guid loja, HttpMethod metodo, string rota, HttpContent? corpo, CancellationToken ct)
+        private async Task<ProdutosResultado> ChamarAsync(Guid loja, HttpMethod metodo, string rota, HttpContent? corpo, CancellationToken ct, TimeSpan? prazo = null)
         {
             if (Sistema(loja) is not { } s) return new(503, null, "Os produtos ainda não estão ligados à Zippy.", "nao_configurado");
             using var pedido = new HttpRequestMessage(metodo, new Uri(new Uri(new Uri(s.RetornoUrl!).GetLeftPart(UriPartial.Authority)), "/api/gestor/" + rota)) { Content = corpo };
             pedido.Headers.Add(Cabecalho, Senha(s.Chave!));
+            using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limite.CancelAfter(prazo ?? Prazo);
             try
             {
-                using var r = await http.CreateClient(Cliente).SendAsync(pedido, ct);
-                var texto = await r.Content.ReadAsStringAsync(ct);
+                using var r = await http.CreateClient(Cliente).SendAsync(pedido, limite.Token);
+                var texto = await r.Content.ReadAsStringAsync(limite.Token);
                 JsonElement? dados = null;
                 try { using var d = JsonDocument.Parse(texto); dados = d.RootElement.Clone(); } catch (JsonException) { }
                 if (r.IsSuccessStatusCode && dados != null) return new(200, dados, null);
@@ -105,7 +109,8 @@ namespace APIBack.GestaoProdutos
         public static IServiceCollection AddProdutosDigitais(this IServiceCollection services)
         {
             // Sem seguir redirecionamento: o cabecalho com a senha nunca vai para outro endereco.
-            services.AddHttpClient(ProdutosDigitaisService.Cliente, c => c.Timeout = TimeSpan.FromSeconds(100))
+            // O prazo e de cada chamada: o envio de arquivo espera mais que as outras.
+            services.AddHttpClient(ProdutosDigitaisService.Cliente, c => c.Timeout = Timeout.InfiniteTimeSpan)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             services.AddScoped<ContaQueRecebeService>();
             services.AddScoped<APIBack.Payments.Conexao.IAssinaturasDaConta, AssinaturasDosProdutos>();

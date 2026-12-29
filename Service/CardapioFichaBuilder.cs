@@ -20,8 +20,12 @@ namespace APIBack.Service
             IEnumerable<CardapioCategoria> categorias,
             IEnumerable<CardapioProduto> produtos,
             IReadOnlyDictionary<Guid, ProdutoAtendimentoDto> atendimento,
-            DateTimeOffset now)
+            DateTimeOffset now,
+            int zonasEntregaAtivas,
+            bool retiradaBalcaoAtiva)
         {
+            // A mesma validade que a criacao do pedido exige: 0/0 ou fora do globo conta como loja sem ponto.
+            var temPonto = ProntidaoRegras.CoordenadaValida(restaurant.Latitude, restaurant.Longitude);
             var porCategoria = produtos
                 .GroupBy(produto => produto.CategoriaId)
                 .ToDictionary(group => group.Key, group => group.ToList());
@@ -38,7 +42,11 @@ namespace APIBack.Service
                     TaxaEntregaFixa = restaurant.TaxaEntregaFixa ?? 0m,
                     TaxaEntregaPorKm = restaurant.TaxaEntregaPorKm ?? 0m,
                     RaioEntregaKm = restaurant.RaioEntregaKm,
-                    TempoPreparoMin = restaurant.TempoPreparoMin
+                    TempoPreparoMin = restaurant.TempoPreparoMin,
+                    Latitude = temPonto ? restaurant.Latitude : null,
+                    Longitude = temPonto ? restaurant.Longitude : null,
+                    ZonasEntregaAtivas = zonasEntregaAtivas,
+                    RetiradaBalcaoAtiva = retiradaBalcaoAtiva
                 }
             };
 

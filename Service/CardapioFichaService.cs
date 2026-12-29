@@ -11,15 +11,21 @@ namespace APIBack.Service
         private readonly ICardapioRepository _cardapio;
         private readonly IProdutoAtendimentoRepository _atendimento;
         private readonly IRestaurantSettingsRepository _restaurant;
+        private readonly IDeliveryZonaRepository _zonas;
+        private readonly IPedidoQueueRepository _delivery;
 
         public CardapioFichaService(
             ICardapioRepository cardapio,
             IProdutoAtendimentoRepository atendimento,
-            IRestaurantSettingsRepository restaurant)
+            IRestaurantSettingsRepository restaurant,
+            IDeliveryZonaRepository zonas,
+            IPedidoQueueRepository delivery)
         {
             _cardapio = cardapio;
             _atendimento = atendimento;
             _restaurant = restaurant;
+            _zonas = zonas;
+            _delivery = delivery;
         }
 
         public async Task<FichaAtendimentoDto> GetAsync(Guid estabelecimentoId)
@@ -29,8 +35,21 @@ namespace APIBack.Service
             var categorias = await _cardapio.ListarCategoriasAsync(estabelecimentoId, null, true, 1, 500);
             var produtos = await _cardapio.ListarProdutosParaFichaAsync(estabelecimentoId);
             var atendimento = await _atendimento.ListAsync(estabelecimentoId);
+            var zonas = await _zonas.ListAtivasOrdenadasAsync(estabelecimentoId);
+            var retirada = await RetiradaAtivaAsync(estabelecimentoId);
 
-            return CardapioFichaBuilder.Build(restaurant, categorias.Itens, produtos, atendimento, DateTimeOffset.UtcNow);
+            return CardapioFichaBuilder.Build(restaurant, categorias.Itens, produtos, atendimento, DateTimeOffset.UtcNow, zonas.Count, retirada);
+        }
+
+        /// <summary>
+        /// A mesma regra do cardapio web (CardapioContractService): com Configuracoes > Delivery salvo vale a chave de la;
+        /// sem ele, a do cardapio web, ligada por padrao.
+        /// </summary>
+        private async Task<bool> RetiradaAtivaAsync(Guid estabelecimentoId)
+        {
+            var delivery = await _delivery.GetSettingsAsync(estabelecimentoId);
+            if (delivery is { IsDefault: false }) return delivery.RetiradaBalcaoAtiva;
+            return (await _cardapio.ObterWebConfigAsync(estabelecimentoId))?.AceitaRetirada ?? true;
         }
 
         public async Task<ProdutoAtendimentoDto> GetAtendimentoAsync(Guid estabelecimentoId, Guid produtoId) =>

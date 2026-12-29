@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using APIBack.DTOs.Cardapio;
 using APIBack.DTOs.Delivery;
 using APIBack.Model.Cardapio;
+using APIBack.Repository.Interface;
 using APIBack.Service;
+using Moq;
 using Xunit;
 
 namespace APIBack.Tests.Unit
@@ -225,7 +228,7 @@ namespace APIBack.Tests.Unit
             var (categoria, produto, addonItem) = Sample();
 
             var ficha = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(minimum: 20m), new[] { categoria }, new[] { produto },
-                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now);
+                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now, 0, true);
 
             var item = ficha.Categorias.Single().Produtos.Single().Grupos.Single().Itens.Single();
             Assert.Equal(addonItem, item.Id);
@@ -242,7 +245,7 @@ namespace APIBack.Tests.Unit
                 [produto.Id] = new() { Apelidos = new List<string> { "xis bacon" }, Instrucoes = "Sem cebola so se pedir", TempoExtraPreparoMin = 10 }
             };
 
-            var ficha = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, atendimento, Now);
+            var ficha = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, atendimento, Now, 0, true);
 
             var mapped = ficha.Categorias.Single().Produtos.Single();
             Assert.Equal(new[] { "xis bacon" }, mapped.Apelidos);
@@ -256,7 +259,7 @@ namespace APIBack.Tests.Unit
             var vazia = new CardapioCategoria { Id = Guid.NewGuid(), Nome = "Vazia", Ordem = 0 };
 
             var ficha = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { vazia, categoria }, new[] { produto },
-                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now);
+                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now, 0, true);
 
             Assert.Single(ficha.Categorias);
         }
@@ -267,14 +270,88 @@ namespace APIBack.Tests.Unit
             var (categoria, produto, _) = Sample();
             var none = new Dictionary<Guid, ProdutoAtendimentoDto>();
 
-            var first = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, none, Now);
-            var later = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, none, Now.AddHours(5));
+            var first = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, none, Now, 0, true);
+            var later = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, none, Now.AddHours(5), 0, true);
             produto.PrecoBase = 26m;
-            var changed = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, none, Now);
+            var changed = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto }, none, Now, 0, true);
 
             Assert.Equal(16, first.Versao.Length);
             Assert.Equal(first.Versao, later.Versao);
             Assert.NotEqual(first.Versao, changed.Versao);
+        }
+
+        private static FichaAtendimentoDto FichaDaLoja(RestaurantSettingsDto loja, int zonas = 0, bool retirada = true) =>
+            CardapioFichaBuilder.Build(loja, Array.Empty<CardapioCategoria>(), Array.Empty<CardapioProduto>(),
+                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now, zonas, retirada);
+
+        [Fact]
+        public void Ficha_exposes_store_point_active_zones_and_pickup()
+        {
+            var est = FichaDaLoja(CoreFixtures.Restaurant(radiusKm: null), zonas: 2).Estabelecimento;
+
+            Assert.Equal(-18.9, est.Latitude);
+            Assert.Equal(-48.27, est.Longitude);
+            Assert.Equal(2, est.ZonasEntregaAtivas);
+            Assert.True(est.RetiradaBalcaoAtiva);
+        }
+
+        [Theory]
+        [InlineData(null, null)]
+        [InlineData(-18.9, null)]
+        [InlineData(0d, 0d)]
+        public void Invalid_store_point_goes_as_null_never_zero(double? lat, double? lon)
+        {
+            var est = FichaDaLoja(CoreFixtures.Restaurant(lat: lat, lon: lon)).Estabelecimento;
+
+            Assert.Null(est.Latitude);
+            Assert.Null(est.Longitude);
+        }
+
+        [Fact]
+        public void Version_changes_with_point_zones_and_pickup()
+        {
+            var versoes = new[]
+            {
+                FichaDaLoja(CoreFixtures.Restaurant()).Versao,
+                FichaDaLoja(CoreFixtures.Restaurant(lat: -18.8)).Versao,
+                FichaDaLoja(CoreFixtures.Restaurant(lon: -48.2)).Versao,
+                FichaDaLoja(CoreFixtures.Restaurant(), zonas: 1).Versao,
+                FichaDaLoja(CoreFixtures.Restaurant(), retirada: false).Versao
+            };
+
+            Assert.Equal(versoes.Length, versoes.Distinct().Count());
+        }
+
+        // Com o Delivery salvo vale a chave de la; sem ele, a do cardapio web; sem nenhum dos dois, ligada.
+        [Theory]
+        [InlineData(false, true, false, true)]
+        [InlineData(false, false, true, false)]
+        [InlineData(true, true, false, false)]
+        [InlineData(true, false, true, true)]
+        [InlineData(true, false, null, true)]
+        public async Task Service_resolves_pickup_like_the_web_menu(bool deliveryPadrao, bool delivery, bool? cardapioWeb, bool esperado)
+        {
+            var cardapio = new Mock<ICardapioRepository>();
+            cardapio.Setup(c => c.ListarCategoriasAsync(CoreFixtures.Est, null, true, 1, 500))
+                .ReturnsAsync((Array.Empty<CardapioCategoria>(), 0));
+            cardapio.Setup(c => c.ListarProdutosParaFichaAsync(CoreFixtures.Est)).ReturnsAsync(Array.Empty<CardapioProduto>());
+            cardapio.Setup(c => c.ObterWebConfigAsync(CoreFixtures.Est))
+                .ReturnsAsync(cardapioWeb is { } aceita ? new CardapioWebConfig { AceitaRetirada = aceita } : null);
+            var atendimento = new Mock<IProdutoAtendimentoRepository>();
+            atendimento.Setup(a => a.ListAsync(CoreFixtures.Est)).ReturnsAsync(new Dictionary<Guid, ProdutoAtendimentoDto>());
+            var loja = new Mock<IRestaurantSettingsRepository>();
+            loja.Setup(r => r.GetAsync(CoreFixtures.Est)).ReturnsAsync(CoreFixtures.Restaurant());
+            var zonas = new Mock<IDeliveryZonaRepository>();
+            zonas.Setup(z => z.ListAtivasOrdenadasAsync(CoreFixtures.Est)).ReturnsAsync(new[] { new DeliveryZonaDto { Nome = "Centro", Ativo = true } });
+            var queue = new Mock<IPedidoQueueRepository>();
+            queue.Setup(q => q.GetSettingsAsync(CoreFixtures.Est))
+                .ReturnsAsync(new DeliverySettingsDto { IsDefault = deliveryPadrao, RetiradaBalcaoAtiva = delivery });
+
+            var ficha = await new CardapioFichaService(cardapio.Object, atendimento.Object, loja.Object, zonas.Object, queue.Object)
+                .GetAsync(CoreFixtures.Est);
+
+            Assert.Equal(esperado, ficha.Estabelecimento.RetiradaBalcaoAtiva);
+            Assert.Equal(1, ficha.Estabelecimento.ZonasEntregaAtivas);
         }
 
         [Fact]
@@ -284,7 +361,7 @@ namespace APIBack.Tests.Unit
             produto.Disponivel = false;
 
             var ficha = CardapioFichaBuilder.Build(CoreFixtures.Restaurant(), new[] { categoria }, new[] { produto },
-                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now);
+                new Dictionary<Guid, ProdutoAtendimentoDto>(), Now, 0, true);
 
             Assert.False(ficha.Categorias.Single().Produtos.Single().Disponivel);
         }

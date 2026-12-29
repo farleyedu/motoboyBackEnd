@@ -720,6 +720,26 @@ namespace APIBack.Tests.Unit
             await Assert.ThrowsAsync<DeliveryDomainException>(() => service.ConfirmAsync(CoreFixtures.Est, 1, 0));
         }
 
+        // Editar so muda a modalidade quando ela vem escrita; sem ela o repositorio mantem a que o pedido tinha.
+        [Theory]
+        [InlineData("retirada", "retirada")]
+        [InlineData("delivery", "delivery")]
+        [InlineData(null, null)]
+        public async Task Update_OnlyChangesModalidade_WhenInformed(string? informada, string? esperada)
+        {
+            var (service, queue, _, _) = Create();
+            ManualOrder? salvo = null;
+            queue.Setup(q => q.UpdatePedidoAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<ManualOrder>()))
+                .Callback((Guid _, int _, int _, ManualOrder o) => salvo = o)
+                .ReturnsAsync(new CreatedPedidoDto { Id = 7 });
+            var request = CoreFixtures.Request();
+            request.Modalidade = informada;
+
+            await service.UpdateAsync(CoreFixtures.Est, 1, 7, request);
+
+            Assert.Equal(esperada, salvo!.Modalidade);
+        }
+
         [Fact]
         public void LegacyItemsJson_HasNameQuantityPrice_WithAddonsIncluded()
         {

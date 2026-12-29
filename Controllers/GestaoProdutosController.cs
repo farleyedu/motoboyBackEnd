@@ -30,6 +30,10 @@ namespace APIBack.Controllers
         {
             if (Barrar() is { } barrado) return barrado;
             if (Request.ContentType is not { } tipo || !ProdutosDigitaisService.Tipos.Contains(tipo)) return StatusCode(415, ApiResponse<object>.Fail("Envie um PDF ou uma foto."));
+            // O arquivo inteiro chega primeiro ao disco daqui: a internet lenta de quem envia nao segura a conexao com o servidor dos produtos, que tem prazo.
+            Request.EnableBuffering();
+            await Request.Body.CopyToAsync(Stream.Null, HttpContext.RequestAborted);
+            Request.Body.Position = 0;
             return Responder(await produtos.EnviarArquivoAsync(Loja, Request.Body, tipo, CurrentUserId!.Value, HttpContext.RequestAborted));
         }
 

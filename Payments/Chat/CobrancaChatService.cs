@@ -908,10 +908,11 @@ SELECT EXISTS (SELECT 1 FROM infinitepay_conta_loja c JOIN infinitepay_conta_ver
         {
             var motivo = await CobrancaChatRepositorio.MotivoPixIndisponivelPorProvedorAsync(cx, loja, ct);
             if (motivo != null) throw PagamentoException.Regra(APIBack.Payments.Provedores.ProvedorPagamentoCodigos.NaoSuportado, motivo);
+            // A conta vem antes: sem ela a aba "Pix e cartao" nem aparece, entao mandar ligar o Pix nao resolve.
+            if (!await CobrancaChatRepositorio.ContaConectadaAsync(cx, loja, _credenciais.AmbienteAtivo, ct))
+                throw PagamentoException.Regra(PagamentoCodigos.ContaLojaNaoConectada, "Conecte a conta Mercado Pago da loja para cobrar por Pix.");
             if (!(await PreferenciasPagamento.LerAsync(cx, loja, ct)).PixAtivo)
                 throw PagamentoException.Regra(PagamentoCodigos.PixDesativado, "A loja nao aceita Pix online.");
-            if (!await CobrancaChatRepositorio.PixDisponivelAsync(cx, loja, _credenciais.AmbienteAtivo, ct))
-                throw PagamentoException.Regra(PagamentoCodigos.ContaLojaNaoConectada, "Conecte a conta Mercado Pago da loja para cobrar por Pix.");
         }
 
         private static async Task<PagamentoException> CobrancaAbertaAsync(NpgsqlConnection cx, Guid loja, int? pedidoId, Guid? prePedidoId, CancellationToken ct)

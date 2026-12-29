@@ -61,6 +61,12 @@ SELECT COALESCE((SELECT pix_ativo FROM pagamento_preferencia_loja WHERE id_estab
    AND EXISTS (SELECT 1 FROM mp_conta_loja WHERE id_estabelecimento = @Loja AND ambiente = @Amb AND estado IN ('ativa', 'expirada'))",
                 new { Loja = loja, Amb = ambiente }, cancellationToken: ct));
 
+        /// <summary>Conta MP da loja conectada no ambiente ativo, com o Pix ligado ou nao.</summary>
+        public static Task<bool> ContaConectadaAsync(NpgsqlConnection cx, Guid loja, string ambiente, CancellationToken ct) =>
+            cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT EXISTS (SELECT 1 FROM mp_conta_loja WHERE id_estabelecimento = @Loja AND ambiente = @Amb AND estado IN ('ativa', 'expirada'))",
+                new { Loja = loja, Amb = ambiente }, cancellationToken: ct));
+
         public const string MotivoPixSemMercadoPago =
             "A cobranca por Pix do chat so existe no Mercado Pago, porque a InfinitePay sempre mostra cartao tambem. Ative o Pix exclusivo pelo Mercado Pago em Integracoes para cobrar por aqui.";
 

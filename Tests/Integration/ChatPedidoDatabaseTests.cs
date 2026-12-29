@@ -340,6 +340,28 @@ INSERT INTO assistente_mensagens VALUES (gen_random_uuid(), @id, @loja, @usuario
         Assert.Equal(1, (await new ResumoDoClienteRepositorio(fonte).LerAsync(LojaA, cliente))!.TotalPedidos);
     });
 
+    [DeliveryDatabaseFact]
+    public Task EditarGravaAModalidadeInformadaEMantemADoPedidoQuandoNaoVem() => Com(async (cx, fonte) =>
+    {
+        await cx.ExecuteAsync(@"ALTER TABLE pedido ADD previsao_entrega timestamptz, ADD items text, ADD tipo_pagamento text, ADD troco numeric,
+  ADD observacoes text, ADD codigo_entrega text;");
+        var repo = new PedidoQueueRepository(fonte);
+        var pedido = await NovoPedido(cx, LojaA, modalidade: "delivery");
+        async Task<(string, decimal)> Editar(string? modalidade, decimal taxa)
+        {
+            await repo.UpdatePedidoAsync(LojaA, Atendente, pedido, new ManualOrder
+            {
+                NomeCliente = "Ana", EnderecoEntrega = "Balcão", Latitude = -21.24, Longitude = -45.0, Value = 40m + taxa,
+                Subtotal = 40m, TaxaEntrega = taxa, PrevisaoMinutos = 40, Modalidade = modalidade
+            });
+            return await cx.QuerySingleAsync<(string, decimal)>("SELECT modalidade, taxa_entrega FROM pedido WHERE id = @pedido", new { pedido });
+        }
+
+        Assert.Equal(("retirada", 0m), await Editar("retirada", 0m));
+        Assert.Equal(("retirada", 0m), await Editar(null, 0m));
+        Assert.Equal(("delivery", 5m), await Editar("delivery", 5m));
+    });
+
     [Fact]
     public void PermissoesDasRotasNovas()
     {

@@ -69,6 +69,13 @@ namespace APIBack.DTOs.Cardapio
         public decimal TaxaEntregaPorKm { get; set; }
         public decimal? RaioEntregaKm { get; set; }
         public int? TempoPreparoMin { get; set; }
+        /// <summary>Posicao da loja. Nulas quando nao ha ponto valido: sem ela o servidor recusa entrega (LOJA_SEM_COORDENADA).</summary>
+        public double? Latitude { get; set; }
+        public double? Longitude { get; set; }
+        /// <summary>Zonas de entrega ativas: com zona, o raio nao e obrigatorio.</summary>
+        public int ZonasEntregaAtivas { get; set; }
+        /// <summary>A loja oferece retirada no balcao (a mesma regra do cardapio web, ja resolvida).</summary>
+        public bool RetiradaBalcaoAtiva { get; set; }
     }
 
     /// <summary>

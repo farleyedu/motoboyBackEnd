@@ -129,6 +129,9 @@ RETURNING id;",
 
             var status = order.Rascunho ? StatusPedido.Rascunho : StatusPedido.Pendente;
             var previsao = await PedidoColumnTypes.LocalNowSqlAsync(connection, transaction, "previsao_entrega", "@PrevisaoMinutos");
+            // Nula = quem editou nao informou: fica a que o pedido ja tinha.
+            var modalidade = await PedidoColumnTypes.HasModalidadeAsync(connection, transaction)
+                ? ", modalidade = COALESCE(@Modalidade, modalidade)" : string.Empty;
 
             await connection.ExecuteAsync($@"
 UPDATE pedido
@@ -139,7 +142,7 @@ UPDATE pedido
        entrega_estado = @Estado, entrega_cep = @Cep, tipo_pagamento = @TipoPagamento, troco = @Troco,
        observacoes = @Observacoes, codigo_entrega = @CodigoEntrega,
        conversa_id = COALESCE(@ConversaId, conversa_id), cliente_id = COALESCE(@ClienteId, cliente_id),
-       subtotal = @Subtotal, taxa_entrega = @TaxaEntrega, desconto = @Desconto
+       subtotal = @Subtotal, taxa_entrega = @TaxaEntrega, desconto = @Desconto{modalidade}
  WHERE id = @PedidoId AND id_estabelecimento = @EstabelecimentoId;", InsertParameters(estabelecimentoId, order, status, pedidoId), transaction);
 
             await connection.ExecuteAsync("DELETE FROM pedido_item WHERE pedido_id = @PedidoId;", new { PedidoId = pedidoId }, transaction);
