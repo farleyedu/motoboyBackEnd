@@ -104,6 +104,18 @@ public class ProdutosDigitaisTests
         Assert.Single(f.Chamadas);
     }
 
+    [Theory]
+    [InlineData("produto/salvar")]
+    [InlineData("produto/aparencia")]
+    public async Task Repassa_as_acoes_do_produto_so_para_o_sistema_da_loja(string rota)
+    {
+        var f = new Falso();
+        Assert.True((await Servico(f).AcaoAsync(Loja, rota, Json("{}"), 1, default)).Ok);
+        Assert.Equal("https://apps.teste/api/gestor/" + rota, Assert.Single(f.Chamadas).Url);
+        Assert.Equal(503, (await Servico(f).AcaoAsync(Outra, rota, Json("{}"), 1, default)).Status);
+        Assert.Single(f.Chamadas);
+    }
+
     [Fact]
     public async Task Repassa_o_corpo_e_o_pdf()
     {
