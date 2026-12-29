@@ -361,6 +361,22 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
+        public void Loja_que_so_vende_produto_digital_nao_precisa_de_endereco_mapa_nem_horario()
+        {
+            static void SemLugar(ProntidaoDados d) { d.Logradouro = null; d.Cep = null; d.Latitude = null; d.Longitude = null; d.DiasAbertos = 0; d.InfraMapsApiKey = false; }
+            var codigos = new[] { ProntidaoRegras.Endereco, ProntidaoRegras.Coordenada, ProntidaoRegras.HorarioSemanal };
+
+            var digital = ProntidaoRegras.Avaliar(Pronta(d => { SemLugar(d); d.VendeProdutosDigitais = true; d.Modulos = Array.Empty<string>(); }), false, Agora);
+            Assert.All(codigos, c => Assert.Equal("nao_se_aplica", Item(digital, c).Status));
+            Assert.True(digital.PodeComecarAOperar);
+
+            // Com entrega junto, ou sem vender produto digital, continua valendo tudo.
+            var comEntrega = ProntidaoRegras.Avaliar(Pronta(d => { SemLugar(d); d.VendeProdutosDigitais = true; }), false, Agora);
+            var outra = ProntidaoRegras.Avaliar(Pronta(d => { SemLugar(d); d.Modulos = Array.Empty<string>(); }), false, Agora);
+            Assert.All(codigos, c => { Assert.Equal("pendente", Item(comEntrega, c).Status); Assert.Equal("pendente", Item(outra, c).Status); });
+        }
+
+        [Fact]
         public void Severidades_ficam_numa_classe_so()
         {
             Assert.Contains(ProntidaoRegras.RaioEntrega, ProntidaoRegras.Bloqueantes);

@@ -41,6 +41,8 @@ namespace APIBack.Service
         public string? PlanoComercial { get; set; }
         /// <summary>Modulos da lista em vigor (<see cref="ModulosVigentes"/>).</summary>
         public IReadOnlyCollection<string> Modulos { get; set; } = Array.Empty<string>();
+        /// <summary>A loja vende produtos digitais (ZippyClick).</summary>
+        public bool VendeProdutosDigitais { get; set; }
         public int ResponsaveisAtivos { get; set; }
         public int ResponsaveisComSenha { get; set; }
         public string? Logradouro { get; set; }
@@ -123,6 +125,10 @@ namespace APIBack.Service
         public static bool TemModulo(ProntidaoDados d, string modulo) =>
             d.Modulos.Any(m => string.Equals(m, modulo, StringComparison.OrdinalIgnoreCase));
 
+        /// <summary>So vende pela internet: endereco, mapa e horario nao fazem sentido para ela. Com pedido, mesa, cardapio ou entrega, volta a exigir tudo.</summary>
+        public static bool SoProdutosDigitais(ProntidaoDados d) =>
+            d.VendeProdutosDigitais && !new[] { "PEDIDOS", "DELIVERY", "MESAS", "CARDAPIO", "CARDAPIOWEB", "IFOOD" }.Any(m => TemModulo(d, m));
+
         public static bool Preenchido(string? valor) => !string.IsNullOrWhiteSpace(valor);
 
         /// <summary>Coordenada valida: nao nula, finita, dentro do globo e diferente de 0/0.</summary>
@@ -162,6 +168,7 @@ namespace APIBack.Service
             var cardapio = cardapioWeb || TemModulo(d, "CARDAPIO");
             var temWhatsapp = TemModulo(d, "WHATSAPP");
             var semPedidoOnline = cardapioWeb && d.NumeroNoCardapio == false;
+            var soDigital = SoProdutosDigitais(d);
             var whatsappRecebendo = !semPedidoOnline && WhatsappEstaRecebendo(d.Canais);
 
             // ---- Obrigatorios ----
@@ -177,15 +184,15 @@ namespace APIBack.Service
                 "O endereço da loja está completo.",
                 "Faltam dados no endereço da loja (rua, número, bairro, cidade, UF e CEP).",
                 "Preencha rua, número, bairro, cidade, UF e CEP em Configurações > Negócio > Endereço.",
-                QuemResolve.Loja, CorrecaoDto.Config("negocio", "endereco"));
+                QuemResolve.Loja, CorrecaoDto.Config("negocio", "endereco"), naoSeAplica: soDigital);
             Add(itens, Coordenada, "negocio", "Posição no mapa", CoordenadaValida(d.Latitude, d.Longitude),
                 "A posição da loja no mapa está confirmada.", "A loja ainda não tem a posição no mapa (latitude e longitude).",
                 "Complete o endereço e confirme o ponto da loja no mapa em Configurações > Negócio > Endereço.",
-                QuemResolve.Loja, CorrecaoDto.Config("negocio", "endereco"));
+                QuemResolve.Loja, CorrecaoDto.Config("negocio", "endereco"), naoSeAplica: soDigital);
             Add(itens, HorarioSemanal, "negocio", "Horário de funcionamento", d.DiasAbertos > 0,
                 $"A loja abre em {d.DiasAbertos} dia(s) da semana.", "Nenhum dia da semana está aberto no horário de funcionamento.",
                 "Marque ao menos um dia aberto, com hora de abrir e fechar, em Configurações > Negócio > Horários.",
-                QuemResolve.Loja, CorrecaoDto.Config("negocio", "horarios"));
+                QuemResolve.Loja, CorrecaoDto.Config("negocio", "horarios"), naoSeAplica: soDigital);
             Add(itens, RaioEntrega, "delivery", "Raio de entrega", d.RaioEntregaKm is > 0 || d.ZonasAtivas > 0,
                 d.RaioEntregaKm is > 0 ? $"A loja entrega até {d.RaioEntregaKm:0.##} km." : $"A loja entrega por {d.ZonasAtivas} zona(s) de entrega.",
                 "A loja não tem raio nem zona de entrega (o raio precisa ser maior que zero).",
@@ -372,7 +379,7 @@ namespace APIBack.Service
             var verificacoes = new (string Codigo, string Titulo, bool Ok, bool Aplica, string Variavel)[]
             {
                 ("infra_delivery_tracking", "Rastreamento do delivery", d.InfraDeliveryTracking, TemModulo(d, "DELIVERY"), "DeliveryTracking__Enabled"),
-                ("infra_google_maps", "Chave do Google Maps", d.InfraMapsApiKey, true, "Google__MapsApiKey"),
+                ("infra_google_maps", "Chave do Google Maps", d.InfraMapsApiKey, !SoProdutosDigitais(d), "Google__MapsApiKey"),
                 ("infra_chave_token", "Chave de cifra dos tokens do WhatsApp", d.InfraChaveToken, usaWhatsapp, "Atendimento__ChaveToken"),
                 ("infra_cardapio_base_url", "Endereço público do cardápio", d.InfraCardapioBaseUrl, usaWhatsapp, "Atendimento__CardapioBaseUrl"),
                 ("infra_meta_app_secret", "App Secret da Meta", d.InfraMetaAppSecret, usaWhatsapp, "Automation__Meta__AppSecret"),

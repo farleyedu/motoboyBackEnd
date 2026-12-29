@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Automation.Interfaces;
+using APIBack.GestaoProdutos;
 using APIBack.Payments.InfinitePay.Cardapio;
 using APIBack.Payments.MercadoPago;
 using Dapper;
@@ -144,6 +145,7 @@ SELECT e.situacao_comercial AS SituacaoComercial, e.teste_termina_em AS TesteTer
                 TipoEstabelecimentoId = loja.IdTipoEstabelecimento,
                 PlanoComercial = loja.PlanoComercial,
                 Modulos = loja.Modulos ?? Array.Empty<string>(),
+                VendeProdutosDigitais = _servicos?.GetService(typeof(IProdutosDigitaisService)) is IProdutosDigitaisService digitais && digitais.Vende(id),
                 Logradouro = loja.Logradouro, Numero = loja.Numero, Bairro = loja.Bairro, Cidade = loja.Cidade, Uf = loja.Uf, Cep = loja.Cep,
                 Latitude = loja.Latitude, Longitude = loja.Longitude, RaioEntregaKm = loja.RaioEntregaKm,
                 TaxaEntregaFixa = loja.TaxaEntregaFixa, TaxaEntregaPorKm = loja.TaxaEntregaPorKm, TempoPreparoMin = loja.TempoPreparoMin,
