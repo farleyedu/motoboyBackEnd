@@ -95,7 +95,9 @@ public class ModulosPorRotaTests
         // aviso de compra dos mesmos sistemas: mesma chave, e so envia com o modelo configurado
         "api/apps/mensagens",
         // Cakto para os sistemas do dono: exige X-Cakto-Chave e so abre se estiver configurada
-        "api/apps/cakto"
+        "api/apps/cakto",
+        // avisos do Instagram do perfil da Zippy (Direct e comentarios): a Meta chama sem login, com assinatura
+        "ig/webhook"
     };
 
     [Fact]

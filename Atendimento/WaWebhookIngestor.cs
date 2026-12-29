@@ -28,13 +28,16 @@ namespace APIBack.Atendimento
         private readonly ICanalRepository? _canais;
         private readonly APIBack.ConsoleSql.ConsoleSqlConfirmacao? _confirmacaoSql;
 
+        private readonly AtendimentoZippy.IAtendimentoZippy? _zippy;
+
         /// <param name="canais">
         /// Resolve o destino (canal + loja) NO INGRESSO, gravado junto com a mensagem. Sem ele (testes antigos) o evento fica sem
         /// destino capturado e o processador usa o caminho legado.
         /// </param>
         public WaWebhookIngestor(IWaEventoRepository eventos, ILogger<WaWebhookIngestor> logger, ICanalRepository? canais = null,
-            APIBack.ConsoleSql.ConsoleSqlConfirmacao? confirmacaoSql = null)
+            APIBack.ConsoleSql.ConsoleSqlConfirmacao? confirmacaoSql = null, AtendimentoZippy.IAtendimentoZippy? zippy = null)
         {
+            _zippy = zippy;
             _confirmacaoSql = confirmacaoSql;
             _eventos = eventos;
             _logger = logger;
@@ -160,6 +163,9 @@ namespace APIBack.Atendimento
                     };
                     Descrever(evento, mensagem);
                     destino?.Aplicar(evento);
+                    // Quem vem do Instagram (#ZIP ou anuncio) fala com a Zippy, nao com a loja: decidido ANTES da loja do numero.
+                    if (_zippy != null && destino?.CanalResolvido is { } doNumero && await _zippy.EhDaZippyAsync(doNumero, mensagem, contatos))
+                        (destino with { Rota = RotaEvento.Zippy, Canal = doNumero, Loja = null }).Aplicar(evento);
                     var novo = await _eventos.RegistrarAsync(evento);
 
                     _logger.LogInformation(
@@ -218,6 +224,9 @@ namespace APIBack.Atendimento
         /// <summary>Destino de um lote de mensagens do mesmo numero, capturado uma vez. Nulo = sem repositorio (caminho legado).</summary>
         private sealed record DestinoCapturado(string Rota, DateTime Em, Guid? Canal, Guid? Loja, string? SnapshotJson)
         {
+            /// <summary>Canal dono do numero, mesmo que ainda sem loja.</summary>
+            public Guid? CanalResolvido { get; init; }
+
             public void Aplicar(WaEvento e)
             {
                 e.Rota = Rota;
@@ -241,14 +250,14 @@ namespace APIBack.Atendimento
             }
 
             if (canal == null || canal.IdEstabelecimento == Guid.Empty)
-                return new DestinoCapturado(RotaEvento.SemCanal, agora, null, null, null);
+                return new DestinoCapturado(RotaEvento.SemCanal, agora, null, null, null) { CanalResolvido = canal?.Id };
 
             var snapshot = JsonSerializer.Serialize(new
             {
                 origem = canal.Origem, teste = canal.DeTeste, finalidade = canal.FinalidadeTeste, principal = canal.Central,
                 waba = canal.WabaId, phone_number_id = canal.PhoneNumberId
             });
-            return new DestinoCapturado(RotaEvento.Para(canal), agora, canal.Id, canal.IdEstabelecimento, snapshot);
+            return new DestinoCapturado(RotaEvento.Para(canal), agora, canal.Id, canal.IdEstabelecimento, snapshot) { CanalResolvido = canal.Id };
         }
 
         /// <summary>Remetente, tipo, horario e referencia da midia (so o ID da Meta; o arquivo nunca passa por aqui).</summary>

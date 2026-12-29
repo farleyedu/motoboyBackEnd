@@ -26,7 +26,7 @@ namespace APIBack.Atendimento
         /// <summary>Numero de teste com finalidade gestao: classifica o remetente (funcionario, contato, desconhecido, ambiguo).</summary>
         public const string Gestao = "gestao";
         /// <summary>Nenhum numero ativo tinha o Phone Number ID quando a mensagem chegou.</summary>
-        public const string SemCanal = "sem_canal";
+        public const string SemCanal = "sem_canal", Zippy = "zippy";
 
         public static string Para(CanalWhatsapp canal) =>
             canal.DeTeste && canal.FinalidadeTeste == FinalidadeTeste.Gestao ? Gestao : Operacional;

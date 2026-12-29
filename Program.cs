@@ -512,6 +512,16 @@ builder.Services.AddScoped<APIBack.GestaoMensagens.IGestaoPainel, APIBack.Gestao
 builder.Services.AddScoped<APIBack.GestaoMensagens.IGestaoMarcos, APIBack.GestaoMensagens.GestaoMarcosRelacionamento>();
 builder.Services.AddScoped<APIBack.GestaoMensagens.IGestaoMensagensService, APIBack.GestaoMensagens.GestaoMensagensService>();
 builder.Services.AddScoped<APIBack.GestaoMensagens.IGestaoMensagensRetorno, APIBack.GestaoMensagens.GestaoMensagensRetorno>();
+// Atendimento automatico de quem quer comprar a Zippy (AtendimentoZippy/).
+builder.Services.AddScoped<APIBack.AtendimentoZippy.IAtendimentoZippyRepositorio, APIBack.AtendimentoZippy.AtendimentoZippyRepositorio>();
+builder.Services.AddScoped<APIBack.AtendimentoZippy.IClassificadorZippy, APIBack.AtendimentoZippy.ClassificadorZippy>();
+builder.Services.AddScoped<APIBack.AtendimentoZippy.IAtendimentoZippy, APIBack.AtendimentoZippy.AtendimentoZippyServico>();
+builder.Services.AddScoped<APIBack.AtendimentoZippy.IAtendimentoZippyPainel, APIBack.AtendimentoZippy.AtendimentoZippyPainel>();
+builder.Services.AddSingleton<APIBack.AtendimentoZippy.InstagramCredenciais>();
+builder.Services.AddHttpClient<APIBack.AtendimentoZippy.IInstagramApi, APIBack.AtendimentoZippy.InstagramApi>();
+builder.Services.AddScoped<APIBack.AtendimentoZippy.IInstagramRepositorio, APIBack.AtendimentoZippy.InstagramRepositorio>();
+builder.Services.AddScoped<APIBack.AtendimentoZippy.IAtendimentoInstagram, APIBack.AtendimentoZippy.AtendimentoInstagramServico>();
+builder.Services.AddScoped<APIBack.Acompanhamento.Relacionamento.ILeadStore>(sp => sp.GetRequiredService<ICrmRepository>());
 // Assistente de visitas por audio (docs/crm-inteligente/02-backend-whatsapp-ia.md, Parte B). Processamento externo desligado ate a configuracao
 // CrmAssistente:Audio estar completa (fornecedor, modelo, custos, teto, limites); o worker so le a fila do banco.
 builder.Services.Configure<APIBack.AssistenteComercial.Audio.AssistenteAudioOptions>(builder.Configuration.GetSection(APIBack.AssistenteComercial.Audio.AssistenteAudioOptions.Secao));

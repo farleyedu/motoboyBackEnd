@@ -76,6 +76,7 @@ namespace APIBack.Atendimento
         private readonly GestaoMensagens.IGestaoMensagensRetorno? _gestaoMensagens;
         private readonly Chat.IReacoesDoChat? _reacoes;
         private readonly Payments.Apps.IAvisoCompraRecibos? _avisosDeCompra;
+        private readonly AtendimentoZippy.IAtendimentoZippy? _zippy;
         /// <summary>O objeto "message" do webhook, como veio (midia, localizacao, contato, citacao, reacao).</summary>
         private JsonElement _bruta;
 
@@ -83,8 +84,9 @@ namespace APIBack.Atendimento
             ICanalRepository canais, IMessageService mensagens, IPipelineDeMensagem pipeline, ILogger<WaEventoProcessor> logger,
             ConexaoMeta.IConexaoMetaRepository? conexoes = null, IIdentidadeWhatsappService? identidade = null,
             GestaoMensagens.IGestaoMensagensRetorno? gestaoMensagens = null, Chat.IReacoesDoChat? reacoes = null,
-            Payments.Apps.IAvisoCompraRecibos? avisosDeCompra = null)
+            Payments.Apps.IAvisoCompraRecibos? avisosDeCompra = null, AtendimentoZippy.IAtendimentoZippy? zippy = null)
         {
+            _zippy = zippy;
             _avisosDeCompra = avisosDeCompra;
             _reacoes = reacoes;
             _gestaoMensagens = gestaoMensagens;
@@ -137,6 +139,12 @@ namespace APIBack.Atendimento
         {
             var canal = string.IsNullOrWhiteSpace(evento.PhoneNumberId) ? null : await _canais.ObterAtivoPorPhoneNumberIdAsync(evento.PhoneNumberId);
             _logger.LogInformation("[wa.in] ev=eco_app_business wa={Wa} canal={Canal} loja={Loja}", evento.Chave, canal?.Id, canal?.IdEstabelecimento);
+            if (canal != null && _zippy != null)
+            {
+                using var documento = JsonDocument.Parse(evento.PayloadJson);
+                if (documento.RootElement.TryGetProperty("message", out var enviada) && Texto(enviada, "to") is { } para)
+                    await _zippy.PessoaRespondeuPeloAppAsync(canal.Id, para);
+            }
             // Nunca entra no pipeline: o restaurante respondeu pelo celular e o robo nao pode responder de novo.
             return ResultadoEvento.Ignorado(canal == null
                 ? "eco de numero desconhecido"
@@ -226,6 +234,8 @@ namespace APIBack.Atendimento
             WaEvento evento, WebhookMessageDto mensagem, WebhookChangeValueDto valor, string? phoneNumberId, string? display, string? wabaDoEvento,
             Stopwatch relogio)
         {
+            // Zippy: tem canal e nao tem loja; nunca passa pelo pipeline de um estabelecimento.
+            if (evento.Rota == RotaEvento.Zippy) return await ProcessarZippyAsync(evento, phoneNumberId, wabaDoEvento, relogio);
             if (evento.Rota == RotaEvento.SemCanal || !evento.IdCanalDestino.HasValue || !evento.IdEstabelecimentoDestino.HasValue)
             {
                 _logger.LogWarning(
@@ -268,6 +278,28 @@ namespace APIBack.Atendimento
             var input = await PrepararAsync(evento, mensagem, valor, phoneNumberId, display, canal, lojaCapturada, RotaEvento.Operacional);
             await _pipeline.ExecutarAsync(input, canal);
             _logger.LogInformation("[wa.in] ev=concluida wa={Wa} canal={Canal} ms={Ms}", evento.Chave, canal.Id, relogio.ElapsedMilliseconds);
+            return ResultadoEvento.Processado();
+        }
+
+        private async Task<ResultadoEvento> ProcessarZippyAsync(WaEvento evento, string? phoneNumberId, string? wabaDoEvento, Stopwatch relogio)
+        {
+            if (_zippy == null || !evento.IdCanalDestino.HasValue)
+                return Bloquear(evento, RotaBloqueada.NaoRoteavel, RotaBloqueada.GestaoIndisponivel, "atendimento da Zippy indisponivel");
+
+            var canal = await _canais.ObterAsync(evento.IdCanalDestino.Value);
+            if (canal == null || !string.Equals(canal.PhoneNumberId, phoneNumberId, StringComparison.Ordinal))
+                return Bloquear(evento, RotaBloqueada.Conflito, RotaBloqueada.CanalAlterado,
+                    $"canal {evento.IdCanalDestino} removido ou com outro Phone Number ID desde o ingresso");
+            if (canal.Status == StatusCanal.Inativo)
+                return Bloquear(evento, RotaBloqueada.Proibido, RotaBloqueada.AcessoRevogado, $"canal {canal.Id} desativado depois do ingresso");
+            if (WabaDiferente(canal, wabaDoEvento))
+                return Bloquear(evento, RotaBloqueada.Proibido, RotaBloqueada.WabaIncorreta, $"evento da WABA {wabaDoEvento} para o canal {canal.Id} de outra WABA");
+
+            await _canais.MarcarRecebimentoAsync(canal.Id);
+            using var documento = JsonDocument.Parse(evento.PayloadJson);
+            documento.RootElement.TryGetProperty("contacts", out var contatos);
+            await _zippy.ReceberAsync(canal, _bruta, contatos);
+            _logger.LogInformation("[wa.in] ev=concluida wa={Wa} canal={Canal} rota=zippy ms={Ms}", evento.Chave, canal.Id, relogio.ElapsedMilliseconds);
             return ResultadoEvento.Processado();
         }
 
