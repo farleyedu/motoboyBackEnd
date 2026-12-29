@@ -6,7 +6,8 @@
 BEGIN;
 
 ALTER TABLE gestao_contas DROP CONSTRAINT IF EXISTS gestao_contas_subtipo_check;
+-- A lista ja traz o subtipo da migracao seguinte: se rodar de novo, nao pode rejeitar conta que ja existe.
 ALTER TABLE gestao_contas ADD CONSTRAINT gestao_contas_subtipo_check
-    CHECK (subtipo IN ('ifood', 'maquininha', 'motoboys', 'adiantamentos', 'outro'));
+    CHECK (subtipo IN ('ifood', 'maquininha', 'motoboys', 'adiantamentos', 'maquininha_pendente', 'outro'));
 
 COMMIT;

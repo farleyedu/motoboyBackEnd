@@ -6,7 +6,8 @@ BEGIN;
 
 -- Conta recebivel "Dinheiro com motoboys" (subtipo novo): o dinheiro da entrega espera o acerto nela.
 ALTER TABLE gestao_contas DROP CONSTRAINT IF EXISTS gestao_contas_subtipo_check;
-ALTER TABLE gestao_contas ADD CONSTRAINT gestao_contas_subtipo_check CHECK (subtipo IN ('ifood', 'maquininha', 'motoboys', 'outro'));
+-- A lista ja traz os subtipos das migracoes seguintes: se rodar de novo, nao pode rejeitar conta que ja existe.
+ALTER TABLE gestao_contas ADD CONSTRAINT gestao_contas_subtipo_check CHECK (subtipo IN ('ifood', 'maquininha', 'motoboys', 'adiantamentos', 'maquininha_pendente', 'outro'));
 
 CREATE TABLE IF NOT EXISTS gestao_caixa_acertos (
     id uuid PRIMARY KEY,

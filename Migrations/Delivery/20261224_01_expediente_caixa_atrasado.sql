@@ -48,4 +48,15 @@ BEGIN
     END IF;
 END $$;
 
+-- So marca como aplicada com a trava criada: enquanto houver loja com dois Caixas abertos, tenta de novo no proximo inicio.
+DO $$
+BEGIN
+    IF to_regclass('public.delivery_tracking_schema_versions') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'ux_gestao_caixa_dias_um_aberto') THEN
+        INSERT INTO delivery_tracking_schema_versions (version)
+        VALUES ('20261224_01_expediente_caixa_atrasado')
+        ON CONFLICT (version) DO NOTHING;
+    END IF;
+END $$;
+
 COMMIT;

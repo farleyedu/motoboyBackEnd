@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Options;
@@ -16,6 +17,9 @@ namespace APIBack.Services
     public sealed class DeliveryMigrationHostedService : IHostedService
     {
         private const long MigrationAdvisoryLock = 75442200;
+        private static readonly Regex SelfRegistration = new(
+            @"INSERT\s+INTO\s+(public\.)?delivery_tracking_schema_versions\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private readonly NpgsqlDataSource _dataSource;
         private readonly IHostEnvironment _environment;
         private readonly DeliveryTrackingOptions _options;
@@ -117,6 +121,13 @@ namespace APIBack.Services
                     {
                         var sql = await File.ReadAllTextAsync(path, cancellationToken);
                         await connection.ExecuteAsync(new CommandDefinition(sql, cancellationToken: cancellationToken));
+
+                        // Quem se registra sozinho fica por conta propria: alguns so gravam a versao se uma condicao
+                        // foi atendida e precisam rodar de novo ate la. Os demais sao registrados aqui.
+                        if (!SelfRegistration.IsMatch(sql))
+                        {
+                            await RegisterAsync(connection, version, cancellationToken);
+                        }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -148,6 +159,19 @@ namespace APIBack.Services
         }
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        private static async Task RegisterAsync(NpgsqlConnection connection, string version, CancellationToken cancellationToken)
+        {
+            // Sem a tabela de versoes ainda (arquivo anterior a ela), o registro fica para o proximo inicio.
+            var tableExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT to_regclass('public.delivery_tracking_schema_versions') IS NOT NULL;", cancellationToken: cancellationToken));
+            if (tableExists)
+            {
+                await connection.ExecuteAsync(new CommandDefinition(
+                    "INSERT INTO delivery_tracking_schema_versions (version) VALUES (@version) ON CONFLICT (version) DO NOTHING;",
+                    new { version }, cancellationToken: cancellationToken));
+            }
+        }
 
         private static async Task<HashSet<string>> LoadAppliedAsync(NpgsqlConnection connection)
         {
