@@ -17,7 +17,9 @@ namespace APIBack.AtendimentoZippy
     public static class EtapaZippy
     {
         public const string Novo = "novo", Conversa = "conversa", ConviteDemo = "convite_demo", ConvitePessoa = "convite_pessoa",
-            Negocio = "negocio", Bairro = "bairro", Fim = "fim";
+            Negocio = "negocio", Bairro = "bairro",
+            // Fim = o robo passou para a equipe e ninguem respondeu ainda; Assumida = uma pessoa ja respondeu.
+            Fim = "fim", Assumida = "assumida";
     }
 
     public static class Intencao
@@ -90,6 +92,7 @@ namespace APIBack.AtendimentoZippy
     public static class RegrasZippy
     {
         public static readonly TimeSpan Parada = TimeSpan.FromDays(7);
+        public const string FalhaIa = "Falha: a IA não respondeu";
         private static readonly Regex Marca = new(@"#zip(?![\p{L}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static bool TemMarca(string? texto) => texto != null && Marca.IsMatch(texto);
@@ -185,7 +188,8 @@ namespace APIBack.AtendimentoZippy
             var volta = etapa is EtapaZippy.Negocio or EtapaZippy.Bairro ? etapa : EtapaZippy.Conversa;
             return intencao switch
             {
-                null => PassarAoFarley(cfg, TextosZippy.Fora, "A IA não respondeu"),
+                // Falha da IA avisa a Gestao, mas NUNCA cala o robo: a proxima mensagem tenta de novo.
+                null => Um(cfg.Texto(TextosZippy.Fora), volta, atencao: FalhaIa),
                 Intencao.Preco when cfg.OfertaNoAr => Um(cfg.Texto(TextosZippy.Preco), volta == EtapaZippy.Conversa ? EtapaZippy.ConviteDemo : volta),
                 Intencao.ComoFunciona => Um(cfg.Texto(TextosZippy.ComoFunciona), volta),
                 Intencao.Whatsapp => Um(cfg.Texto(TextosZippy.Whatsapp), volta),

@@ -139,7 +139,7 @@ ON CONFLICT (id_canal, telefone_chave) WHERE encerrada_em IS NULL DO NOTHING", n
             MudarAsync("atencao = @atencao WHERE id = @id", new { id, atencao }, ct);
 
         public Task AssumirAsync(Guid id, DateTime em, CancellationToken ct = default) =>
-            MudarAsync("estado = 'humano', atencao = NULL, ultima_mensagem_em = @em WHERE id = @id AND encerrada_em IS NULL", new { id, em }, ct);
+            MudarAsync("estado = 'humano', etapa = 'assumida', atencao = NULL, ultima_mensagem_em = @em WHERE id = @id AND encerrada_em IS NULL", new { id, em }, ct);
 
         public Task EncerrarAsync(Guid id, DateTime em, CancellationToken ct = default) =>
             MudarAsync("estado = 'encerrada', encerrada_em = @em WHERE id = @id AND encerrada_em IS NULL", new { id, em }, ct);

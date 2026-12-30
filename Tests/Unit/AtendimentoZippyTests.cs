@@ -63,7 +63,7 @@ namespace APIBack.Tests.Unit
             public Task LigarLeadAsync(Guid id, Guid lead, CancellationToken ct = default) => Mudar(id, c => c.OportunidadeId = lead);
             public Task AvisarAsync(Guid id, string? atencao, CancellationToken ct = default) => Mudar(id, c => c.Atencao = atencao);
             public Task AssumirAsync(Guid id, DateTime em, CancellationToken ct = default) =>
-                Mudar(id, c => { if (c.EncerradaEm == null) { c.Estado = EstadoZippy.Humano; c.Atencao = null; } });
+                Mudar(id, c => { if (c.EncerradaEm == null) { c.Estado = EstadoZippy.Humano; c.Etapa = EtapaZippy.Assumida; c.Atencao = null; } });
             public Task EncerrarAsync(Guid id, DateTime em, CancellationToken ct = default) => Mudar(id, c => { c.Estado = EstadoZippy.Encerrada; c.EncerradaEm ??= em; });
             public Task<bool> PassoDoRoboAsync(ConversaZippy n, CancellationToken ct = default)
             {
@@ -317,7 +317,7 @@ namespace APIBack.Tests.Unit
         }
 
         [Fact]
-        public async Task IA_fora_do_ar_prefere_confirmar_e_avisa()
+        public async Task IA_fora_do_ar_avisa_mas_o_robo_continua_respondendo()
         {
             var c = new Cenario();
             await c.Manda("#ZIP");
@@ -326,7 +326,46 @@ namespace APIBack.Tests.Unit
             var resposta = Assert.Single(await c.Manda("como funciona?"));
 
             Assert.StartsWith("Essa eu prefiro confirmar", resposta);
-            Assert.Equal("A IA não respondeu", c.Conversa.Atencao);
+            Assert.Equal(RegrasZippy.FalhaIa, c.Conversa.Atencao);
+            Assert.Equal(EstadoZippy.Robo, c.Conversa.Estado);
+
+            c.IaResponde(Intencao.ComoFunciona);
+            Assert.StartsWith("O cliente pede pelo link", Assert.Single(await c.Manda("como funciona?")));
+        }
+
+        [Fact]
+        public async Task Codigo_de_novo_recomeca_a_conversa_que_ninguem_atendeu()
+        {
+            var c = new Cenario();
+            await c.Manda("#ZIP");
+            await c.Manda("tem integração com o iFood?");
+            Assert.Equal(EstadoZippy.Humano, c.Conversa.Estado);
+            Assert.Empty(await c.Manda("oi?"));
+
+            var resposta = Assert.Single(await c.Manda("Oi! Vi a página da Zippy e quero ver uma demonstração. #ZIP", "wamid.N"));
+
+            Assert.StartsWith("Oi, Marina!", resposta);
+            Assert.Equal(2, c.Repo.Conversas.Count);
+            Assert.NotNull(c.Repo.Conversas[0].EncerradaEm);
+            Assert.Equal(EstadoZippy.Robo, c.Conversa.Estado);
+            await c.Manda("tem integração com o iFood?");
+            await c.Reenvia("#ZIP", "wamid.N");
+            Assert.Equal(2, c.Repo.Conversas.Count);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Codigo_de_novo_nao_interrompe_quem_a_equipe_ja_atendeu(bool peloApp)
+        {
+            var c = new Cenario();
+            await c.Manda("#ZIP");
+            await c.Manda("tem integração com o iFood?");
+            if (peloApp) await c.EcoDoApp();
+            else c.Repo.PessoaEscreveu.Add(c.Conversa.TelefoneChave);
+
+            Assert.Empty(await c.Manda("#ZIP"));
+            Assert.Single(c.Repo.Conversas);
         }
 
         [Fact]

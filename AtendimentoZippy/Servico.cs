@@ -85,6 +85,17 @@ namespace APIBack.AtendimentoZippy
                 return true;
             }
 
+            // Usou o link de novo e nenhuma pessoa respondeu ainda: recomeca do zero, em vez de ficar preso esperando a equipe.
+            // Reenvio da Meta nao conta, e conversa que alguem ja assumiu nao e interrompida.
+            if (aberta is { Estado: EstadoZippy.Humano, Etapa: EtapaZippy.Fim } && cfg.Ligado && RegrasZippy.Entra(mensagem)
+                && !await _repo.PessoaRespondeuAsync(canalId, chave, aberta.CriadoEm, ct)
+                && !(Texto(mensagem, "id") is { } id && await _repo.JaRecebidaAsync(id, ct)))
+            {
+                await _repo.EncerrarAsync(aberta.Id, Agora, ct);
+                await _repo.AbrirAsync(Nova(canalId, de, chave, mensagem, contatos), ct);
+                return true;
+            }
+
             await _repo.TocarAsync(aberta.Id, Agora, ct);
             return true;
         }
