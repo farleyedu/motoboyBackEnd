@@ -313,7 +313,7 @@ namespace APIBack.Service
         {
             await using var connection = await _dataSource.OpenConnectionAsync(ct);
             return await connection.ExecuteScalarAsync<bool>(new CommandDefinition(@"
-SELECT COALESCE(CAST(@Modulo AS modulo_enum) = ANY (" + ModulosVigentes.Sql("e") + @"), FALSE)
+SELECT COALESCE(upper(@Modulo::text) = ANY (" + ModulosVigentes.Sql("e") + @"::text[]), FALSE)
   FROM estabelecimentos e WHERE e.id = @EstabelecimentoId;",
                 new { EstabelecimentoId = estabelecimentoId, Modulo = modulo }, cancellationToken: ct));
         }

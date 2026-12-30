@@ -246,6 +246,11 @@ SELECT modulos_ativos::text[], vigencia_fim, valor_total, cortesia FROM compra_e
             {
                 if (!ModulosVigentes.UsaListaDoTeste(atual.Situacao, atual.Uso))
                     throw new ModuloDaLojaException(409, CodigoFaseInvalida, "Os módulos do teste só são confirmados na implantação ou no teste.");
+                // Conjunto pronto (partida, rota…) nunca traz o ZippyClick: o que a loja já tem dele continua.
+                if (pedido.Modulos is not { Count: > 0 })
+                    teste = teste.Union(ZippyClickModulos.So(atual.Teste ?? atual.Ativos), StringComparer.OrdinalIgnoreCase).ToArray();
+                if (!ZippyClickModulos.TemMinimo(teste) && (ZippyClickModulos.Tem(teste) || await EhTipoZippyClickAsync(cx, tx, loja, ct)))
+                    throw new ModuloDaLojaException(422, CodigoInvalido, ZippyClickModulos.MensagemMinimo);
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE estabelecimentos
    SET modulos_teste = CAST(@Teste AS text[])::modulo_enum[], modulos_teste_conjunto = @Conjunto,
@@ -413,7 +418,7 @@ UPDATE plano_teste_padrao SET modulos_ativos = CAST(@Modulos AS text[])::modulo_
                 if (atual.Situacao == SituacoesComerciais.Ativo)
                     throw new ModuloDaLojaException(409, CodigoLojaOperando, "Loja operando ainda não pode voltar ao plano de teste.");
                 var padrao = await PlanoDeTeste.LerAsync(cx, tx, ct) ?? throw SemMigracao();
-                var teste = PlanoDeTeste.Completar(padrao);
+                var teste = PlanoDeTeste.Completar(ZippyClickModulos.ListaDoTeste(padrao, atual.Ativos));
                 var uso = atual.Situacao == SituacoesComerciais.Bloqueado ? UsoDoPlanoDeTeste.Fixo : null;
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE estabelecimentos
@@ -466,14 +471,39 @@ UPDATE acompanhamento a
             }
             else
             {
-                Recusar(chave, teste);
-                teste.Remove(chave);
+                foreach (var m in await SaemComAsync(cx, tx, loja, chave, teste, ct)) teste.Remove(m);
             }
 
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE estabelecimentos SET modulos_teste = CAST(@Teste AS text[])::modulo_enum[], data_atualizacao = NOW() WHERE id = @Loja",
                 new { Loja = loja, Teste = teste.ToArray() }, tx, cancellationToken: ct));
         }
+
+        /// <summary>
+        /// O que sai ao desligar o módulo. No ZippyClick, desligar o Checkout desliga junto o que depende dele, e a loja não pode
+        /// ficar sem Checkout e sem Página; nos outros módulos segue a recusa de sempre.
+        /// </summary>
+        private static async Task<IReadOnlyList<string>> SaemComAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, string chave,
+            IReadOnlyCollection<string> ligados, CancellationToken ct)
+        {
+            if (!ZippyClickModulos.Eh(chave))
+            {
+                Recusar(chave, ligados);
+                return new[] { chave };
+            }
+            var saem = ModuleDependencies.RequiredBy(chave, ligados).Append(chave).ToList();
+            var ficam = ligados.Except(saem, StringComparer.OrdinalIgnoreCase).ToList();
+            if (ZippyClickModulos.TemMinimo(ligados) && !ZippyClickModulos.TemMinimo(ficam) &&
+                (ZippyClickModulos.Tem(ficam) || await EhTipoZippyClickAsync(cx, tx, loja, ct)))
+                throw new ModuloDaLojaException(409, CodigoExigido, ZippyClickModulos.MensagemMinimo);
+            return saem;
+        }
+
+        private static async Task<bool> EhTipoZippyClickAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, CancellationToken ct) =>
+            await AcompanhamentoSql.TabelaExisteAsync(cx, tx, "tipo_estabelecimento", ct) &&
+            ZippyClickModulos.EhTipo(await cx.ExecuteScalarAsync<string?>(new CommandDefinition(@"
+SELECT t.slug FROM estabelecimentos e JOIN tipo_estabelecimento t ON t.id = e.id_tipo_estabelecimento WHERE e.id = @Loja",
+                new { Loja = loja }, tx, cancellationToken: ct)));
 
         private static void Recusar(string chave, IEnumerable<string> ligados)
         {
@@ -505,11 +535,13 @@ UPDATE estabelecimentos SET modulos_teste = CAST(@Teste AS text[])::modulo_enum[
             }
             else
             {
-                Recusar(chave, ativos);
-                ligados.Remove(chave);
-                // Só precisa lembrar do desligamento o que o plano ou um extra ligaria de novo.
-                if (doPlano.Contains(chave)) desligados.Add(chave); else desligados.Remove(chave);
-                ativos.Remove(chave);
+                foreach (var m in await SaemComAsync(cx, tx, loja, chave, ativos, ct))
+                {
+                    ligados.Remove(m);
+                    // Só precisa lembrar do desligamento o que o plano ou um extra ligaria de novo.
+                    if (doPlano.Contains(m)) desligados.Add(m); else desligados.Remove(m);
+                    ativos.Remove(m);
+                }
             }
 
             await cx.ExecuteAsync(new CommandDefinition(@"
@@ -570,7 +602,7 @@ SELECT e.situacao_comercial AS Situacao,
        CASE WHEN jsonb_typeof(to_jsonb(e) -> 'modulos_teste') = 'array'
             THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb(e) -> 'modulos_teste')) END AS Teste,
        to_jsonb(e) ->> 'plano_teste_uso' AS Uso,
-       enum_range(NULL::modulo_enum)::text[] AS Todos,
+       ARRAY(SELECT m::text FROM unnest(enum_range(NULL::modulo_enum)) m WHERE left(m::text, 3) <> 'ZC_') AS Todos,
        e.modulos_teste_confirmado_em AS TesteConfirmadoEm,
        e.funcoes_desligadas_teste AS FuncoesTeste, e.funcoes_desligadas_plano AS FuncoesPlano,
        e.operacao_iniciada_em AS OperacaoIniciadaEm, e.teste_termina_em AS TesteTerminaEm, e.bloqueado_em AS BloqueadoEm,

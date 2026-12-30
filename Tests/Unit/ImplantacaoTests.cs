@@ -45,6 +45,38 @@ public class ImplantacaoTests
     }
 
     [Fact]
+    public void A_lista_segue_os_modulos_da_loja()
+    {
+        static string[] De(params string[] modulos) => ImplantacaoRegras.ItensDe(modulos).Select(i => i.Chave).ToArray();
+        var deSempre = ImplantacaoRegras.Itens.Select(i => i.Chave).ToArray();
+
+        Assert.Equal(deSempre, De());
+        Assert.Equal(deSempre, De("PEDIDOS", "DELIVERY"));
+        Assert.Equal(new[] { I.Loja, I.UsuarioDono, I.DonoEntrou, I.ZcSuporte, I.ZcMercadoPago, I.ZcProduto, I.ZcCompraTeste }, De("GERAL", "ZC_CHECKOUT", "ZC_PAGINA"));
+        Assert.Equal(new[] { I.Loja, I.UsuarioDono, I.DonoEntrou, I.ZcSuporte, I.ZcPagina }, De("ZC_PAGINA"));
+        Assert.Equal(deSempre.Length + 4, De("PEDIDOS", "ZC_CHECKOUT").Length);
+    }
+
+    [Fact]
+    public void Item_do_ZippyClick_feito_tambem_vira_evento()
+    {
+        var fatos = Fatos(I.Loja, I.UsuarioDono, I.DonoEntrou, I.ZcMercadoPago);
+        fatos.Modulos = new[] { "ZC_CHECKOUT" };
+        var (_, eventos) = ImplantacaoRegras.Mudancas(fatos, ImplantacaoRegras.Avaliar(fatos, Agora));
+        Assert.Contains(eventos, e => e.Titulo == "Mercado Pago conectado");
+    }
+
+    [Fact]
+    public async Task Loja_so_ZippyClick_recusa_o_pedido_de_teste_do_delivery()
+    {
+        var c = new Cenario();
+        c.Fatos = Fatos(I.Loja, I.UsuarioDono, I.DonoEntrou);
+        c.Fatos.Modulos = new[] { "ZC_CHECKOUT" };
+        var ex = await Assert.ThrowsAsync<AcompanhamentoException>(() => c.Servico.CriarPedidoTesteAsync(c.Estado.Id, null, 7));
+        Assert.Equal("PEDIDO_TESTE_NAO_SE_APLICA", ex.Code);
+    }
+
+    [Fact]
     public void Item_feito_gera_um_evento_so_mesmo_relendo()
     {
         var fatos = Fatos(I.Loja);

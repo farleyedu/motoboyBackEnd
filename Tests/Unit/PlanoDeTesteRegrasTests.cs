@@ -1,3 +1,4 @@
+using APIBack.Model.Gestao;
 using APIBack.Service;
 using Xunit;
 
@@ -38,4 +39,14 @@ public sealed class PlanoDeTesteRegrasTests
     [InlineData("", false)]
     public void So_aceita_modulo_conhecido(string nome, bool conhecido) =>
         Assert.Equal(conhecido, PlanoDeTeste.ModuloConhecido(nome));
+
+    [Fact]
+    public void Loja_so_ZippyClick_testa_os_modulos_dela_e_com_entrega_junto_soma()
+    {
+        var padrao = new[] { "PEDIDOS", "DELIVERY" };
+        Assert.Equal(new[] { "GERAL", "ZC_CHECKOUT" }, ZippyClickModulos.ListaDoTeste(padrao, new[] { "GERAL", "ZC_CHECKOUT" }));
+        Assert.Equal(new[] { "PEDIDOS", "DELIVERY", "ZC_PAGINA" }, ZippyClickModulos.ListaDoTeste(padrao, new[] { "PEDIDOS", "ZC_PAGINA" }));
+        Assert.Equal(padrao, ZippyClickModulos.ListaDoTeste(padrao, new[] { "PEDIDOS" }));
+        Assert.Equal(padrao, ZippyClickModulos.ListaDoTeste(padrao, null));
+    }
 }

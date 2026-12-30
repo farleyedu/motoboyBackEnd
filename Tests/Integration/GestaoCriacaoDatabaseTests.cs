@@ -163,8 +163,110 @@ SELECT count(DISTINCT u.id) || '|' || count(us.*) FROM usuario u JOIN usuario_es
         });
     }
 
+    private static object LojaZippyClick(Guid empresa, string nome, params string[] modulos) => new
+    {
+        empresaId = empresa, nomeFantasia = nome, tipoEstabelecimentoId = "tipo-zippyclick", tipoEstabelecimentoSlug = "zippyclick",
+        tipoEstabelecimentoNome = "ZippyClick", modulosAtivos = modulos, planoTeste = "padrao", whatsapp = new { modo = "proprio_depois" }
+    };
+
+    private static readonly string[] Sete = { "ZC_CHECKOUT", "ZC_PAGINA", "ZC_OFERTAS", "ZC_DIVULGAR", "ZC_ENTREGA", "ZC_ASSINATURAS", "ZC_CHAT" };
+
+    private static async Task<string> Migracao(params string[] caminho) =>
+        await File.ReadAllTextAsync(Path.Combine(new[] { AppContext.BaseDirectory, "Migrations", "Delivery" }.Concat(caminho).ToArray()));
+
+    [DeliveryDatabaseFact]
+    public async Task Loja_ZippyClick_nasce_com_os_sete_e_reabrir_salvar_e_trocar_de_plano_mantem()
+    {
+        await Com(async app =>
+        {
+            await app.CriarEmpresa("Zippy", "Lanchonete");
+            var empresa = await app.Escalar<Guid>("SELECT id FROM empresas");
+            var resposta = await app.Post("/api/gestao/estabelecimentos", LojaZippyClick(empresa, "Cursos", Sete));
+            Assert.True(resposta.StatusCode == HttpStatusCode.Created, await resposta.Content.ReadAsStringAsync());
+            const string DaLoja = " FROM estabelecimentos WHERE nome_fantasia LIKE 'Cursos%'";
+            var id = await app.Escalar<Guid>("SELECT id" + DaLoja);
+            var ativos = await app.Escalar<string[]>("SELECT modulos_ativos::text[]" + DaLoja);
+            Assert.All(Sete, m => Assert.Contains(m, ativos));
+            Assert.DoesNotContain("PEDIDOS", ativos);
+            var teste = await app.Escalar<string[]>("SELECT modulos_teste::text[]" + DaLoja);
+            Assert.All(Sete, m => Assert.Contains(m, teste));
+            Assert.DoesNotContain("PEDIDOS", teste);
+            Assert.Equal(0, await app.Escalar<int>($"SELECT count(*)::int FROM estabelecimento_servico WHERE id_estabelecimento = '{id}'"));
+
+            // Salvar de novo o cadastro e trocar de plano (outro codigo escreve modulos_ativos): os sete continuam.
+            var salvar = await app.Put($"/api/gestao/estabelecimentos/{id}", LojaZippyClick(empresa, "Cursos 2", Sete));
+            Assert.True(salvar.IsSuccessStatusCode, await salvar.Content.ReadAsStringAsync());
+            await app.Executar($"UPDATE estabelecimentos SET modulos_ativos = '{{GERAL,PEDIDOS}}' WHERE id = '{id}'");
+            ativos = await app.Escalar<string[]>("SELECT modulos_ativos::text[]" + DaLoja);
+            Assert.All(Sete, m => Assert.Contains(m, ativos));
+
+            // Loja que ja existia nao ganhou modulo.
+            Assert.DoesNotContain(await app.Escalar<string[]>("SELECT modulos_ativos::text[] FROM estabelecimentos WHERE nome_fantasia = 'Lanchonete'"), m => m.StartsWith("ZC_"));
+        });
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task ZippyClick_sem_checkout_e_sem_pagina_nao_salva_e_explica()
+    {
+        await Com(async app =>
+        {
+            await app.CriarEmpresa("Zippy", "Lanchonete");
+            var empresa = await app.Escalar<Guid>("SELECT id FROM empresas");
+            var resposta = await app.Post("/api/gestao/estabelecimentos", LojaZippyClick(empresa, "Cursos", "ZC_CHAT"));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, resposta.StatusCode);
+            Assert.Contains("Checkout ou P", await resposta.Content.ReadAsStringAsync());
+            Assert.Equal(1, await app.Escalar<int>("SELECT count(*)::int FROM estabelecimentos"));
+        });
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task Desligar_o_checkout_leva_os_dependentes_e_o_ultimo_nao_desliga()
+    {
+        await Com(async app =>
+        {
+            await app.CriarEmpresa("Zippy", "Lanchonete");
+            var empresa = await app.Escalar<Guid>("SELECT id FROM empresas");
+            await app.Post("/api/gestao/estabelecimentos", LojaZippyClick(empresa, "Cursos", Sete));
+            var id = await app.Escalar<Guid>("SELECT id FROM estabelecimentos WHERE nome_fantasia = 'Cursos'");
+            var servico = new ModulosDaLojaService(app.Source, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()));
+            foreach (var (lista, coluna) in new[] { ("teste", "modulos_teste"), ("plano", "modulos_ativos") })
+            {
+                await servico.AlterarAsync(id, "ZC_CHECKOUT", new AlterarModuloRequest { Ligado = false, Lista = lista }, Zippy);
+                var ficou = (await app.Escalar<string[]>($"SELECT {coluna}::text[] FROM estabelecimentos WHERE id = '{id}'")).Where(m => m.StartsWith("ZC_")).OrderBy(m => m);
+                Assert.Equal(new[] { "ZC_CHAT", "ZC_DIVULGAR", "ZC_PAGINA" }, ficou);
+                var ex = await Assert.ThrowsAsync<ModuloDaLojaException>(() =>
+                    servico.AlterarAsync(id, "ZC_PAGINA", new AlterarModuloRequest { Ligado = false, Lista = lista }, Zippy));
+                Assert.Contains("Checkout ou P", ex.Message);
+            }
+        });
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task As_migracoes_do_ZippyClick_repetem_conferem_e_desfazem()
+    {
+        await Com(async app =>
+        {
+            foreach (var arquivo in new[] { "20270112_01_modulos_zippyclick.sql", "20270112_02_tipo_zippyclick.sql" }) await app.Executar(await Migracao(arquivo));
+            var conferir = (await Migracao("20270112_03_zippyclick_verify.sql")).TrimEnd().TrimEnd(';');
+            Assert.Equal("4|t", await app.Escalar<string>("SELECT count(*) || '|' || (bool_and(ok))::text FROM (" + conferir + ") v").ContinueWith(t => t.Result.Replace("true", "t")));
+
+            await app.CriarEmpresa("Zippy", "Lanchonete");
+            var empresa = await app.Escalar<Guid>("SELECT id FROM empresas");
+            await app.Post("/api/gestao/estabelecimentos", LojaZippyClick(empresa, "Cursos", Sete));
+            var antes = await app.Escalar<string>("SELECT modulos_ativos::text FROM estabelecimentos WHERE nome_fantasia = 'Lanchonete'");
+            foreach (var arquivo in new[] { "20270112_02_tipo_zippyclick.down.sql", "20270112_01_modulos_zippyclick.down.sql" }) await app.Executar(await Migracao("rollback", arquivo));
+            Assert.DoesNotContain("ZC_", await app.Escalar<string>("SELECT string_agg(modulos_ativos::text || coalesce(modulos_teste::text, '') || modulos_ligados_gestao::text, '') FROM estabelecimentos"));
+            Assert.Equal(antes, await app.Escalar<string>("SELECT modulos_ativos::text FROM estabelecimentos WHERE nome_fantasia = 'Lanchonete'"));
+            Assert.Equal("false", await app.Escalar<string>("SELECT ativo::text FROM tipo_estabelecimento WHERE slug = 'zippyclick'"));
+        });
+    }
+
     private sealed class App(HttpClient client, NpgsqlDataSource source)
     {
+        public NpgsqlDataSource Source => source;
+
+        public Task<HttpResponseMessage> Put(string url, object corpo) => client.PutAsJsonAsync(url, corpo);
+
         public Task<HttpResponseMessage> Post(string url, object corpo) => client.PostAsJsonAsync(url, corpo);
 
         public async Task<Guid> CriarEmpresa(string nome, string loja)
@@ -291,7 +393,8 @@ CREATE TABLE motoboy_pacotes (id bigserial PRIMARY KEY, estabelecimento_id uuid,
 INSERT INTO pacotes_comerciais VALUES ('turbo','Turbo','{GERAL,PEDIDOS,MAPA,DELIVERY}',3,349,3490,null,null,null,false,3);");
         foreach (var arquivo in new[] { "20261031_01_mercadopago_nucleo.sql", "20261102_60_mercadopago_orders.sql", "20261101_40_assinaturas.sql",
                      "20261104_10_pagamentos_multigateway.sql", "20261210_01_assinatura_regras.sql", "20261213_01_modulos_da_gestao.sql",
-                     "20261215_01_modulos_do_teste.sql", "20261216_01_fases_e_funcoes.sql", "20261219_01_plano_teste_padrao.sql" })
+                     "20261215_01_modulos_do_teste.sql", "20261216_01_fases_e_funcoes.sql", "20261219_01_plano_teste_padrao.sql",
+                     "20270112_01_modulos_zippyclick.sql", "20270112_02_tipo_zippyclick.sql" })
             await connection.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Migrations", "Delivery", arquivo)));
     }
 }

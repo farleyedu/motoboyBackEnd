@@ -99,6 +99,16 @@ namespace APIBack.Model.Gestao
                     case "gestao e inteligencia":
                         modules.Add("INTELIGENCIA");
                         break;
+                    // ZippyClick: o painel usa o proprio codigo do banco.
+                    case "zc_checkout":
+                    case "zc_pagina":
+                    case "zc_ofertas":
+                    case "zc_divulgar":
+                    case "zc_entrega":
+                    case "zc_assinaturas":
+                    case "zc_chat":
+                        modules.Add(NormalizeToken(moduleName).ToUpperInvariant());
+                        break;
                 }
             }
 
@@ -189,6 +199,15 @@ namespace APIBack.Model.Gestao
                     case "inteligencia":
                     case "gestao e inteligencia":
                         modules.Add("Inteligencia");
+                        break;
+                    case "zc_checkout":
+                    case "zc_pagina":
+                    case "zc_ofertas":
+                    case "zc_divulgar":
+                    case "zc_entrega":
+                    case "zc_assinaturas":
+                    case "zc_chat":
+                        modules.Add(NormalizeToken(moduleName).ToUpperInvariant());
                         break;
                 }
             }

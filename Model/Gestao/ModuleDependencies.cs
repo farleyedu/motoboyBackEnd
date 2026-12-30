@@ -26,6 +26,10 @@ namespace APIBack.Model.Gestao
                 ["IMPRESSAO"] = new[] { "PEDIDOS" },
                 ["REMUNERACAO"] = new[] { "DELIVERY" },
                 ["SIMULADOR"] = new[] { "DELIVERY" },
+                // ZippyClick: oferta extra, entrega e assinatura so existem na compra pelo Checkout.
+                ["ZC_OFERTAS"] = new[] { ZippyClickModulos.Checkout },
+                ["ZC_ENTREGA"] = new[] { ZippyClickModulos.Checkout },
+                ["ZC_ASSINATURAS"] = new[] { ZippyClickModulos.Checkout },
             };
 
         /// <summary>Modulos exigidos diretamente por <paramref name="module"/> (vazio se nenhum).</summary>

@@ -72,6 +72,8 @@ SELECT COALESCE(NULLIF(BTRIM(a.quem_decide), ''), NULLIF(BTRIM(o.nome_contato), 
             if (estado.EstabelecimentoId is not { } loja) return fatos;
             var p = new { Loja = loja, estado.Id, Desde = (fatos.Inicio ?? DateTimeOffset.UnixEpoch).UtcDateTime };
 
+            await Tentar(async () => fatos.Modulos = await cx.ExecuteScalarAsync<string[]?>(Cmd(
+                "SELECT " + ModulosVigentes.Sql("e") + "::text[] FROM estabelecimentos e WHERE e.id = @Loja;", p, ct)) ?? Array.Empty<string>());
             fatos.Feitos[I.Loja] = new FatoItem(null, null, await cx.ExecuteScalarAsync<string?>(Cmd(
                 "SELECT nome_fantasia FROM estabelecimentos WHERE id = @Loja;", p, ct)));
 

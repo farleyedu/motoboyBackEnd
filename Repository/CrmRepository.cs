@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using APIBack.Model.Gestao;
 using APIBack.Model.CRM;
 using APIBack.Repository.Interface;
 using APIBack.Service;
@@ -1635,6 +1636,9 @@ SELECT id
             Guid tipoEstabelecimentoId)
         {
             var slug = await GerarSlugDisponivelAsync(connection, transaction, command.NomeEmpresa);
+            // Loja ZippyClick nasce com os modulos dela; as outras, como sempre.
+            var zippyClick = ZippyClickModulos.EhTipo(command.EstabelecimentoTipoSlug);
+            var modulos = zippyClick ? ZippyClickModulos.Todos.Prepend("GERAL").ToArray() : new[] { "GERAL", "WHATSAPP" };
 
             const string sql = @"
 INSERT INTO estabelecimentos (
@@ -1684,7 +1688,7 @@ RETURNING id;";
                 NomeFantasia = command.NomeEmpresa.Trim(),
                 WhatsappE164 = NormalizeNullable(command.Telefone),
                 Email = NormalizeNullable(command.Email),
-                ModulosAtivos = new[] { "GERAL", "WHATSAPP" },
+                ModulosAtivos = modulos,
                 TipoEstabelecimentoId = tipoEstabelecimentoId,
                 Slug = slug
             }, transaction);
@@ -1708,8 +1712,9 @@ UPDATE estabelecimentos e
                 CnpjLoja = cnpjLoja is { Length: 14 } ? cnpjLoja : null
             }, transaction);
 
-            // Loja do fechamento entra com o plano de teste padrao.
-            await PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, id, ModosDoTeste.Padrao, null);
+            // Loja do fechamento entra com o plano de teste padrao (a ZippyClick, com os modulos dela).
+            await PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, id, ModosDoTeste.Padrao, null, modulosDaLoja: modulos);
+            await ZippyClickModulos.FixarAsync(connection, transaction, id, modulos);
             return id;
         }
 

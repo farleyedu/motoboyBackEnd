@@ -107,5 +107,20 @@ namespace APIBack.Tests.Unit
             Assert.Contains(typeof(PrintController).GetCustomAttributes(typeof(RequireModuleAttribute), true),
                 attribute => ((RequireModuleAttribute)attribute).Modulo == "Impressao");
         }
+
+        [Fact]
+        public void Os_modulos_do_ZippyClick_vao_e_voltam_com_o_mesmo_codigo_e_o_checkout_vem_junto()
+        {
+            Assert.Equal(7, ZippyClickModulos.Todos.Count);
+            foreach (var m in ZippyClickModulos.Todos)
+            {
+                // Ida: o proprio codigo e, quando ele exige, o Checkout junto.
+                Assert.Equal(ModuleDependencies.Close(new[] { m }), EstabelecimentoModuleMapper.ToDatabaseModules(new[] { m }, null).Where(x => x.StartsWith("ZC_")).ToHashSet());
+                Assert.Contains(m, EstabelecimentoModuleMapper.ToUiModules("Loja", new[] { m }));
+            }
+            foreach (var m in new[] { "ZC_OFERTAS", "ZC_ENTREGA", "ZC_ASSINATURAS" })
+                Assert.Contains(ZippyClickModulos.Checkout, ModuleDependencies.Close(new[] { m }));
+            Assert.Equal(3, ModuleDependencies.RequiredBy(ZippyClickModulos.Checkout, ZippyClickModulos.Todos).Count());
+        }
     }
 }

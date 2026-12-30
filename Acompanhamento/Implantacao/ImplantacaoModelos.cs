@@ -8,7 +8,8 @@ namespace APIBack.Acompanhamento.Implantacao
     public static class ItensImplantacao
     {
         public const string Loja = "loja", UsuarioDono = "usuario_dono", DonoEntrou = "dono_entrou", Cardapio = "cardapio",
-            AreaEntrega = "area_entrega", Whatsapp = "whatsapp", PedidoTeste = "pedido_teste", Motoboy = "motoboy", Impressora = "impressora";
+            AreaEntrega = "area_entrega", Whatsapp = "whatsapp", PedidoTeste = "pedido_teste", Motoboy = "motoboy", Impressora = "impressora",
+            ZcSuporte = "zc_suporte", ZcMercadoPago = "zc_mercado_pago", ZcProduto = "zc_produto", ZcCompraTeste = "zc_compra_teste", ZcPagina = "zc_pagina";
     }
 
     public static class EstadosItem
@@ -47,6 +48,8 @@ namespace APIBack.Acompanhamento.Implantacao
         public DateTimeOffset? Inicio { get; set; }
         /// <summary>Saida da implantacao depois do inicio (nulo: ainda esta nela).</summary>
         public DateTimeOffset? Fim { get; set; }
+        /// <summary>Modulos que valem para a loja agora: decidem a lista (vazio = a de sempre).</summary>
+        public IReadOnlyCollection<string> Modulos { get; set; } = Array.Empty<string>();
         public Dictionary<string, FatoItem> Feitos { get; set; } = new();
         public Dictionary<string, RegistroItem> Registros { get; set; } = new();
         public DateTimeOffset? UltimoMovimento { get; set; }

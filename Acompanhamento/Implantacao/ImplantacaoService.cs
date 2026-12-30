@@ -227,7 +227,8 @@ namespace APIBack.Acompanhamento.Implantacao
             ExigirImplantacao(estado, "O pedido de teste é feito durante a implantação.");
             var loja = ExigirLoja(estado);
             var implantacao = await MontarAsync(estado, ct);
-            var item = implantacao.Itens.First(i => i.Chave == I.PedidoTeste);
+            var item = implantacao.Itens.FirstOrDefault(i => i.Chave == I.PedidoTeste)
+                ?? throw Recusa("PEDIDO_TESTE_NAO_SE_APLICA", "Esta loja vende só pela internet: o teste dela é uma compra no checkout.");
             var atual = await _store.PedidoTesteAsync(estado.Id, await InicioAsync(estado, ct), ct);
             if (atual?.PedidoId != null) return ImplantacaoRegras.PedidoTeste(atual, repetido: true);
             if (item.Estado == EstadosItem.Travado)

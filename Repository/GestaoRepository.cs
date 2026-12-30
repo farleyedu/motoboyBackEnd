@@ -431,8 +431,14 @@ SELECT slug
             }, transaction);
             var slugPreferencial = string.IsNullOrWhiteSpace(request.Slug) ? slugAtual : request.Slug;
             var slug = await GarantirSlugDisponivelAsync(connection, transaction, slugPreferencial, request.NomeFantasia, estabelecimentoId);
-            var modulos = modulosPlano?.ModulosAtivos ?? EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosAtivos, tipoEstabelecimentoSlug);
+            var pedidos = EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosAtivos, tipoEstabelecimentoSlug);
+            // O plano nao traz os modulos do ZippyClick: os pedidos no cadastro somam.
+            var modulos = modulosPlano?.ModulosAtivos.Union(ZippyClickModulos.So(pedidos)).ToArray() ?? pedidos;
             modulos = await FiltrarModulosConhecidosAsync(connection, transaction, modulos);
+            // So o que ainda nao estava ligado; o que ja estava segue como a Gestao deixou.
+            var zippyClickAntes = await connection.ExecuteScalarAsync<string[]?>(
+                "SELECT modulos_ativos::text[] FROM estabelecimentos WHERE id = @Id;", new { Id = estabelecimentoId }, transaction);
+            var zippyClickNovos = ZippyClickModulos.So(modulos).Except(zippyClickAntes ?? Array.Empty<string>()).ToArray();
             var tipoUnidade = NormalizeTipoUnidade(request.TipoUnidade);
 
             const string sql = @"
@@ -513,6 +519,7 @@ UPDATE estabelecimentos
                 TipoEstabelecimentoId = tipoEstabelecimentoId,
                 Slug = slug
             }, transaction);
+            await ZippyClickModulos.FixarAsync(connection, transaction, estabelecimentoId, zippyClickNovos);
 
             await transaction.CommitAsync();
             _authCache?.InvalidateEstablishment(estabelecimentoId);
@@ -1255,7 +1262,8 @@ RETURNING id;";
                 ?? NormalizeTypeSlug(request.TipoEstabelecimentoSlug, request.TipoEstabelecimentoNome);
             var modulosPlano = await EtapaAsync("pacote_comercial", () => ResolverModulosPlanoAsync(connection, transaction, request.PlanoComercial));
             var slug = await EtapaAsync("slug", () => GarantirSlugDisponivelAsync(connection, transaction, request.Slug, request.NomeFantasia, null));
-            var modulos = modulosPlano?.ModulosAtivos ?? EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosAtivos, tipoEstabelecimentoSlug);
+            var pedidos = EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosAtivos, tipoEstabelecimentoSlug);
+            var modulos = modulosPlano?.ModulosAtivos.Union(ZippyClickModulos.So(pedidos)).ToArray() ?? pedidos;
             modulos = await EtapaAsync("modulos", () => FiltrarModulosConhecidosAsync(connection, transaction, modulos));
             var tipoUnidade = NormalizeTipoUnidade(request.TipoUnidade);
 
@@ -1312,7 +1320,12 @@ RETURNING id;";
             var escolhidos = modoTeste == ModosDoTeste.Personalizado
                 ? EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosTeste, null)
                 : null;
-            var teste = await EtapaAsync("plano_de_teste", () => PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, novoId, modoTeste, escolhidos));
+            var teste = await EtapaAsync("plano_de_teste", () => PlanoDeTeste.AplicarNaCriacaoAsync(connection, transaction, novoId, modoTeste, escolhidos, modulosDaLoja: modulos));
+            await EtapaAsync("modulos_zippyclick", async () =>
+            {
+                await ZippyClickModulos.FixarAsync(connection, transaction, novoId, modulos);
+                return true;
+            });
 
             // Os servicos seguem o que a loja pode usar desde ja: o plano e o teste.
             await EtapaAsync("servicos_padrao", async () =>

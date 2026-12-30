@@ -1385,6 +1385,11 @@ namespace APIBack.Service
                 errors);
             ValidateWabaFields(request, fieldPrefix, errors);
             ValidatePlanoDeTeste(request, fieldPrefix, errors);
+            {
+                var modulos = EstabelecimentoModuleMapper.ToDatabaseModules(request.ModulosAtivos, null);
+                if ((ZippyClickModulos.EhTipo(request.TipoEstabelecimentoSlug) || ZippyClickModulos.Tem(modulos)) && !ZippyClickModulos.TemMinimo(modulos))
+                    AddError(errors, BuildFieldPath(fieldPrefix, "modulosAtivos"), ZippyClickModulos.MensagemMinimo);
+            }
 
             if (externalErrors == null)
             {

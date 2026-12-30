@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using APIBack.Acompanhamento.Fases;
 using APIBack.Model.Enum;
+using APIBack.Model.Gestao;
 using I = APIBack.Acompanhamento.Implantacao.ItensImplantacao;
 
 namespace APIBack.Acompanhamento.Implantacao
@@ -29,10 +30,42 @@ namespace APIBack.Acompanhamento.Implantacao
             new ItemDef(I.Impressora, "Impressora de pedidos", "Impressora ligada", false, Loja, I.Loja),
         };
 
+        /// <summary>O que toda loja tem, venda ela o que vender.</summary>
+        private static readonly string[] DeTodas = { I.Loja, I.UsuarioDono, I.DonoEntrou };
+
+        private static readonly ItemDef Suporte = new(I.ZcSuporte, "Contato de suporte", "Contato de suporte salvo", true, Loja, I.DonoEntrou);
+
+        private static readonly IReadOnlyList<ItemDef> ItensDoCheckout = new[]
+        {
+            Suporte,
+            new ItemDef(I.ZcMercadoPago, "Mercado Pago conectado", "Mercado Pago conectado", true, Loja, I.DonoEntrou),
+            new ItemDef(I.ZcProduto, "Produto publicado, com preço e entrega", "Produto publicado", true, Loja, I.DonoEntrou),
+            new ItemDef(I.ZcCompraTeste, "Compra de teste do começo ao fim", "Compra de teste feita", true, Loja, I.ZcMercadoPago, I.ZcProduto),
+        };
+
+        private static readonly IReadOnlyList<ItemDef> ItensDaPagina = new[]
+        {
+            Suporte,
+            new ItemDef(I.ZcPagina, "Página de vendas publicada", "Página de vendas publicada", true, Loja, I.DonoEntrou),
+        };
+
+        /// <summary>
+        /// A lista da loja conforme os modulos dela: sem ZippyClick, a de sempre; so ZippyClick, a da venda pela internet; com entrega ou
+        /// restaurante junto, as duas.
+        /// </summary>
+        public static IReadOnlyList<ItemDef> ItensDe(IReadOnlyCollection<string> modulos)
+        {
+            if (!ZippyClickModulos.Tem(modulos)) return Itens;
+            var daInternet = modulos.Contains(ZippyClickModulos.Checkout, StringComparer.OrdinalIgnoreCase) ? ItensDoCheckout : ItensDaPagina;
+            var comuns = ZippyClickModulos.SoZippyClick(modulos) ? Itens.Where(i => DeTodas.Contains(i.Chave)) : Itens;
+            return comuns.Concat(daInternet).ToList();
+        }
+
         public static IReadOnlyList<ItemImplantacaoDto> Avaliar(FatosImplantacao fatos, DateTimeOffset agora)
         {
-            var itens = new List<ItemImplantacaoDto>(Itens.Count);
-            foreach (var def in Itens)
+            var lista = ItensDe(fatos.Modulos);
+            var itens = new List<ItemImplantacaoDto>(lista.Count);
+            foreach (var def in lista)
             {
                 fatos.Registros.TryGetValue(def.Chave, out var registro);
                 var faltam = def.DependeDe.Where(d => !fatos.Feitos.ContainsKey(d)).ToList();
@@ -59,6 +92,11 @@ namespace APIBack.Acompanhamento.Implantacao
             [I.Cardapio] = APIBack.Service.ProntidaoRegras.ProdutoVendavel,
             [I.AreaEntrega] = APIBack.Service.ProntidaoRegras.RaioEntrega,
             [I.Whatsapp] = APIBack.Service.ProntidaoRegras.WhatsappRecebendo,
+            [I.ZcSuporte] = APIBack.Service.ProntidaoRegras.ZcSuporte,
+            [I.ZcMercadoPago] = APIBack.Service.ProntidaoRegras.ZcMercadoPago,
+            [I.ZcProduto] = APIBack.Service.ProntidaoRegras.ZcProduto,
+            [I.ZcCompraTeste] = APIBack.Service.ProntidaoRegras.ZcCompraTeste,
+            [I.ZcPagina] = APIBack.Service.ProntidaoRegras.ZcPagina,
         };
 
         /// <summary>
@@ -91,6 +129,7 @@ namespace APIBack.Acompanhamento.Implantacao
         {
             var registros = new List<RegistroItem>();
             var eventos = new List<EventoNovo>();
+            var lista = ItensDe(fatos.Modulos);
             var ciclo = (fatos.Inicio ?? DateTimeOffset.UnixEpoch).UtcDateTime.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
             foreach (var item in itens)
             {
@@ -99,7 +138,7 @@ namespace APIBack.Acompanhamento.Implantacao
                 if (atual == novo || (atual == null && item.Estado == EstadosItem.Travado)) continue;
                 registros.Add(novo);
                 if (item.Estado != EstadosItem.Feito || atual?.FeitoEm != null) continue;
-                var def = Itens.First(d => d.Chave == item.Chave);
+                var def = lista.First(d => d.Chave == item.Chave);
                 eventos.Add(new EventoNovo(GruposHistorico.Implantacao, def.TituloFeito, item.Resultado, item.FeitoPorUsuarioId, item.FeitoEm!.Value,
                     $"item:{item.Chave}:{ciclo}"));
             }

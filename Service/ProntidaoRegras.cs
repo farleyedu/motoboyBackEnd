@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using APIBack.Model.Gestao;
 
 namespace APIBack.Service
 {
@@ -43,6 +44,9 @@ namespace APIBack.Service
         public IReadOnlyCollection<string> Modulos { get; set; } = Array.Empty<string>();
         /// <summary>A loja vende produtos digitais (ZippyClick).</summary>
         public bool VendeProdutosDigitais { get; set; }
+        /// <summary>A loja tem conta Mercado Pago conectada. Nulo = nao deu para saber. So e lido para loja com modulo ZippyClick.</summary>
+        public bool? MercadoPagoConectado { get; set; }
+        public FatosZippyClick ZippyClick { get; set; } = new();
         public int ResponsaveisAtivos { get; set; }
         public int ResponsaveisComSenha { get; set; }
         public string? Logradouro { get; set; }
@@ -109,12 +113,17 @@ namespace APIBack.Service
         public const string CardapioWeb = "cardapioweb_publicado";
         public const string WhatsappRecebendo = "whatsapp_recebendo";
         public const string Infra = "infra";
+        public const string ZcSuporte = "zc_suporte";
+        public const string ZcMercadoPago = "zc_mercado_pago";
+        public const string ZcProduto = "zc_produto";
+        public const string ZcCompraTeste = "zc_compra_teste";
+        public const string ZcPagina = "zc_pagina";
 
         /// <summary>Itens obrigatorios para "Comecar a operar" (os de infra sao sempre obrigatorios).</summary>
         public static readonly IReadOnlySet<string> Bloqueantes = new HashSet<string>(StringComparer.Ordinal)
         {
             TipoEstabelecimento, GerenteSenha, Endereco, Coordenada, HorarioSemanal, RaioEntrega, ProdutoVendavel,
-            CardapioWeb, WhatsappRecebendo, Infra
+            CardapioWeb, WhatsappRecebendo, Infra, ZcSuporte, ZcMercadoPago, ZcProduto, ZcCompraTeste, ZcPagina
         };
 
         public const string Ok = "ok";
@@ -127,7 +136,7 @@ namespace APIBack.Service
 
         /// <summary>So vende pela internet: endereco, mapa e horario nao fazem sentido para ela. Com pedido, mesa, cardapio ou entrega, volta a exigir tudo.</summary>
         public static bool SoProdutosDigitais(ProntidaoDados d) =>
-            d.VendeProdutosDigitais && !new[] { "PEDIDOS", "DELIVERY", "MESAS", "CARDAPIO", "CARDAPIOWEB", "IFOOD" }.Any(m => TemModulo(d, m));
+            (d.VendeProdutosDigitais || ZippyClickModulos.Tem(d.Modulos)) && !ZippyClickModulos.TemOperacao(d.Modulos);
 
         public static bool Preenchido(string? valor) => !string.IsNullOrWhiteSpace(valor);
 
@@ -169,6 +178,8 @@ namespace APIBack.Service
             var temWhatsapp = TemModulo(d, "WHATSAPP");
             var semPedidoOnline = cardapioWeb && d.NumeroNoCardapio == false;
             var soDigital = SoProdutosDigitais(d);
+            var zippyClick = ZippyClickModulos.Tem(d.Modulos);
+            var soZippyClick = zippyClick && soDigital;
             var whatsappRecebendo = !semPedidoOnline && WhatsappEstaRecebendo(d.Canais);
 
             // ---- Obrigatorios ----
@@ -220,6 +231,8 @@ namespace APIBack.Service
                 temWhatsapp ? QuemResolve.Loja : QuemResolve.Zippy, temWhatsapp ? CorrecaoDto.Config("atendimento", "numeros") : new CorrecaoDto(),
                 naoSeAplica: !(cardapioWeb || temWhatsapp), bloqueia: cardapioWeb);
 
+            if (zippyClick) AddZippyClick(itens, d);
+
             // ---- Infraestrutura ----
             AddInfra(itens, d, cardapioWeb || TemModulo(d, "WHATSAPP"), visaoGestao);
 
@@ -257,10 +270,12 @@ namespace APIBack.Service
                 "Envie a logo e escolha as cores em Configurações > Negócio.", QuemResolve.Loja, CorrecaoDto.Config("negocio"));
             Add(itens, "contato", "negocio", "Telefone e e-mail", Preenchido(d.Telefone) && Preenchido(d.Email),
                 "O telefone e o e-mail da loja estão preenchidos.", "Falta o telefone ou o e-mail da loja.",
-                "Preencha o telefone e o e-mail em Configurações > Negócio.", QuemResolve.Loja, CorrecaoDto.Config("negocio"));
-            Add(itens, "cnpj", "negocio", "CNPJ", Preenchido(d.Cnpj),
-                "O CNPJ da loja está cadastrado.", "O CNPJ da loja ainda não foi cadastrado.",
-                "O CNPJ é cadastrado pela Zippy: envie o número para a equipe.", QuemResolve.Zippy, new CorrecaoDto());
+                "Preencha o telefone e o e-mail em Configurações > Negócio.", QuemResolve.Loja, CorrecaoDto.Config("negocio"),
+                naoSeAplica: soZippyClick);
+            var documento = soZippyClick ? "CNPJ ou CPF" : "CNPJ";
+            Add(itens, "cnpj", "negocio", documento, Preenchido(d.Cnpj),
+                $"O {documento} da loja está cadastrado.", $"O {documento} da loja ainda não foi cadastrado.",
+                $"O {documento} é cadastrado pela Zippy: envie o número para a equipe.", QuemResolve.Zippy, new CorrecaoDto());
             Add(itens, "ifood", "integracoes", "iFood conectado", d.IfoodAutorizado,
                 "A loja está conectada ao iFood.", "A conexão com o iFood ainda não foi autorizada.",
                 "Autorize a conexão com o iFood em Configurações > iFood.", QuemResolve.Loja, CorrecaoDto.Config("ifood"),
@@ -271,7 +286,7 @@ namespace APIBack.Service
                 naoSeAplica: !TemModulo(d, "IMPRESSAO"));
             Add(itens, "equipe", "equipe", "Atendentes", d.Atendentes > 0,
                 "A loja tem atendentes cadastrados.", "A loja ainda não tem atendentes.",
-                "Convide os atendentes em Configurações > Equipe.", QuemResolve.Loja, CorrecaoDto.Config("equipe"));
+                "Convide os atendentes em Configurações > Equipe.", QuemResolve.Loja, CorrecaoDto.Config("equipe"), naoSeAplica: soZippyClick);
             Add(itens, "motoboys", "delivery", "Motoboys vinculados", d.MotoboysVinculados > 0,
                 "A loja tem motoboys vinculados.", "Nenhum motoboy está vinculado à loja.",
                 "Vincule os motoboys em Configurações > Equipe.", QuemResolve.Loja, CorrecaoDto.Config("equipe"),
@@ -330,6 +345,12 @@ namespace APIBack.Service
                 [ProdutoVendavel] = new[] { ("Cardapio", "criar"), ("Cardapio", "editar") },
                 [CardapioWeb] = new[] { ("CardapioWeb", "publicar") },
                 [WhatsappRecebendo] = new[] { ("WhatsApp", "configurar") },
+                [ZcSuporte] = new[] { ("Configuracoes", "editar") },
+                [ZcMercadoPago] = new[] { ("Configuracoes", "editar") },
+                [ZcProduto] = new[] { ("Configuracoes", "editar") },
+                [ZcCompraTeste] = new[] { ("Configuracoes", "editar") },
+                [ZcPagina] = new[] { ("Configuracoes", "editar") },
+                ["zc_pixel"] = new[] { ("Configuracoes", "editar") },
                 ["taxa_entrega"] = new[] { ("Delivery", "configurar") },
                 ["tempo_preparo"] = new[] { ("Delivery", "configurar") },
                 ["pedido_minimo"] = new[] { ("Delivery", "configurar") },
@@ -373,6 +394,46 @@ namespace APIBack.Service
             itens.Add(new ProntidaoItemDto(codigo, grupo, titulo, status, obrigatorio && !naoSeAplica,
                 ok ? mensagemOk : mensagemPendente, ok || naoSeAplica ? string.Empty : comoResolver, quem, correcao));
         }
+
+        public const string AindaNaoConfere = "Ainda não dá para conferir.";
+
+        /// <summary>Venda pela internet: segue o que esta ligado. Com entrega ou restaurante junto, soma as duas listas.</summary>
+        private static void AddZippyClick(List<ProntidaoItemDto> itens, ProntidaoDados d)
+        {
+            var checkout = TemModulo(d, ZippyClickModulos.Checkout);
+            var produtos = CorrecaoDto.Pagina("/apps/produtos");
+
+            Add(itens, ZcSuporte, "zippyclick", "Contato de suporte", Preenchido(d.Telefone) || Preenchido(d.Email),
+                "O cliente tem um contato para pedir ajuda.", "Falta um telefone ou e-mail para o cliente pedir ajuda.",
+                "Preencha o telefone ou o e-mail em Configurações > Negócio.", QuemResolve.Loja, CorrecaoDto.Config("negocio"));
+            AddConferido(itens, ZcMercadoPago, "Mercado Pago conectado", d.MercadoPagoConectado,
+                "O Mercado Pago está conectado: a loja já pode receber.", "Conecte o Mercado Pago para receber as vendas.",
+                "Conecte a conta em Configurações > Integrações.", CorrecaoDto.Config("integracoes"), naoSeAplica: !checkout);
+            AddConferido(itens, ZcProduto, "Produto publicado", d.ZippyClick.ProdutoPublicado,
+                "Há um produto publicado, com preço e entrega.", "Publique um produto com preço e entrega definidos.",
+                "Em Produtos, complete o preço e a entrega e publique.", produtos, naoSeAplica: !checkout);
+            AddConferido(itens, ZcCompraTeste, "Compra de teste", d.ZippyClick.CompraDeTeste,
+                "Uma compra de teste foi feita até o fim.", "Faça uma compra de teste antes de divulgar.",
+                "Abra o seu checkout e faça uma compra até receber o produto.", produtos, naoSeAplica: !checkout);
+            AddConferido(itens, ZcPagina, "Página publicada", d.ZippyClick.PaginaPublicada,
+                "A página de vendas está publicada.", "Publique a sua página de vendas.",
+                "Em Página de vendas, revise e publique.", produtos, naoSeAplica: checkout);
+
+            AddConferido(itens, "zc_pixel", "Pixel da Meta", d.ZippyClick.PixelLigado,
+                "O pixel está ligado.", "Sem o pixel, os anúncios não sabem quem comprou.",
+                "Informe o pixel na aba Integrações do ZippyClick.", produtos, bloqueia: false);
+            Add(itens, "zc_whatsapp", "zippyclick", "WhatsApp da loja", WhatsappEstaRecebendo(d.Canais),
+                "O WhatsApp da loja está recebendo mensagens.", "A loja ainda não tem WhatsApp conectado.",
+                "Se quiser atender por WhatsApp, peça à Zippy para ligar o Atendimento.", QuemResolve.Zippy, new CorrecaoDto(),
+                naoSeAplica: TemModulo(d, "WHATSAPP"));
+        }
+
+        /// <summary>Item que depende de um fato que pode ainda nao ter leitura: nulo aparece como nao conferido, nunca como feito.</summary>
+        private static void AddConferido(List<ProntidaoItemDto> itens, string codigo, string titulo, bool? fato, string mensagemOk,
+            string mensagemPendente, string comoResolver, CorrecaoDto correcao, bool naoSeAplica = false, bool? bloqueia = null) =>
+            Add(itens, codigo, "zippyclick", titulo, fato == true, mensagemOk, fato == null ? AindaNaoConfere : mensagemPendente,
+                fato == null ? "A Zippy ainda está preparando esta conferência." : comoResolver,
+                fato == null ? QuemResolve.Zippy : QuemResolve.Loja, fato == null ? new CorrecaoDto() : correcao, naoSeAplica, bloqueia);
 
         private static void AddInfra(List<ProntidaoItemDto> itens, ProntidaoDados d, bool usaWhatsapp, bool visaoGestao)
         {

@@ -376,6 +376,65 @@ namespace APIBack.Tests.Unit
             Assert.All(codigos, c => { Assert.Equal("pendente", Item(comEntrega, c).Status); Assert.Equal("pendente", Item(outra, c).Status); });
         }
 
+        /// <summary>Loja recem-criada so com ZippyClick: sem nada de restaurante e com o contato de suporte salvo.</summary>
+        private static ProntidaoDados SoZippyClick(params string[] modulos) => Pronta(d =>
+        {
+            d.Modulos = modulos;
+            d.Logradouro = null; d.Cep = null; d.Latitude = null; d.Longitude = null; d.DiasAbertos = 0;
+            d.RaioEntregaKm = null; d.ProdutosVendaveis = 0; d.ProdutosTotal = 0; d.Categorias = 0;
+            d.CardapioWebConfigurado = false; d.CardapioWebPublicado = false; d.Canais = Array.Empty<CanalEstadoLeitura>();
+            d.ImpressaoOnline = false; d.MotoboysVinculados = 0; d.InfraMapsApiKey = false; d.Atendentes = 0;
+        });
+
+        private static string[] Travando(ProntidaoDados d) =>
+            ProntidaoRegras.Avaliar(d, false, Agora).Itens.Where(i => i.Bloqueia && i.Status == "pendente").Select(i => i.Codigo).OrderBy(x => x).ToArray();
+
+        [Fact]
+        public void ZippyClick_nao_trava_por_nada_de_restaurante_e_o_que_nao_da_para_conferir_nunca_vale_como_feito()
+        {
+            var d = SoZippyClick(APIBack.Model.Gestao.ZippyClickModulos.Todos.ToArray());
+            Assert.Equal(new[] { ProntidaoRegras.ZcCompraTeste, ProntidaoRegras.ZcMercadoPago, ProntidaoRegras.ZcProduto }.OrderBy(x => x), Travando(d));
+            var p = ProntidaoRegras.Avaliar(d, false, Agora);
+            Assert.False(p.PodeComecarAOperar);
+            Assert.Equal(ProntidaoRegras.AindaNaoConfere, Item(p, ProntidaoRegras.ZcCompraTeste).Mensagem);
+            Assert.Equal("nao_se_aplica", Item(p, ProntidaoRegras.ZcPagina).Status);
+
+            d.MercadoPagoConectado = true;
+            d.ZippyClick = new FatosZippyClick(ProdutoPublicado: true, CompraDeTeste: true);
+            Assert.Empty(Travando(d));
+            Assert.True(ProntidaoRegras.Avaliar(d, false, Agora).PodeComecarAOperar);
+
+            d.Telefone = null; d.Email = null;
+            Assert.Equal(new[] { ProntidaoRegras.ZcSuporte }, Travando(d));
+        }
+
+        [Fact]
+        public void So_pagina_nao_pede_mercado_pago_nem_compra_de_teste()
+        {
+            var d = SoZippyClick("ZC_PAGINA");
+            Assert.Equal(new[] { ProntidaoRegras.ZcPagina }, Travando(d));
+            d.ZippyClick = new FatosZippyClick(PaginaPublicada: true);
+            Assert.Empty(Travando(d));
+        }
+
+        [Fact]
+        public void ZippyClick_com_delivery_segue_as_duas_listas()
+        {
+            var d = SoZippyClick("PEDIDOS", "DELIVERY", "CARDAPIO", "CARDAPIOWEB", "ZC_CHECKOUT");
+            var travando = Travando(d);
+            Assert.Contains(ProntidaoRegras.Endereco, travando);
+            Assert.Contains(ProntidaoRegras.HorarioSemanal, travando);
+            Assert.Contains(ProntidaoRegras.RaioEntrega, travando);
+            Assert.Contains(ProntidaoRegras.ZcMercadoPago, travando);
+        }
+
+        [Fact]
+        public void Loja_sem_modulo_do_ZippyClick_nao_ganha_item_novo()
+        {
+            foreach (var d in new[] { Pronta(), Pronta(x => { x.VendeProdutosDigitais = true; x.Modulos = Array.Empty<string>(); }) })
+                Assert.DoesNotContain(ProntidaoRegras.Avaliar(d, false, Agora).Itens, i => i.Codigo.StartsWith("zc_"));
+        }
+
         [Fact]
         public void Severidades_ficam_numa_classe_so()
         {

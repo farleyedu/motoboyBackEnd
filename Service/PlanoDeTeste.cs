@@ -60,10 +60,11 @@ public static class PlanoDeTeste
 
     /// <summary>
     /// Grava na loja recem-criada a escolha do cadastro, na mesma transacao. Devolve a lista do teste gravada (vazia em "nenhum").
+    /// <paramref name="modulosDaLoja"/>: os do plano; a loja ZippyClick testa os modulos dela, nao os de restaurante.
     /// Sem a migracao, o cadastro padrao segue como antes e as outras escolhas sao recusadas.
     /// </summary>
     public static async Task<string[]> AplicarNaCriacaoAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid loja, string modo,
-        string[]? escolhidos, CancellationToken ct = default)
+        string[]? escolhidos, CancellationToken ct = default, IReadOnlyCollection<string>? modulosDaLoja = null)
     {
         var padrao = await LerAsync(cx, tx, ct);
         if (padrao == null)
@@ -81,7 +82,8 @@ UPDATE estabelecimentos SET plano_teste_uso = 'sem', modulos_teste_confirmado_em
             return Array.Empty<string>();
         }
 
-        var teste = Completar(modo == ModosDoTeste.Personalizado ? escolhidos ?? Array.Empty<string>() : padrao);
+        var teste = Completar(modo == ModosDoTeste.Personalizado ? (escolhidos ?? Array.Empty<string>()).Union(ZippyClickModulos.So(modulosDaLoja))
+            : ZippyClickModulos.ListaDoTeste(padrao, modulosDaLoja));
         // A confirmacao deixou de ser um passo: a loja ja nasce com os modulos escolhidos.
         await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE estabelecimentos

@@ -56,6 +56,19 @@ namespace APIBack.Service
             }
         }
 
+        /// <summary>Pergunta a outro servico; sem ele, ou se ele falhar, fica "nao deu para saber".</summary>
+        private async Task<TValor?> SeDer<TServico, TValor>(Func<TServico, Task<TValor?>> ler) where TServico : class
+        {
+            try
+            {
+                return _servicos?.GetService(typeof(TServico)) is TServico servico ? await ler(servico) : default;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return default;
+            }
+        }
+
         /// <summary>A mesma pergunta que o cardapio publico faz (P44). Nulo = nao deu para saber.</summary>
         private async Task<bool?> NumeroNoCardapioAsync(Guid loja)
         {
@@ -201,6 +214,11 @@ SELECT COALESCE(publicado, FALSE) AS Publicado, nome_publico AS NomePublico FROM
             dados.Canais = await LerCanaisAsync(c, tx, id, ct);
             dados.PagamentoOnline = await PagamentoOnlineAsync(id, ct);
             dados.NumeroNoCardapio = await NumeroNoCardapioAsync(id);
+            if (APIBack.Model.Gestao.ZippyClickModulos.Tem(dados.Modulos))
+            {
+                dados.MercadoPagoConectado = await SeDer<APIBack.Payments.Conexao.IMercadoPagoConexaoLojaService, bool?>(async s => (await s.EstadoAsync(id, ct)).Conectada);
+                dados.ZippyClick = await SeDer<IFatosZippyClickLeitor, FatosZippyClick>(s => s.LerAsync(id, ct)!) ?? new FatosZippyClick();
+            }
 
             dados.IfoodAutorizado = await Contar(c, tx, ct,
                 "SELECT COUNT(*)::int FROM ifood_connections WHERE estabelecimento_id = @Id AND status = 'authorized';", id) > 0;

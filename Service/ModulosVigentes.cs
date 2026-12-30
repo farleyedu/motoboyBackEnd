@@ -7,7 +7,8 @@ namespace APIBack.Service;
 /// UNICO lugar que decide quais modulos e funcoes valem para a loja agora. A loja tem duas listas: a do teste
 /// (<c>modulos_teste</c>) e a do plano (<c>modulos_ativos</c>). <c>plano_teste_uso</c> diz qual vale: NULL segue a fase
 /// (implantacao e teste usam a do teste), 'sem' usa sempre a do plano e 'fixo' usa a do teste ate a Gestao tirar.
-/// Loja nova nasce com a lista do plano de teste (<see cref="PlanoDeTeste"/>); sem lista gravada (lojas antigas), o teste libera tudo.
+/// Loja nova nasce com a lista do plano de teste (<see cref="PlanoDeTeste"/>); sem lista gravada (lojas antigas), o teste libera tudo,
+/// menos o ZippyClick, que so vale quando ligado de proposito.
 /// A operacao (pedidos, delivery) segue travada ate comecar a operar (SituacaoComercialRules.OperacaoExigeInicio).
 /// </summary>
 public static class ModulosVigentes
@@ -36,7 +37,7 @@ public static class ModulosVigentes
  THEN COALESCE(CASE WHEN jsonb_typeof(to_jsonb({alias}) -> 'modulos_teste') = 'array'
                     THEN ARRAY(SELECT jsonb_array_elements_text(to_jsonb({alias}) -> 'modulos_teste'))::modulo_enum[] END,
                ARRAY(SELECT m FROM unnest(enum_range(NULL::modulo_enum)) AS m
-                     WHERE m::text NOT IN ('EMPRESAS', 'ESTABELECIMENTO', 'USUARIOS')))
+                     WHERE m::text NOT IN ('EMPRESAS', 'ESTABELECIMENTO', 'USUARIOS') AND left(m::text, 3) <> 'ZC_'))
  ELSE {alias}.modulos_ativos END)";
     }
 
@@ -52,7 +53,7 @@ public static class ModulosVigentes
     /// <summary>Condicao SQL: o modulo (valor do banco, ex.: IFOOD) esta valendo para a loja.</summary>
     public static string Tem(string alias, string modulo)
     {
-        if (string.IsNullOrWhiteSpace(modulo) || !modulo.All(c => char.IsAsciiLetterUpper(c)))
+        if (string.IsNullOrWhiteSpace(modulo) || !modulo.All(c => char.IsAsciiLetterUpper(c) || c == '_'))
             throw new ArgumentException("Modulo invalido.", nameof(modulo));
 
         return $"COALESCE('{modulo}'::modulo_enum = ANY ({Sql(alias)}), FALSE)";
