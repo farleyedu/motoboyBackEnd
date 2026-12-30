@@ -193,6 +193,8 @@ public class ProdutosDigitaisTests
         Assert.Equal(("https://apps.teste/api/loja/estado", ProdutosDigitaisService.SenhaDaLoja(Chave, Outra)), (f.Chamadas[1].Url, f.Chamadas[1].Senha));
         Assert.Equal("https://apps.teste/api/loja/produto/salvar", f.Chamadas[2].Url);
         Assert.NotEqual(ProdutosDigitaisService.SenhaDaLoja(Chave, Loja), ProdutosDigitaisService.SenhaDaLoja(Chave, Outra));
+        // As previas e as fotos dela abrem do mesmo servidor dos produtos.
+        Assert.Equal("https://apps.teste/gestor", s.GestorUrl(Outra));
         Assert.False(s.Vende(Outra));
         Assert.True(await s.AtendeAsync(Outra, default));
         Assert.False(await s.EmPreparoAsync(Outra, default));

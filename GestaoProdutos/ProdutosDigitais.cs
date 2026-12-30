@@ -15,7 +15,7 @@ namespace APIBack.GestaoProdutos
 
     public interface IProdutosDigitaisService
     {
-        /// <summary>Endereco do Gestor antigo, para o que continua la (conectar a conta que recebe). Null = nao configurado.</summary>
+        /// <summary>Endereco do servidor dos produtos desta loja: as previas e as fotos do painel abrem dele. Null = nao configurado.</summary>
         string? GestorUrl(Guid loja);
         /// <summary>Ha um sistema de produtos cadastrado para esta loja.</summary>
         bool Vende(Guid loja);
@@ -66,7 +66,7 @@ namespace APIBack.GestaoProdutos
         public static readonly IReadOnlySet<string> Tipos = new HashSet<string>(StringComparer.Ordinal) { "application/pdf", "image/jpeg", "image/png", "image/webp" };
 
         private AppSistema? Sistema(Guid loja) => apps.Value.Ligados.FirstOrDefault(s => s.IdEstabelecimento == loja);
-        public string? GestorUrl(Guid loja) => Sistema(loja)?.RetornoUrl;
+        public string? GestorUrl(Guid loja) => (Sistema(loja) ?? apps.Value.DasLojas)?.RetornoUrl;
         public bool Vende(Guid loja) => Sistema(loja) != null;
 
         public static string Senha(string chave) => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(chave), Encoding.UTF8.GetBytes("gestor-v1"))).ToLowerInvariant();
