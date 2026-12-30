@@ -269,7 +269,7 @@ CREATE TABLE clientes (id uuid PRIMARY KEY);
 CREATE TABLE cardapio_pedido_publico (id uuid PRIMARY KEY, id_estabelecimento uuid, status_pagamento text, updated_at timestamptz);
 CREATE TABLE cardapio_web_config (id_estabelecimento uuid PRIMARY KEY, nome_publico text);
 CREATE TABLE delivery_tracking_schema_versions (version text PRIMARY KEY);
-CREATE TABLE usuario (id int PRIMARY KEY, nome text);
+CREATE TABLE usuario (id int PRIMARY KEY, nome text, email text);
 CREATE TABLE estabelecimento_situacao_log (id bigserial PRIMARY KEY, estabelecimento_id uuid, acao text, situacao_antes text, situacao_depois text, motivo text,
   usuario_id int, detalhes jsonb, criado_em timestamptz DEFAULT NOW());
 CREATE TABLE pacotes_comerciais (chave text PRIMARY KEY, nome text, modulos_ativos modulo_enum[], motoboys_base int, preco numeric(10,2), preco_anual numeric(10,2),

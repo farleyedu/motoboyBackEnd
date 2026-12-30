@@ -148,7 +148,7 @@ namespace APIBack.AtendimentoZippy
             if (conversa.Estado != EstadoZippy.Robo || !cfg.Ligado)
             {
                 if (RegrasZippy.PediuSair(texto)) await _repo.EncerrarAsync(conversa.Id, Agora, ct);
-                else await _repo.AvisarAsync(conversa.Id, "Mensagem sem resposta", ct);
+                else await _repo.AvisarAsync(conversa.Id, RegrasZippy.OrigemDoTexto(texto) == OrigemZippy.Assinou ? RegrasZippy.AvisoAssinou : "Mensagem sem resposta", ct);
                 return;
             }
 

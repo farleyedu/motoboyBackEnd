@@ -79,6 +79,25 @@ CREATE TABLE crm_oportunidade_historico (id_oportunidade uuid, id_usuario int, a
             Assert.Null(await repo.AbertaAsync(canal, nova.TelefoneChave));
             Assert.Equal(EstadoZippy.Encerrada, (await repo.ObterAsync(aberta.Id))!.Estado);
 
+            foreach (var (texto, origem) in new[]
+            {
+                ("Oi! Vim da página do Zippy Delivery e quero começar os 15 dias grátis. #ZIP", OrigemZippy.Pagina),
+                ("Oi! Vim da página do Zippy Delivery e quero saber mais. #ZIP", OrigemZippy.Pagina),
+                ("Oi! Vim do checkout do Zippy Delivery e quero começar os 15 dias grátis pelo WhatsApp. #ZIP", OrigemZippy.Checkout),
+                ("Oi! Acabei de assinar o Zippy Delivery no checkout e quero receber meu acesso. #ZIP", OrigemZippy.Assinou),
+                ("Oi! Vim do Instagram e quero conhecer a ZippyGo. #ZIP", OrigemZippy.Instagram)
+            })
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new { text = new { body = texto } }));
+                var c = await repo.AbrirAsync(new ConversaZippy { Id = Guid.NewGuid(), CanalId = canal, TelefoneChave = nova.TelefoneChave, TelefoneE164 = nova.TelefoneE164,
+                    Origem = RegrasZippy.Origem(json.RootElement).Origem, CriadoEm = DateTime.UtcNow, UltimaMensagemEm = DateTime.UtcNow });
+                RegrasZippy.Aplicar(c, RegrasZippy.Decidir(new ConfigZippy(), c.Etapa, null, null, texto, () => null), DateTime.UtcNow);
+                Assert.True(await repo.PassoDoRoboAsync(c));
+                var gravada = (await repo.ObterAsync(c.Id))!;
+                Assert.Equal((origem, origem == OrigemZippy.Assinou ? EstadoZippy.Humano : EstadoZippy.Robo), (gravada.Origem, gravada.Estado));
+                await repo.EncerrarAsync(c.Id, DateTime.UtcNow);
+            }
+
             const string msg = "INSERT INTO gestao_mensagem VALUES (@Id, @Direcao, @canal, @Chave, 'oi', 'enviado', @Autor, NOW())";
             await cx.ExecuteAsync(msg, new { Id = Guid.NewGuid(), Direcao = "saida", canal, Chave = nova.TelefoneChave, Autor = (int?)null });
             Assert.False(await repo.PessoaRespondeuAsync(canal, nova.TelefoneChave, aberta.CriadoEm.AddMinutes(-1)));

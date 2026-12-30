@@ -22,6 +22,12 @@ namespace APIBack.AtendimentoZippy
             Fim = "fim", Assumida = "assumida";
     }
 
+    /// <summary>De onde veio quem usou o #ZIP. O comeco da mensagem pronta diz; sem nenhum deles, e o link do Instagram.</summary>
+    public static class OrigemZippy
+    {
+        public const string Instagram = "Link do Instagram (#ZIP)", Pagina = "Página Zippy Delivery", Checkout = "Checkout Zippy Delivery", Assinou = "Assinou no checkout";
+    }
+
     public static class Intencao
     {
         public const string Preco = "preco", ComoFunciona = "como_funciona", Whatsapp = "whatsapp", Motoboy = "motoboy", QueroVer = "quero_ver",
@@ -54,7 +60,8 @@ namespace APIBack.AtendimentoZippy
         public const string Saudacao = "saudacao", Preco = "preco", ComoFunciona = "como_funciona", Whatsapp = "whatsapp", Motoboy = "motoboy",
             QueroVer = "quero_ver", Bairro = "bairro", Demonstracao = "demonstracao", Robo = "robo", Chamar = "chamar", Fora = "fora",
             Sair = "sair", Arquivo = "arquivo",
-            ComentarioPublico = "comentario_publico", ComentarioDirect = "comentario_direct", Continuar = "continuar";
+            ComentarioPublico = "comentario_publico", ComentarioDirect = "comentario_direct", Continuar = "continuar",
+            QueroTestar = "quero_testar", Assinou = "assinou";
 
         public static readonly IReadOnlyDictionary<string, string> Padrao = new Dictionary<string, string>
         {
@@ -76,6 +83,8 @@ namespace APIBack.AtendimentoZippy
             [ComentarioPublico] = "Te chamei no Direct! 🧡",
             [ComentarioDirect] = "Oi! Aqui é o Farley, da Zippy 🙂 Vi que você comentou ZIP no nosso post.\n\nA Zippy é um sistema pra quem tem delivery. Quer que eu te mostre funcionando?",
             [Continuar] = "Se preferir continuar no WhatsApp, é só tocar no link e enviar a mensagem do jeito que está, sem apagar o #ZIP:\n{link}",
+            [QueroTestar] = "Oi, {nome}! Aqui é o Farley, da Zippy 🙂 Já vi que você quer começar os 15 dias grátis.\n\nPra eu preparar tudo: qual o nome do seu negócio?",
+            [Assinou] = "Oi, {nome}! Aqui é o Farley, da Zippy 🧡 Obrigado por assinar!\n\nJá estou preparando o seu acesso e te mando por essa conversa.",
         };
 
         public static string ComNome(string texto, string? nomePerfil)
@@ -91,6 +100,7 @@ namespace APIBack.AtendimentoZippy
 
     public static class RegrasZippy
     {
+        public const string AvisoAssinou = "Diz que assinou: confira a assinatura e libere o acesso";
         public static readonly TimeSpan Parada = TimeSpan.FromDays(7);
         public const string FalhaIa = "Falha: a IA não respondeu";
         private static readonly Regex Marca = new(@"#zip(?![\p{L}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -106,11 +116,24 @@ namespace APIBack.AtendimentoZippy
         public static (string Origem, string? AnuncioId) Origem(JsonElement mensagem)
         {
             if (mensagem.ValueKind != JsonValueKind.Object || !mensagem.TryGetProperty("referral", out var r) || r.ValueKind != JsonValueKind.Object)
-                return ("Link do Instagram (#ZIP)", null);
+                return (OrigemDoTexto(TextoDe(mensagem)) ?? OrigemZippy.Instagram, null);
             var nome = Campo(r, "headline") ?? Campo(r, "body") ?? Campo(r, "source_id") ?? "sem nome";
             if (nome.Length > 80) nome = nome[..80];
             return ($"Anúncio: {nome}", Campo(r, "source_id"));
         }
+
+        /// <summary>Origem pelo comeco das mensagens prontas da pagina e do checkout. So vale com #ZIP; nulo = nenhuma delas.</summary>
+        public static string? OrigemDoTexto(string? texto)
+        {
+            if (!TemMarca(texto)) return null;
+            var inicio = Regex.Replace(Simples(texto!), "^(oi|ola) ", "");
+            if (inicio.StartsWith("vim da pagina", StringComparison.Ordinal)) return OrigemZippy.Pagina;
+            if (inicio.StartsWith("vim do checkout", StringComparison.Ordinal)) return OrigemZippy.Checkout;
+            return inicio.StartsWith("acabei de assinar", StringComparison.Ordinal) ? OrigemZippy.Assinou : null;
+        }
+
+        private static bool QuerTestar(string? texto) =>
+            OrigemDoTexto(texto) is OrigemZippy.Pagina or OrigemZippy.Checkout && Simples(texto!).Contains("15 dias gratis", StringComparison.Ordinal);
 
         /// <summary>Texto que a pessoa escreveu ou tocou. Nulo = audio, foto, arquivo, localizacao...</summary>
         public static string? TextoDe(JsonElement mensagem)
@@ -163,6 +186,13 @@ namespace APIBack.AtendimentoZippy
         public static Passo Decidir(ConfigZippy cfg, string etapa, string? nomePerfil, string? negocio, string? texto, Func<string?> classificar)
         {
             if (PediuSair(texto)) return new Passo(new[] { cfg.Texto(TextosZippy.Sair) }, EtapaZippy.Fim, EstadoZippy.Encerrada, Encerrar: true);
+            // Quem ja assinou nao ouve oferta de novo. A mensagem nao prova o pagamento: uma pessoa confere antes de liberar.
+            if (OrigemDoTexto(texto) == OrigemZippy.Assinou)
+                return Um(TextosZippy.ComNome(cfg.Texto(TextosZippy.Assinou), nomePerfil), EtapaZippy.Fim, EstadoZippy.Humano, AvisoAssinou);
+            if (QuerTestar(texto))
+                return string.IsNullOrWhiteSpace(negocio)
+                    ? Um(TextosZippy.ComNome(cfg.Texto(TextosZippy.QueroTestar), nomePerfil), EtapaZippy.Negocio, atencao: "Quer começar os 15 dias grátis")
+                    : PedirNegocio(cfg, negocio);
             if (etapa == EtapaZippy.Novo) return Um(TextosZippy.ComNome(cfg.Texto(TextosZippy.Saudacao), nomePerfil), EtapaZippy.Conversa);
             if (texto == null) return Um(cfg.Texto(TextosZippy.Arquivo), etapa);
 

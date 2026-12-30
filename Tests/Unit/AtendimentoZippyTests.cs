@@ -209,6 +209,82 @@ namespace APIBack.Tests.Unit
             Assert.Equal(1, c.ParaALoja);
         }
 
+        private const string DaPagina = "Oi! Vim da página do Zippy Delivery e quero começar os 15 dias grátis. #ZIP",
+            DaPaginaSaberMais = "Oi! Vim da página do Zippy Delivery e quero saber mais. #ZIP",
+            DoCheckout = "Oi! Vim do checkout do Zippy Delivery e quero começar os 15 dias grátis pelo WhatsApp. #ZIP",
+            Assinou = "Oi! Acabei de assinar o Zippy Delivery no checkout e quero receber meu acesso. #ZIP Meu e-mail da compra é: ana@exemplo.com";
+
+        [Theory]
+        [InlineData(DaPagina, "Página Zippy Delivery")]
+        [InlineData(DoCheckout, "Checkout Zippy Delivery")]
+        public async Task Quer_os_dias_gratis_ja_pede_o_nome_do_negocio(string texto, string origem)
+        {
+            var c = new Cenario();
+
+            var resposta = Assert.Single(await c.Manda(texto));
+
+            Assert.Contains("15 dias grátis", resposta);
+            Assert.EndsWith("qual o nome do seu negócio?", resposta);
+            Assert.Equal(origem, c.Conversa.Origem);
+            Assert.Equal(origem, Assert.Single(c.LeadsCriados).Origem);
+            c.IaResponde(Intencao.Conversa);
+            Assert.Equal("E em que bairro ele fica?", Assert.Single(await c.Manda("Burger da Marina")));
+            Assert.Equal("Burger da Marina", c.Conversa.Negocio);
+        }
+
+        [Fact]
+        public async Task Quer_saber_mais_segue_a_conversa_de_sempre_com_a_origem_da_pagina()
+        {
+            var c = new Cenario();
+
+            Assert.StartsWith("Oi, Marina! Tudo bem? Aqui é o Farley", Assert.Single(await c.Manda(DaPaginaSaberMais)));
+            Assert.Equal("Página Zippy Delivery", c.Conversa.Origem);
+            Assert.Equal(EstadoZippy.Robo, c.Conversa.Estado);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Acabou_de_assinar_agradece_e_passa_para_uma_pessoa(bool jaConversava)
+        {
+            var c = new Cenario();
+            if (jaConversava) await c.Manda("#ZIP");
+
+            var resposta = Assert.Single(await c.Manda(Assinou));
+
+            Assert.Contains("Obrigado por assinar", resposta);
+            Assert.DoesNotContain("R$", resposta);
+            Assert.Equal(EstadoZippy.Humano, c.Conversa.Estado);
+            Assert.StartsWith("Diz que assinou", c.Conversa.Atencao);
+            Assert.Equal(jaConversava ? "Link do Instagram (#ZIP)" : "Assinou no checkout", c.Conversa.Origem);
+            Assert.Empty(await c.Manda("e aí?"));
+            c.Ia.Verify(i => i.ClassificarAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task Acabou_de_assinar_numa_conversa_que_ja_e_de_uma_pessoa_so_avisa_a_Gestao()
+        {
+            var c = new Cenario();
+            await c.Manda("#ZIP");
+            await c.EcoDoApp();
+
+            Assert.Empty(await c.Manda(Assinou));
+            Assert.StartsWith("Diz que assinou", c.Conversa.Atencao);
+        }
+
+        [Fact]
+        public async Task Anuncio_continua_como_anuncio_mesmo_com_o_texto_da_pagina()
+        {
+            var c = new Cenario();
+            await c.Manda($@"""type"":""text"",""text"":{{""body"":{JsonSerializer.Serialize(DaPagina)}}},
+                ""referral"":{{""source_type"":""ad"",""source_id"":""123"",""headline"":""Delivery""}}", cru: true);
+
+            Assert.Equal("Anúncio: Delivery", c.Conversa.Origem);
+        }
+
+        [Fact]
+        public void Sem_o_codigo_a_origem_nao_vale() => Assert.Null(RegrasZippy.OrigemDoTexto("Oi! Acabei de assinar o Zippy Delivery no checkout"));
+
         [Fact]
         public async Task Desligado_ou_sem_a_tabela_tudo_segue_para_a_loja()
         {
