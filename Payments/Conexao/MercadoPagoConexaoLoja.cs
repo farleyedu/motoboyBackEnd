@@ -25,7 +25,7 @@ namespace APIBack.Payments.Conexao
         public const string OAuthFalhou = "PAG_OAUTH_FALHOU";                          // callback: troca do codigo recusada
         public const string ContaDeOutraLoja = "PAG_CONTA_MP_DE_OUTRA_LOJA";           // Gestao: a conta da Zippy nao pode ser a de uma loja
         public const string AmbienteDivergente = "PAG_OAUTH_AMBIENTE_DIVERGENTE";      // callback: conta de teste em producao (ou o contrario)
-        public const string TrocaComAssinaturas = "PAG_TROCA_COM_ASSINATURAS";         // callback: outra conta com assinatura ativa na de antes
+        public const string TrocaComAssinaturas = "PAG_TROCA_COM_ASSINATURAS";         // callback: outra conta com assinatura ativa na de antes, sem a pessoa ter confirmado
         public const string TrocaSemConferir = "PAG_TROCA_SEM_CONFERIR";               // callback: nao deu para saber se ha assinatura ativa
         public const string VerificacaoPendente = "PAG_VERIFICACAO_PENDENTE";          // 422: habilitar ambiente sem verificacao aprovada
     }
@@ -81,8 +81,8 @@ namespace APIBack.Payments.Conexao
     public sealed record ConectarResultado(string UrlAutorizacao, Guid TentativaId, DateTime ExpiraEm);
 
     /// <summary>
-    /// Quantas assinaturas ainda cobram na conta conectada. Elas vivem na conta em que nasceram: trocar de conta com alguma ativa deixaria a
-    /// loja sem acompanhar nem cancelar. Null = nao deu para saber (a troca nao acontece).
+    /// Quantas assinaturas ainda cobram na conta conectada. Elas vivem na conta em que nasceram e seguem nela depois de uma
+    /// troca, com o acesso guardado para consultar e cancelar. Trocar com alguma ativa pede confirmacao. Null = nao deu para saber (a troca nao acontece).
     /// </summary>
     public interface IAssinaturasDaConta
     {
@@ -130,7 +130,8 @@ namespace APIBack.Payments.Conexao
     {
         Task<ConexaoLojaDto> EstadoAsync(Guid loja, CancellationToken ct = default);
         /// <param name="origem">De qual tela partiu (<see cref="OrigemProdutos"/>): decide para onde a pessoa volta. Null = o destino de sempre.</param>
-        Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default, string? origem = null);
+        /// <param name="trocarComAssinaturas">A pessoa viu quantas assinaturas ficam cobrando na conta de agora e confirmou a troca.</param>
+        Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default, string? origem = null, bool trocarComAssinaturas = false);
         const string OrigemProdutos = "produtos";
         /// <summary>Callback anonimo: devolve para onde mandar o navegador (painel) com resultado e codigo. Nunca lanca.</summary>
         Task<string> ConcluirAsync(string? code, string? state, string? erro, CancellationToken ct = default);
@@ -199,7 +200,7 @@ namespace APIBack.Payments.Conexao
             return dto;
         }
 
-        public async Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default, string? origem = null)
+        public async Task<ConectarResultado> ConectarAsync(Guid loja, int usuarioId, bool reconectar, CancellationToken ct = default, string? origem = null, bool trocarComAssinaturas = false)
         {
             var amb = Ambiente;
             if (!_protector.Configurado) throw PagamentoException.NaoConfigurado("Pagamentos ainda nao configurados pela Zippy.");
@@ -232,7 +233,7 @@ VALUES (@Id, @Loja, @Amb, @Usuario, @Hash, @Verifier, @Expira)", new
                 Verifier = _protector.Proteger(verifier, SegredoContexto.OAuthCodeVerifier(id)), Expira = expira
             }, tx, cancellationToken: ct));
             await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "conta_loja", id.ToString(), "oauth_iniciado", "usuario", usuarioId,
-                new { ambiente = amb, reconectar, origem }, ct);
+                new { ambiente = amb, reconectar, origem, trocarComAssinaturas }, ct);
             await tx.CommitAsync(ct);
             return new ConectarResultado(OAuthPkce.UrlAutorizacao(app.ClientId, app.RedirectUri!, state, OAuthPkce.Challenge(verifier)), id, expira);
         }
@@ -264,8 +265,8 @@ UPDATE mp_oauth_tentativa SET estado = 'erro', erro_codigo = 'em_andamento'
 RETURNING id, id_estabelecimento, ambiente, usuario_id, code_verifier_cifrado, expira_em", new { Hash = OAuthPkce.HashState(state!) }, cancellationToken: ct));
             if (t == null) return ConexaoCodigos.OAuthStateInvalido;
             _lojaDaVolta = t.IdEstabelecimento;
-            _origemDaVolta = await cx.ExecuteScalarAsync<string?>(new CommandDefinition(@"
-SELECT dados ->> 'origem' FROM pagamento_auditoria WHERE entidade = 'conta_loja' AND entidade_id = @Id AND acao = 'oauth_iniciado' ORDER BY id LIMIT 1",
+            (_origemDaVolta, var trocaConfirmada) = await cx.QueryFirstOrDefaultAsync<(string?, bool)>(new CommandDefinition(@"
+SELECT dados ->> 'origem', COALESCE((dados ->> 'trocarComAssinaturas')::boolean, FALSE) FROM pagamento_auditoria WHERE entidade = 'conta_loja' AND entidade_id = @Id AND acao = 'oauth_iniciado' ORDER BY id LIMIT 1",
                 new { Id = t.Id.ToString() }, cancellationToken: ct));
 
             async Task<string> Falhar(string estado, string codigo)
@@ -301,24 +302,26 @@ SELECT dados ->> 'origem' FROM pagamento_auditoria WHERE entidade = 'conta_loja'
             if (_options.ExigirLiveModeDoAmbiente && token.LiveMode != Ambientes.LiveMode(t.Ambiente))
                 return await Falhar("erro", ConexaoCodigos.AmbienteDivergente);
 
+            int? ficam = 0;
             if (_assinaturas != null)
             {
                 // Vale tambem depois de desconectar: a assinatura continua presa a ultima conta que recebeu.
                 var ultima = await cx.ExecuteScalarAsync<long?>(new CommandDefinition(@"
 SELECT mp_user_id FROM mp_conta_loja WHERE id_estabelecimento = @Loja AND ambiente = @Amb
  ORDER BY (estado IN ('ativa', 'expirada', 'erro')) DESC, updated_at DESC LIMIT 1", new { Loja = t.IdEstabelecimento, Amb = t.Ambiente }, cancellationToken: ct));
-                if (ultima != null && ultima != token.UserId && await _assinaturas.AtivasAsync(t.IdEstabelecimento, ct) is not 0 and var ativas)
-                    return await Falhar("erro", ativas == null ? ConexaoCodigos.TrocaSemConferir : ConexaoCodigos.TrocaComAssinaturas);
+                if (ultima != null && ultima != token.UserId) ficam = await _assinaturas.AtivasAsync(t.IdEstabelecimento, ct);
+                if (ficam == null) return await Falhar("erro", ConexaoCodigos.TrocaSemConferir);
+                if (ficam > 0 && !trocaConfirmada) return await Falhar("erro", ConexaoCodigos.TrocaComAssinaturas);
             }
 
-            var r = await GravarContaAsync(cx, t, token, ct);
+            var r = await GravarContaAsync(cx, t, token, ficam.Value, ct);
             if (r != null) return await Falhar("erro", r);
             _logger.LogInformation("[mp.oauth] ev=conectada loja={Loja} mp={Mp}", t.IdEstabelecimento, CredencialRecebedora.MascararId(token.UserId));
             return null;
         }
 
         /// <summary>Grava a conta numa transacao (loja travada). Null = ok; senao o codigo do erro.</summary>
-        private async Task<string?> GravarContaAsync(NpgsqlConnection cx, LinhaTentativa t, MpOAuthToken token, CancellationToken ct)
+        private async Task<string?> GravarContaAsync(NpgsqlConnection cx, LinhaTentativa t, MpOAuthToken token, int assinaturas, CancellationToken ct)
         {
             await using var tx = await cx.BeginTransactionAsync(ct);
             await cx.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_xact_lock(hashtext('mp_conta_loja:' || @Loja::text))",
@@ -351,15 +354,15 @@ UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, 
             {
                 if (viva != null)
                 {
-                    // Outra conta MP: a anterior sai e a linha fica para o historico. Os tokens so ficam se ela vendeu produtos (devolver e cancelar o que e dela).
-                    var guardar = await ContaComVendas.GuardarAsync(cx, tx, viva.Id, ct);
+                    // Outra conta MP: a anterior sai e a linha fica para o historico. Os tokens so ficam se ela vendeu produtos ou tem assinatura (devolver e cancelar o que e dela).
+                    var guardar = assinaturas > 0 || await ContaComVendas.GuardarAsync(cx, tx, viva.Id, ct);
                     await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = CASE WHEN @Guardar THEN access_token_cifrado END,
        refresh_token_cifrado = CASE WHEN @Guardar THEN refresh_token_cifrado END, desconectado_em = NOW(),
        desconectado_por = @Usuario, ultimo_erro = 'substituida', updated_at = NOW()
  WHERE id = @Id", new { viva.Id, Usuario = t.UsuarioId, Guardar = guardar }, tx, cancellationToken: ct));
                     await PagamentoAuditoria.RegistrarAsync(cx, tx, t.IdEstabelecimento, "conta_loja", viva.Id.ToString(), "conta_desconectada", "usuario", t.UsuarioId,
-                        new { motivo = "substituida_por_outra_conta", mp = viva.MpUserIdMascarado, acessoGuardado = guardar }, ct);
+                        new { motivo = "substituida_por_outra_conta", mp = viva.MpUserIdMascarado, assinaturas, acessoGuardado = guardar }, ct);
                 }
 
                 idConta = Guid.NewGuid();
@@ -399,6 +402,8 @@ UPDATE mp_oauth_tentativa SET estado = 'concluida', erro_codigo = NULL, id_conta
 
         public async Task<DesconectarResultado> DesconectarAsync(Guid loja, int usuarioId, bool confirmar, CancellationToken ct = default)
         {
+            // Antes da transacao: a pergunta sai pela rede.
+            var assinaturas = _assinaturas == null ? 0 : await _assinaturas.AtivasAsync(loja, ct);
             await using var cx = await _db.OpenConnectionAsync(ct);
             await using var tx = await cx.BeginTransactionAsync(ct);
             var viva = await ContaVivaAsync(cx, tx, loja, true, ct) ?? throw PagamentoException.NaoEncontrado("Nenhuma conta Mercado Pago conectada.");
@@ -406,13 +411,22 @@ UPDATE mp_oauth_tentativa SET estado = 'concluida', erro_codigo = NULL, id_conta
             var abertas = await cx.ExecuteScalarAsync<int>(new CommandDefinition(@"
 SELECT count(*)::int FROM pagamento_intent WHERE id_conta_loja = @Conta AND status IN ('criado', 'aguardando_pagamento', 'processando')",
                 new { Conta = viva.Id }, tx, cancellationToken: ct));
-            if (abertas > 0 && !confirmar)
-                throw new PagamentoException(PagamentoCodigos.CobrancaAberta, 409,
-                    "Ha cobrancas aguardando pagamento nesta conta. Depois de desconectar, elas nao serao mais acompanhadas.",
-                    new Dictionary<string, object?> { ["abertas"] = abertas });
+            if ((abertas > 0 || assinaturas != 0) && !confirmar)
+                throw new PagamentoException(PagamentoCodigos.CobrancaAberta, 409, string.Join(' ', new[]
+                    {
+                        abertas > 0 ? "Ha cobrancas aguardando pagamento nesta conta. Depois de desconectar, elas nao serao mais acompanhadas." : null,
+                        assinaturas switch
+                        {
+                            0 => null,
+                            null => "Não deu para ver se há assinaturas cobrando nesta conta.",
+                            1 => "1 assinatura continua cobrando nesta conta, mesmo desconectada.",
+                            _ => $"{assinaturas} assinaturas continuam cobrando nesta conta, mesmo desconectada."
+                        }
+                    }.Where(x => x != null)),
+                    new Dictionary<string, object?> { ["abertas"] = abertas, ["assinaturas"] = assinaturas });
 
-            // Desconectar nunca apaga transacoes: a linha fica (pagamentos apontam para ela) e os tokens saem, menos se ela vendeu produtos.
-            var guardar = await ContaComVendas.GuardarAsync(cx, tx, viva.Id, ct);
+            // Desconectar nunca apaga transacoes: a linha fica (pagamentos apontam para ela) e os tokens saem, menos se ela vendeu produtos ou tem assinatura.
+            var guardar = assinaturas != 0 || await ContaComVendas.GuardarAsync(cx, tx, viva.Id, ct);
             await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = CASE WHEN @Guardar THEN access_token_cifrado END,
        refresh_token_cifrado = CASE WHEN @Guardar THEN refresh_token_cifrado END, desconectado_em = NOW(),
@@ -422,7 +436,7 @@ UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = CASE WH
                 "UPDATE mp_oauth_tentativa SET estado = 'cancelada', erro_codigo = 'desconectada' WHERE id_estabelecimento = @Loja AND estado = 'iniciada'",
                 new { Loja = loja }, tx, cancellationToken: ct));
             await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "conta_loja", viva.Id.ToString(), "conta_desconectada", "usuario", usuarioId,
-                new { mp = viva.MpUserIdMascarado, abertas, acessoGuardado = guardar }, ct);
+                new { mp = viva.MpUserIdMascarado, abertas, assinaturas, acessoGuardado = guardar }, ct);
             await tx.CommitAsync(ct);
             return new DesconectarResultado("desconectada");
         }

@@ -35,7 +35,7 @@ namespace APIBack.Payments.Controllers
         }
     }
 
-    /// <summary>Cobranca das outras lojas ZippyClick, cada uma na conta do Mercado Pago dela. So venda avulsa: nao ha porta de assinatura aqui.</summary>
+    /// <summary>Cobranca das outras lojas ZippyClick, cada uma na conta do Mercado Pago dela. Assinatura nova pede o modulo Assinaturas; ver e cancelar, nao.</summary>
     [ApiController]
     [AllowAnonymous]
     [LojaDosApps]
@@ -59,9 +59,16 @@ namespace APIBack.Payments.Controllers
         public Task<IActionResult> Mudancas([FromQuery] DateTimeOffset desde) =>
             Executar(() => apps.MudancasAsync(desde.UtcDateTime, HttpContext.RequestAborted), logger);
 
-        /// <summary>Existe so para recusar com o motivo, em vez de um 404 que parece defeito.</summary>
         [HttpPost("mensalidades")]
         public Task<IActionResult> Assinar([FromBody] AppsMensalRequest body) => Executar(() => apps.AssinarAsync(body, HttpContext.RequestAborted), logger);
+
+        [HttpGet("mensalidades/{referencia:guid}")]
+        public Task<IActionResult> Mensal(Guid referencia, [FromQuery] string? id) =>
+            Executar(() => apps.MensalAsync(referencia, id, HttpContext.RequestAborted), logger);
+
+        [HttpDelete("mensalidades/{referencia:guid}")]
+        public Task<IActionResult> CancelarMensal(Guid referencia, [FromQuery] string? id) =>
+            Executar(() => apps.CancelarMensalAsync(referencia, id, HttpContext.RequestAborted), logger);
     }
 
     /// <summary>Aviso da compra das outras lojas, com o nome delas na mensagem.</summary>

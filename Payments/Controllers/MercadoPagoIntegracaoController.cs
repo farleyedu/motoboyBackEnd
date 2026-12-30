@@ -26,6 +26,8 @@ namespace APIBack.Payments.Controllers
     {
         /// <summary>true = trocar/renovar a conta ja conectada.</summary>
         public bool Reconectar { get; set; }
+        /// <summary>A pessoa viu quantas assinaturas continuam na conta de agora e quis trocar mesmo assim.</summary>
+        public bool TrocarComAssinaturas { get; set; }
     }
 
     /// <summary>Conexao OAuth do Mercado Pago da loja selecionada (CONTRATOS.md §8.2). A loja nunca digita chave tecnica.</summary>
@@ -47,7 +49,7 @@ namespace APIBack.Payments.Controllers
 
         [HttpPost("conectar")]
         public Task<IActionResult> Conectar([FromBody] ConectarMercadoPagoRequest? body) =>
-            Gerenciar((loja, usuario) => _conexao.ConectarAsync(loja, usuario, body?.Reconectar == true, HttpContext.RequestAborted));
+            Gerenciar((loja, usuario) => _conexao.ConectarAsync(loja, usuario, body?.Reconectar == true, HttpContext.RequestAborted, null, body?.TrocarComAssinaturas == true));
 
         [HttpGet("tentativas/{id:guid}")]
         public Task<IActionResult> Tentativa(Guid id) => Gerenciar((loja, _) => _conexao.TentativaAsync(loja, id, HttpContext.RequestAborted));

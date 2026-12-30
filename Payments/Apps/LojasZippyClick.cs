@@ -25,7 +25,11 @@ namespace APIBack.Payments.Apps
         public bool TemCheckout { get; set; }
         /// <summary>Modulo Pagina de vendas valendo agora.</summary>
         public bool TemPagina { get; set; }
+        /// <summary>Modulo Assinaturas valendo agora.</summary>
+        public bool TemAssinaturas { get; set; }
         public bool Vende => Ligada && TemCheckout;
+        /// <summary>Pode fazer assinatura nova. As que ja existem continuam sem ele.</summary>
+        public bool Assina => Vende && TemAssinaturas;
         /// <summary>Pode criar e mudar produtos e paginas.</summary>
         public bool Cria => Ligada && (TemCheckout || TemPagina);
     }
@@ -41,6 +45,7 @@ namespace APIBack.Payments.Apps
         public DateTime? LiberadaEm { get; set; }
         public bool Checkout { get; set; }
         public bool Pagina { get; set; }
+        public bool Assinaturas { get; set; }
         public bool MercadoPago { get; set; }
         public decimal TaxaPercentual { get; set; }
     }
@@ -77,6 +82,7 @@ SELECT z.id_estabelecimento AS Id, e.nome_fantasia AS Nome, z.ligada AS Ligada, 
             if (l == null) return null;
             l.TemCheckout = await ModuloAsync(loja, ZippyClickModulos.Checkout, ct);
             l.TemPagina = await ModuloAsync(loja, ZippyClickModulos.Pagina, ct);
+            l.TemAssinaturas = await ModuloAsync(loja, ZippyClickModulos.Assinaturas, ct);
             return l;
         }
 
@@ -115,10 +121,11 @@ SELECT e.id AS Id, COALESCE(NULLIF(e.nome_fantasia, ''), 'Loja sem nome') AS Nom
        z.liberada_em AS LiberadaEm, COALESCE(z.taxa_percentual, 0) AS TaxaPercentual,
        COALESCE(@Checkout = ANY (" + ModulosVigentes.Sql("e") + @"::text[]), FALSE) AS Checkout,
        COALESCE(@Pagina = ANY (" + ModulosVigentes.Sql("e") + @"::text[]), FALSE) AS Pagina,
+       COALESCE(@Assinaturas = ANY (" + ModulosVigentes.Sql("e") + @"::text[]), FALSE) AS Assinaturas,
        EXISTS (SELECT 1 FROM mp_conta_loja c WHERE c.id_estabelecimento = e.id AND c.ambiente = @Amb AND c.estado = 'ativa') AS MercadoPago
   FROM estabelecimentos e LEFT JOIN zippyclick_loja z ON z.id_estabelecimento = e.id) l
  WHERE l.Liberada OR l.Checkout OR l.Pagina ORDER BY l.Principal DESC, l.Nome",
-                new { Principais = Principais, Amb = ambiente.Atual, ZippyClickModulos.Checkout, ZippyClickModulos.Pagina }, cancellationToken: ct))).ToList();
+                new { Principais = Principais, Amb = ambiente.Atual, ZippyClickModulos.Checkout, ZippyClickModulos.Pagina, ZippyClickModulos.Assinaturas }, cancellationToken: ct))).ToList();
         }
 
         private Guid[] Principais => apps.Value.Ligados.Select(s => s.IdEstabelecimento).ToArray();

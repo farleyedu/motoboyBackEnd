@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
@@ -100,6 +101,8 @@ namespace APIBack.Payments.Apps
         /// <summary>So nas portas por loja: nome dela e se pode vender agora (liberada, ligada e com o Checkout).</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Nome { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Vende { get; set; }
+        /// <summary>So nas portas por loja: pode fazer assinatura nova agora (vende e tem o modulo Assinaturas).</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Assina { get; set; }
     }
 
     public sealed class AppsCartao
@@ -189,7 +192,19 @@ namespace APIBack.Payments.Apps
         public int? Meses { get; set; }
         /// <summary>Dias gratis que o MP confirmou antes da primeira cobranca. Zero quando ele nao confirmou nenhum.</summary>
         public int DiasGratis { get; set; }
+        /// <summary>Quando o MP vai cobrar de novo. Nos dias gratis, e a primeira cobranca. Nulo se ele nao informou ou se foi cancelada.</summary>
+        public DateTimeOffset? ProximaCobranca { get; set; }
         public List<AppsMensalParcela> Parcelas { get; set; } = new();
+    }
+
+    /// <summary>As assinaturas de uma loja, para a Gestao parar todas em caso de golpe.</summary>
+    public sealed class AssinaturasDaLojaDto
+    {
+        /// <summary>Ainda podem cobrar (tudo o que o MP nao da como cancelado).</summary>
+        public int Ativas { get; set; }
+        /// <summary>Nao deu para saber: o MP nao respondeu, a conta foi desautorizada ou a assinatura acabou de nascer.</summary>
+        public int SemConferir { get; set; }
+        public int Canceladas { get; set; }
     }
 
     public interface IAppsPagamentosService
@@ -206,6 +221,10 @@ namespace APIBack.Payments.Apps
         /// <param name="id">Id da assinatura no MP, se ja conhecido (a busca por referencia demora a enxergar a recem-criada).</param>
         Task<AppsMensalDto> MensalAsync(Guid referencia, string? id, CancellationToken ct = default);
         Task<AppsMensalDto> CancelarMensalAsync(Guid referencia, string? id, CancellationToken ct = default);
+        /// <summary>Pergunta ao MP quantas assinaturas da loja ainda podem cobrar, em todas as contas em que nasceram.</summary>
+        Task<AssinaturasDaLojaDto> AssinaturasDaLojaAsync(CancellationToken ct = default);
+        /// <param name="quantidade">Quantas a pessoa viu ao confirmar. Mudou desde entao: nao cancela nenhuma.</param>
+        Task<AssinaturasDaLojaDto> CancelarTodasAsync(int quantidade, int usuario, CancellationToken ct = default);
     }
 
     /// <summary>
@@ -242,7 +261,7 @@ namespace APIBack.Payments.Apps
         }
 
         private AppSistema Sistema => _atual.Sistema ?? throw PagamentoException.NaoConfigurado("Pagamentos dos apps não configurados.");
-        /// <summary>Outra loja, que nao a do sistema. Ela so faz venda avulsa e nao mexe nas preferencias do cardapio.</summary>
+        /// <summary>Outra loja, que nao a do sistema. So assina com o modulo Assinaturas, e nao mexe nas preferencias do cardapio.</summary>
         private LojaZippyClick? Outra => _atual.Loja;
         private Guid Loja => Outra?.Id ?? Sistema.IdEstabelecimento;
         private int? Usuario => Outra != null || Sistema.UsuarioId == 0 ? null : Sistema.UsuarioId;
@@ -263,8 +282,8 @@ namespace APIBack.Payments.Apps
             {
                 Disponivel = c.ConexaoDisponivel, Conectada = c.Conectada, Estado = c.Estado, Conta = c.MpUserIdMascarado, PublicKey = brick.PublicKey,
                 Teste = c.LiveMode == false, ConectadaEm = c.ConectadoEm,
-                MesesAceitos = Outra == null ? AppsMensalRequest.MesesAceitos : Array.Empty<int>(), DiasGratisMax = Outra == null ? AppsMensalRequest.DiasGratisMax : 0,
-                Nome = Outra?.Nome, Vende = Outra?.Vende
+                MesesAceitos = MesesDaLoja, DiasGratisMax = Outra is { Assina: false } ? 0 : AppsMensalRequest.DiasGratisMax,
+                Nome = Outra?.Nome, Vende = Outra?.Vende, Assina = Outra?.Assina
             };
         }
 
@@ -391,10 +410,14 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
         // ---- mensalidade ---------------------------------------------------------------------------------------------
         // O MP cobra sozinho todo mes (ou todo ano, com Meses = 12). Nao cria pagamento_intent: a referencia e do sistema dos apps, e e ele quem registra cada parcela.
 
-        // As outras lojas so tem venda avulsa. A trava fica aqui, e nao so no servidor dos produtos.
-        private void SoDoSistema()
+        /// <summary>A loja do sistema cobra por mes ou por ano; as outras, so por mes e so com o modulo Assinaturas.</summary>
+        private int[] MesesDaLoja => Outra switch { null => AppsMensalRequest.MesesAceitos, { Assina: true } => new[] { 1 }, _ => Array.Empty<int>() };
+
+        /// <summary>So para assinatura nova. Consultar e cancelar nunca passam por aqui: valem com a loja parada ou sem o modulo.</summary>
+        private void ConferirSeAssina()
         {
-            if (Outra != null) throw PagamentoException.Regra(PagamentoCodigos.LojaNaoLiberada, "Esta loja só tem venda avulsa: assinatura e dias grátis ainda não estão liberados.");
+            if (Outra is { Vende: false }) throw new PagamentoException(PagamentoCodigos.LojaNaoLiberada, 403, "Esta loja não está vendendo agora.");
+            if (Outra is { Assina: false }) throw new PagamentoException(PagamentoCodigos.LojaNaoLiberada, 403, "Esta loja não tem o módulo Assinaturas ligado.");
         }
 
         /// <summary>Guarda em que conta a assinatura nasce, antes de falar com o MP. A mesma referencia nunca muda de conta.</summary>
@@ -420,17 +443,55 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
             catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable) { return null; }
         }
 
-        /// <summary>A conta em que a assinatura nasceu. Assinatura antiga, sem registro: a conta atual, como sempre foi.</summary>
-        private async Task<CredencialRecebedora> ContaDaAssinaturaAsync(Guid referencia, CancellationToken ct) =>
-            await ContaGuardadaAsync(referencia, ct) is { } conta ? await _credenciais.ContaDaVendaAsync(Loja, conta, ct) : await _credenciais.LojaAsync(Loja, null, ct);
+        /// <summary>
+        /// A assinatura e a conta em que ela nasceu. As da loja do sistema feitas antes do registro sao procuradas na conta atual, como sempre foi, e
+        /// depois nas anteriores que ainda guardam acesso. As das outras lojas sempre tem registro.
+        /// </summary>
+        private async Task<(CredencialRecebedora Conta, MpPreapproval Assinatura)> AssinaturaAsync(Guid referencia, string? id, CancellationToken ct)
+        {
+            if (await ContaGuardadaAsync(referencia, ct) is { } guardada)
+            {
+                var cred = await _credenciais.ContaDaVendaAsync(Loja, guardada, ct);
+                return (cred, await AcharMensalAsync(cred, referencia, id, ct));
+            }
+            if (Outra != null) throw PagamentoException.NaoEncontrado("Mensalidade não encontrada.");
+            PagamentoException falha;
+            try
+            {
+                var cred = await _credenciais.LojaAsync(Loja, null, ct);
+                return (cred, await AcharMensalAsync(cred, referencia, id, ct));
+            }
+            catch (PagamentoException ex) when (ex.Codigo != PagamentoCodigos.MercadoPagoIndisponivel) { falha = ex; }
+            foreach (var conta in await ContasAnterioresAsync(ct))
+            {
+                try
+                {
+                    var cred = await _credenciais.ContaDaVendaAsync(Loja, conta, ct);
+                    var a = await AcharMensalAsync(cred, referencia, id, ct);
+                    await GuardarContaDaAssinaturaAsync(referencia, conta, ct);
+                    return (cred, a);
+                }
+                catch (PagamentoException ex) when (ex.Codigo != PagamentoCodigos.MercadoPagoIndisponivel) { }
+            }
+            throw falha;
+        }
+
+        private async Task<IReadOnlyList<Guid>> ContasAnterioresAsync(CancellationToken ct)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            return (await cx.QueryAsync<Guid>(new CommandDefinition(@"
+SELECT id FROM mp_conta_loja WHERE id_estabelecimento = @Loja AND ambiente = @Amb AND access_token_cifrado IS NOT NULL
+   AND estado NOT IN ('ativa', 'expirada', 'erro') ORDER BY updated_at DESC", new { Loja, Amb = _credenciais.AmbienteAtivo }, cancellationToken: ct))).ToList();
+        }
 
         public async Task<AppsMensalDto> AssinarAsync(AppsMensalRequest r, CancellationToken ct = default)
         {
-            SoDoSistema();
+            ConferirSeAssina();
             if (r.Referencia == Guid.Empty) throw PagamentoException.Invalida("Referência obrigatória.", "referencia");
             if (r.Valor <= 0 || r.Valor > 9_999.99m || decimal.Round(r.Valor, 2) != r.Valor)
                 throw PagamentoException.Regra(PagamentoCodigos.ValorInvalido, "Valor da mensalidade inválido.");
-            if (!AppsMensalRequest.MesesAceitos.Contains(r.Meses)) throw PagamentoException.Invalida("A assinatura cobra de 1 em 1 mês ou de 12 em 12.", "meses");
+            if (!MesesDaLoja.Contains(r.Meses))
+                throw PagamentoException.Invalida(Outra == null ? "A assinatura cobra de 1 em 1 mês ou de 12 em 12." : "A assinatura desta loja cobra todo mês.", "meses");
             if (r.DiasGratis is < 0 or > AppsMensalRequest.DiasGratisMax)
                 throw PagamentoException.Invalida($"Os dias grátis vão de 0 a {AppsMensalRequest.DiasGratisMax}.", "diasGratis");
             if (string.IsNullOrWhiteSpace(r.Email) || string.IsNullOrWhiteSpace(r.Token) || string.IsNullOrWhiteSpace(r.Descricao) || r.Descricao.Length > 60)
@@ -448,47 +509,119 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
                     FreeTrial = r.DiasGratis > 0 ? new MpTesteGratis { Frequency = r.DiasGratis } : null
                 }
             }, r.Referencia.ToString("N"), ct);
-            return new AppsMensalDto { Id = a.Id, Status = a.Status, Meses = MesesDe(a), DiasGratis = DiasGratisDe(a) };
+            return Mensal(a);
         }
 
         // Vem da resposta do MP, nunca do pedido: e assim que quem chamou confere que a cobranca ficou como combinado.
         private static int? MesesDe(MpPreapproval a) => a.AutoRecurring?.FrequencyType == "months" ? a.AutoRecurring.Frequency : null;
         private static int DiasGratisDe(MpPreapproval a) => a.AutoRecurring?.FreeTrial is { FrequencyType: "days" } t ? t.Frequency : 0;
 
+        private static AppsMensalDto Mensal(MpPreapproval a) => new()
+        {
+            Id = a.Id, Status = a.Status, Meses = MesesDe(a), DiasGratis = DiasGratisDe(a), ProximaCobranca = a.Status == "cancelled" ? null : a.NextPaymentDate
+        };
+
         public async Task<AppsMensalDto> MensalAsync(Guid referencia, string? id, CancellationToken ct = default)
         {
-            SoDoSistema();
-            var cred = await ContaDaAssinaturaAsync(referencia, ct);
-            var a = await AcharMensalAsync(cred, referencia, id, ct);
+            var (cred, a) = await AssinaturaAsync(referencia, id, ct);
             var parcelas = await MpAsync<Busca<MpAuthorizedPayment>>(cred, HttpMethod.Get,
                 $"authorized_payments/search?preapproval_id={Uri.EscapeDataString(a.Id)}", null, null, ct);
-            return new AppsMensalDto
+            var m = Mensal(a);
+            m.Parcelas = parcelas.Results.Where(p => p.Payment?.Id != null).Select(p => new AppsMensalParcela
             {
-                Id = a.Id, Status = a.Status, Meses = MesesDe(a), DiasGratis = DiasGratisDe(a),
-                Parcelas = parcelas.Results.Where(p => p.Payment?.Id != null).Select(p => new AppsMensalParcela
-                {
-                    Id = p.Payment!.Id!.Value.ToString(), Status = p.Payment.Status, Detalhe = p.Payment.StatusDetail, Valor = p.TransactionAmount,
-                    Moeda = p.CurrencyId, Data = p.DebitDate
-                }).ToList()
-            };
+                Id = p.Payment!.Id!.Value.ToString(), Status = p.Payment.Status, Detalhe = p.Payment.StatusDetail, Valor = p.TransactionAmount,
+                Moeda = p.CurrencyId, Data = p.DebitDate
+            }).ToList();
+            return m;
         }
 
         public async Task<AppsMensalDto> CancelarMensalAsync(Guid referencia, string? id, CancellationToken ct = default)
         {
-            SoDoSistema();
-            var cred = await ContaDaAssinaturaAsync(referencia, ct);
-            var a = await AcharMensalAsync(cred, referencia, id, ct);
-            if (a.Status != "cancelled")
-                a = await MpAsync<MpPreapproval>(cred, HttpMethod.Put, $"preapproval/{Uri.EscapeDataString(a.Id)}", new { status = "cancelled" }, null, ct);
-            return new AppsMensalDto { Id = a.Id, Status = a.Status, Meses = MesesDe(a), DiasGratis = DiasGratisDe(a) };
+            var (cred, a) = await AssinaturaAsync(referencia, id, ct);
+            return Mensal(a.Status == "cancelled" ? a : await CancelarNoMpAsync(cred, a.Id, ct));
         }
+
+        private Task<MpPreapproval> CancelarNoMpAsync(CredencialRecebedora cred, string id, CancellationToken ct) =>
+            MpAsync<MpPreapproval>(cred, HttpMethod.Put, $"preapproval/{Uri.EscapeDataString(id)}", new { status = "cancelled" }, null, ct);
+
+        // ---- todas as assinaturas da loja (Gestao, em caso de golpe) ---------------------------------------------------
+
+        public async Task<AssinaturasDaLojaDto> AssinaturasDaLojaAsync(CancellationToken ct = default)
+        {
+            var (vivas, semConferir) = await VivasAsync(ct);
+            return new AssinaturasDaLojaDto { Ativas = vivas.Count, SemConferir = semConferir };
+        }
+
+        public async Task<AssinaturasDaLojaDto> CancelarTodasAsync(int quantidade, int usuario, CancellationToken ct = default)
+        {
+            var (vivas, semConferir) = await VivasAsync(ct);
+            if (vivas.Count != quantidade)
+                throw new PagamentoException(PagamentoCodigos.EstadoInvalido, 409, $"A quantidade mudou: agora são {vivas.Count}. Confira e confirme de novo.",
+                    new Dictionary<string, object?> { ["ativas"] = vivas.Count, ["semConferir"] = semConferir });
+            var canceladas = 0;
+            await Parallel.ForEachAsync(vivas, EmParalelo(ct), async (v, c) =>
+            {
+                try { if ((await CancelarNoMpAsync(v.Conta, v.Id, c)).Status == "cancelled") Interlocked.Increment(ref canceladas); }
+                catch (PagamentoException ex) { _logger.LogWarning("[mp.apps] ev=cancelar_todas_falhou loja={Loja} codigo={Codigo}", Loja, ex.Codigo); }
+            });
+            var r = new AssinaturasDaLojaDto { Ativas = vivas.Count - canceladas, SemConferir = semConferir, Canceladas = canceladas };
+            await using var cx = await _db.OpenConnectionAsync(CancellationToken.None);
+            await PagamentoAuditoria.RegistrarAsync(cx, null, Loja, "zippyclick_loja", Loja.ToString(), "assinaturas_canceladas", "usuario", usuario,
+                new { canceladas = r.Canceladas, falharam = r.Ativas, semConferir }, CancellationToken.None);
+            return r;
+        }
+
+        private static ParallelOptions EmParalelo(CancellationToken ct) => new() { MaxDegreeOfParallelism = 5, CancellationToken = ct };
+
+        /// <summary>A busca do MP demora a enxergar a recem-criada: ate la, "nao achei" nao quer dizer que ela nao existe.</summary>
+        private static readonly TimeSpan BuscaAtrasada = TimeSpan.FromMinutes(15);
+
+        private async Task<(IReadOnlyCollection<(CredencialRecebedora Conta, string Id)> Vivas, int SemConferir)> VivasAsync(CancellationToken ct)
+        {
+            List<LinhaAssinatura> linhas;
+            await using (var cx = await _db.OpenConnectionAsync(ct))
+                linhas = (await cx.QueryAsync<LinhaAssinatura>(new CommandDefinition(
+                    "SELECT referencia, id_conta_loja, criada_em > NOW() - @Atraso AS nova FROM apps_assinatura_conta WHERE id_estabelecimento = @Loja",
+                    new { Loja, Atraso = BuscaAtrasada }, cancellationToken: ct))).ToList();
+            var vivas = new ConcurrentBag<(CredencialRecebedora, string)>();
+            var semConferir = 0;
+            foreach (var conta in linhas.GroupBy(l => l.IdContaLoja))
+            {
+                CredencialRecebedora cred;
+                try { cred = await _credenciais.ContaDaVendaAsync(Loja, conta.Key, ct); }
+                catch (PagamentoException) { semConferir += conta.Count(); continue; }
+                await Parallel.ForEachAsync(conta, EmParalelo(ct), async (l, c) =>
+                {
+                    try
+                    {
+                        var achadas = await BuscarMensaisAsync(cred, l.Referencia, c);
+                        if (achadas.Count == 0 && l.Nova) Interlocked.Increment(ref semConferir);
+                        foreach (var a in achadas.Where(a => a.Status != "cancelled")) vivas.Add((cred, a.Id));
+                    }
+                    catch (PagamentoException) { Interlocked.Increment(ref semConferir); }
+                });
+            }
+            return (vivas, semConferir);
+        }
+
+        private sealed class LinhaAssinatura
+        {
+            public Guid Referencia { get; set; }
+            public Guid IdContaLoja { get; set; }
+            public bool Nova { get; set; }
+        }
+
+        private async Task<List<MpPreapproval>> BuscarMensaisAsync(CredencialRecebedora cred, Guid referencia, CancellationToken ct) =>
+            (await MpAsync<Busca<MpPreapproval>>(cred, HttpMethod.Get, $"preapproval/search?external_reference={referencia}", null, null, ct)).Results.Where(a => Dela(a, referencia)).ToList();
+
+        private static bool Dela(MpPreapproval a, Guid referencia) => string.Equals(a.ExternalReference, referencia.ToString(), StringComparison.OrdinalIgnoreCase);
 
         private async Task<MpPreapproval> AcharMensalAsync(CredencialRecebedora cred, Guid referencia, string? id, CancellationToken ct)
         {
             var achadas = string.IsNullOrWhiteSpace(id)
-                ? (await MpAsync<Busca<MpPreapproval>>(cred, HttpMethod.Get, $"preapproval/search?external_reference={referencia}", null, null, ct)).Results
+                ? await BuscarMensaisAsync(cred, referencia, ct)
                 : new List<MpPreapproval> { await MpAsync<MpPreapproval>(cred, HttpMethod.Get, $"preapproval/{Uri.EscapeDataString(id)}", null, null, ct) };
-            return achadas.FirstOrDefault(x => string.Equals(x.ExternalReference, referencia.ToString(), StringComparison.OrdinalIgnoreCase))
+            return achadas.FirstOrDefault(x => Dela(x, referencia))
                    ?? throw PagamentoException.NaoEncontrado("Mensalidade não encontrada.");
         }
 

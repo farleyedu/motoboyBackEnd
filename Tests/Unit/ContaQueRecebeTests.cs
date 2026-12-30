@@ -44,9 +44,10 @@ public class ContaQueRecebeTests
     public async Task Dono_e_gerentes_trocam_e_o_registro_leva_quem_pediu(string? empresa, string? estab, bool super, bool pode)
     {
         var c = Rota(Loja, empresa, estab, super);
-        Assert.Equal(pode ? 200 : 403, Status(await c.Conectar()));
+        var confirmou = estab != null; // o "vi quantas assinaturas ficam" chega ate a conexao, e so quando veio
+        Assert.Equal(pode ? 200 : 403, Status(await c.Conectar(confirmou)));
         Assert.Equal(pode ? 200 : 403, Status(await c.Tentativa(Guid.NewGuid())));
-        _conexao.Verify(x => x.ConectarAsync(Loja, 7, true, It.IsAny<CancellationToken>(), "produtos"), pode ? Times.Once() : Times.Never());
+        _conexao.Verify(x => x.ConectarAsync(Loja, 7, true, It.IsAny<CancellationToken>(), "produtos", confirmou), pode ? Times.Once() : Times.Never());
     }
 
     [Fact]
@@ -64,7 +65,7 @@ public class ContaQueRecebeTests
     [InlineData(404, "{}", null)] // servidor dos produtos antigo: na duvida, nao libera a troca
     public async Task Conta_as_assinaturas_no_servidor_dos_produtos(int status, string corpo, int? esperado)
     {
-        _produtos.Setup(p => p.Vende(Loja)).Returns(true);
+        // Vale para a loja do sistema e para as liberadas: quem decide e o AtendeAsync.
         _produtos.Setup(p => p.AtendeAsync(Loja, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         _produtos.Setup(p => p.AcaoAsync(Loja, "conta/assinaturas", It.IsAny<JsonElement>(), 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ProdutosResultado(status, JsonDocument.Parse(corpo).RootElement.Clone(), null));

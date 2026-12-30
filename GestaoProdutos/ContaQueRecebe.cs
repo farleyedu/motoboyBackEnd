@@ -13,7 +13,7 @@ namespace APIBack.GestaoProdutos
 
         public async Task<int?> AtivasAsync(Guid loja, CancellationToken ct = default)
         {
-            if (!produtos.Vende(loja)) return 0;
+            if (!await produtos.AtendeAsync(loja, ct)) return 0;
             var r = await produtos.AcaoAsync(loja, "conta/assinaturas", Vazio, 0, ct);
             return r.Ok && r.Dados is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("ativas", out var n) && n.TryGetInt32(out var ativas) ? ativas : null;
         }
@@ -32,7 +32,7 @@ namespace APIBack.GestaoProdutos
         public DateTime? ConferidaEm { get; set; }
         /// <summary>Dono e gerentes. Quem so ve a tela, e o suporte da Zippy, confere mas nao troca.</summary>
         public bool PodeTrocar { get; set; }
-        /// <summary>Com alguma ativa, so a mesma conta pode ser conectada de novo. Null = nao deu para saber.</summary>
+        /// <summary>Ao trocar, elas continuam cobrando na conta de agora: a tela avisa e pede para confirmar. Null = nao deu para saber.</summary>
         public int? Assinaturas { get; set; }
     }
 
@@ -55,8 +55,8 @@ SELECT NULLIF(COALESCE(u.nome, u.email, ''), '') FROM mp_conta_loja c JOIN usuar
             };
         }
 
-        public Task<ConectarResultado> ConectarAsync(Guid loja, int usuario, CancellationToken ct) =>
-            conexao.ConectarAsync(loja, usuario, true, ct, IMercadoPagoConexaoLojaService.OrigemProdutos);
+        public Task<ConectarResultado> ConectarAsync(Guid loja, int usuario, bool trocarComAssinaturas, CancellationToken ct) =>
+            conexao.ConectarAsync(loja, usuario, true, ct, IMercadoPagoConexaoLojaService.OrigemProdutos, trocarComAssinaturas);
 
         public Task<TentativaDto> TentativaAsync(Guid loja, Guid id, CancellationToken ct) => conexao.TentativaAsync(loja, id, ct);
 

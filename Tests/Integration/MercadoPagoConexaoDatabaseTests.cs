@@ -178,7 +178,7 @@ VALUES (gen_random_uuid(), @A, 'sandbox', 'chat', 'loja', @Ca, 10, 'x', 'aguarda
     }
 
     [DeliveryDatabaseFact]
-    public async Task PelosProdutosVoltaParaElesEComAssinaturaAtivaSoAceitaAMesmaConta()
+    public async Task PelosProdutosVoltaParaElesEComAssinaturaAtivaSoTrocaDeContaComConfirmacao()
     {
         await using var db = await Banco.Criar();
         await db.Liberar();
@@ -186,9 +186,9 @@ VALUES (gen_random_uuid(), @A, 'sandbox', 'chat', 'loja', @Ca, 10, 'x', 'aguarda
         IMercadoPagoConexaoLojaService Svc() => db.ComAssinaturas(ativas);
         db.Mp.UsuarioPorCodigo["a"] = db.Mp.UsuarioPorCodigo["a2"] = 222;
         db.Mp.UsuarioPorCodigo["b"] = db.Mp.UsuarioPorCodigo["b2"] = db.Mp.UsuarioPorCodigo["b3"] = db.Mp.UsuarioPorCodigo["b4"] = 333;
-        async Task<string> Ligar(string codigo, string? origem = IMercadoPagoConexaoLojaService.OrigemProdutos)
+        async Task<string> Ligar(string codigo, string? origem = IMercadoPagoConexaoLojaService.OrigemProdutos, bool trocar = false)
         {
-            var t = await Svc().ConectarAsync(db.LojaA, 10, true, default, origem);
+            var t = await Svc().ConectarAsync(db.LojaA, 10, true, default, origem, trocar);
             return await Svc().ConcluirAsync(codigo, Query(t.UrlAutorizacao, "state"), null);
         }
 
@@ -208,13 +208,29 @@ VALUES (gen_random_uuid(), @A, 'sandbox', 'chat', 'loja', @Ca, 10, 'x', 'aguarda
         // Sem saber se ha assinatura, nao troca. Desconectar antes tambem nao burla.
         ativas.Ativas = null;
         Assert.Contains("PAG_TROCA_SEM_CONFERIR", await Ligar("b3"));
+        db.Mp.UsuarioPorCodigo["b6"] = 333;
+        Assert.Contains("PAG_TROCA_SEM_CONFERIR", await Ligar("b6", trocar: true));
+        Assert.Null((await Assert.ThrowsAsync<PagamentoException>(() => Svc().DesconectarAsync(db.LojaA, 10, false))).Detalhes!["assinaturas"]);
         ativas.Ativas = 1;
+        var aviso = await Assert.ThrowsAsync<PagamentoException>(() => Svc().DesconectarAsync(db.LojaA, 10, false));
+        Assert.True(aviso.Http == 409 && (int)aviso.Detalhes!["assinaturas"]! == 1 && aviso.Message.StartsWith("1 assinatura continua"), aviso.Message);
         await Svc().DesconectarAsync(db.LojaA, 10, true);
         Assert.Contains("PAG_TROCA_COM_ASSINATURAS", await Ligar("b4"));
+        // O acesso da conta com assinatura fica guardado, para consultar e cancelar.
+        Assert.Equal(1L, await db.Scalar<long>("SELECT count(*) FROM mp_conta_loja WHERE mp_user_id = 222 AND estado = 'desconectada' AND access_token_cifrado IS NOT NULL"));
 
-        ativas.Ativas = 0;
+        // Viu o aviso e confirmou: troca. A confirmacao vale so para aquela tentativa.
         db.Mp.UsuarioPorCodigo["b5"] = 333;
-        Assert.Contains("mercadopago=ok", await Ligar("b5"));
+        Assert.Contains("mercadopago=ok", await Ligar("b5", trocar: true));
+        db.Mp.UsuarioPorCodigo["d"] = 444;
+        Assert.Contains("PAG_TROCA_COM_ASSINATURAS", await Ligar("d"));
+        db.Mp.UsuarioPorCodigo["d2"] = 444;
+        Assert.Contains("mercadopago=ok", await Ligar("d2", trocar: true));
+        Assert.Equal(1L, await db.Scalar<long>("SELECT count(*) FROM mp_conta_loja WHERE mp_user_id = 333 AND estado = 'desconectada' AND access_token_cifrado IS NOT NULL"));
+        Assert.Equal("1", await db.Scalar<string>("SELECT dados ->> 'assinaturas' FROM pagamento_auditoria WHERE acao = 'conta_desconectada' ORDER BY id DESC LIMIT 1"));
+        ativas.Ativas = 0;
+        db.Mp.UsuarioPorCodigo["b7"] = 333;
+        Assert.Contains("mercadopago=ok", await Ligar("b7"));
         Assert.Equal("ativa", await db.Scalar<string>("SELECT estado FROM mp_conta_loja WHERE mp_user_id = 333"));
     }
 

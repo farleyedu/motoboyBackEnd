@@ -21,8 +21,10 @@ namespace APIBack.Controllers
         [HttpPost("conferir")]
         public Task<IActionResult> Conferir() => Fazer(false, (loja, usuario) => conta.ConferirAsync(loja, usuario, HttpContext.RequestAborted));
 
+        /// <param name="trocarComAssinaturas">A pessoa viu quantas assinaturas continuam na conta de agora e quis trocar mesmo assim.</param>
         [HttpPost("conectar")]
-        public Task<IActionResult> Conectar() => Fazer(true, (loja, usuario) => conta.ConectarAsync(loja, usuario, HttpContext.RequestAborted));
+        public Task<IActionResult> Conectar([FromQuery] bool trocarComAssinaturas = false) =>
+            Fazer(true, (loja, usuario) => conta.ConectarAsync(loja, usuario, trocarComAssinaturas, HttpContext.RequestAborted));
 
         [HttpGet("tentativas/{id:guid}")]
         public Task<IActionResult> Tentativa(Guid id) => Fazer(true, (loja, _) => conta.TentativaAsync(loja, id, HttpContext.RequestAborted));

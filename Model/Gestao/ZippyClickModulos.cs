@@ -17,11 +17,12 @@ namespace APIBack.Model.Gestao
         public const string TipoSlug = "zippyclick";
         public const string Checkout = "ZC_CHECKOUT";
         public const string Pagina = "ZC_PAGINA";
+        public const string Assinaturas = "ZC_ASSINATURAS";
         public const string MensagemMinimo = "Uma loja ZippyClick precisa de Checkout ou Página de vendas ligado.";
 
         public static readonly IReadOnlyList<string> Todos = new[]
         {
-            Checkout, Pagina, "ZC_OFERTAS", "ZC_DIVULGAR", "ZC_ENTREGA", "ZC_ASSINATURAS", "ZC_CHAT"
+            Checkout, Pagina, "ZC_OFERTAS", "ZC_DIVULGAR", "ZC_ENTREGA", Assinaturas, "ZC_CHAT"
         };
 
         /// <summary>Modulos que fazem a loja vender no balcao, na mesa ou por entrega: com um deles valem as regras de restaurante.</summary>

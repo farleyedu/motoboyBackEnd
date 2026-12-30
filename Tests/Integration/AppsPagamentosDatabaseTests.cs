@@ -208,9 +208,9 @@ public sealed class AppsPagamentosDatabaseTests
         var conta = await Servidor.Dados(await Da(s.Nova, "conta"));
         Assert.True((bool)conta["conectada"]! && (bool)conta["vende"]!);
         Assert.Equal("Lojinha da Ação", (string)conta["nome"]!);
-        Assert.Empty(conta["mesesAceitos"]!.AsArray());
-        Assert.Equal(0, (int)conta["diasGratisMax"]!);
-        Assert.Null((await s.Get("conta"))["vende"]);
+        Assert.True((bool)conta["assina"]! && (int)conta["mesesAceitos"]!.AsArray().Single()! == 1 && (int)conta["diasGratisMax"]! == 90);
+        var principal = await s.Get("conta");
+        Assert.True(principal["vende"] == null && principal["assina"] == null && principal["mesesAceitos"]!.AsArray().Count == 2);
 
         // O dinheiro cai na conta dela, a fatura leva o nome dela, e o cardapio dela nao muda (as preferencias estao desligadas de proposito).
         await s.Execute("INSERT INTO pagamento_preferencia_loja (id_estabelecimento, pix_ativo, cartao_ativo) VALUES (@L, FALSE, FALSE) ON CONFLICT (id_estabelecimento) DO UPDATE SET pix_ativo = FALSE, cartao_ativo = FALSE", new { L = s.Nova });
@@ -232,8 +232,12 @@ public sealed class AppsPagamentosDatabaseTests
         Assert.DoesNotContain(compra.ToString(), (await s.Get("cobrancas?desde=2020-01-01T00:00:00Z")).ToJsonString());
         Assert.Contains(compra.ToString(), (await Servidor.Dados(await Da(s.Nova, "cobrancas?desde=2020-01-01T00:00:00Z"))).ToJsonString());
 
-        // Assinatura e dias gratis: recusados aqui, sem chegar ao MP.
-        await Recusa(422, await Para(s.Nova, "mensalidades", new { referencia = Guid.NewGuid(), valor = 9.9, descricao = "x", email = "a@b.com", token = "tok", diasGratis = 7 }), "venda avulsa");
+        // Sem o modulo Assinaturas: so venda avulsa, e nada chega ao MP.
+        s.SemModulos.Add("ZC_ASSINATURAS");
+        await Recusa(403, await Para(s.Nova, "mensalidades", new { referencia = Guid.NewGuid(), valor = 9.9, descricao = "x", email = "a@b.com", token = "tok", diasGratis = 7 }), "módulo Assinaturas");
+        conta = await Servidor.Dados(await Da(s.Nova, "conta"));
+        Assert.True((bool)conta["vende"]! && !(bool)conta["assina"]! && conta["mesesAceitos"]!.AsArray().Count == 0 && (int)conta["diasGratisMax"]! == 0);
+        s.SemModulos.Clear();
         Assert.DoesNotContain(s.Mp.Autorizacoes, a => a.Caminho == "preapproval");
 
         // Trocou de conta com um Pix aberto e um cartao recusado: a compra antiga e consultada e devolvida pela conta antiga, a repetida nao cobra, e a nova cai na nova.
@@ -300,6 +304,180 @@ public sealed class AppsPagamentosDatabaseTests
         await s.Conectar(s.Nova, "abc");
         await s.Desconectar(s.Nova);
         Assert.Equal(0, await s.Scalar<long>($"SELECT count(*) FROM mp_conta_loja WHERE id_estabelecimento = '{s.Nova}' AND access_token_cifrado IS NOT NULL"));
+    }
+
+    private static object Mensalidade(Guid r, int dias = 0, decimal valor = 9.9m, int meses = 1) =>
+        new { referencia = r, valor, descricao = "Clube", email = "a@b.com", token = "tok", diasGratis = dias, meses };
+
+    /// <summary>Duas lojas assinando na mesma hora: cada uma na conta dela, com os dias dela, e uma nao ve nem cancela a da outra.</summary>
+    [DeliveryDatabaseFact]
+    public async Task CadaLojaAssinaNaContaDela()
+    {
+        await using var s = await Servidor.Criar();
+        s.Trocar(Chave);
+        (s.Mp.Donos["a"], s.Mp.Donos["b"]) = (777002, 888003);
+        foreach (var (loja, code) in new[] { (s.Nova, "a"), (s.Segunda, "b") }) { await s.Definir(loja, true); await s.Conectar(loja, code); }
+        await s.Conectar(s.Loja, "abc");
+
+        // 0, 1, 15 e 90 dias: o MP recebe os dias combinados e a primeira cobranca cai no dia certo. 91 nem sai daqui.
+        foreach (var dias in new[] { 0, 1, 15, 90 })
+        {
+            var a = await Servidor.Dados(await s.Para(s.Nova, "mensalidades", Mensalidade(Guid.NewGuid(), dias)));
+            Assert.Equal(dias, (int)a["diasGratis"]!);
+            Assert.Equal(dias == 0 ? null : dias, (int?)s.Mp.Mensal!["auto_recurring"]!["free_trial"]?["frequency"]);
+            Assert.Equal(MpFalso.Hoje.AddDays(dias == 0 ? 30 : dias), (DateTimeOffset)a["proximaCobranca"]!);
+        }
+        var chamadas = s.Mp.Autorizacoes.Count;
+        foreach (var ruim in new[] { Mensalidade(Guid.NewGuid(), 91), Mensalidade(Guid.NewGuid(), -1), Mensalidade(Guid.NewGuid(), 0, 9.9m, 12) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await s.Para(s.Nova, "mensalidades", ruim)).StatusCode);
+        Assert.Equal(chamadas, s.Mp.Autorizacoes.Count);
+
+        var (da, db, dona) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await Servidor.Dados(await s.Para(s.Nova, "mensalidades", Mensalidade(da, 7, 19.9m)));
+        Assert.Equal("Bearer TOKEN-777002", s.Mp.Autorizacoes.Last(x => x.Caminho == "preapproval").Token);
+        await Servidor.Dados(await s.Para(s.Segunda, "mensalidades", Mensalidade(db, 30, 29.9m)));
+        Assert.Equal("Bearer TOKEN-888003", s.Mp.Autorizacoes.Last(x => x.Caminho == "preapproval").Token);
+        await s.Post("mensalidades", Mensalidade(dona, 15));
+        Assert.Equal("Bearer TOKEN-DO-DONO", s.Mp.Autorizacoes.Last(x => x.Caminho == "preapproval").Token);
+
+        // Repetir o mesmo pedido nao cria outra.
+        var total = s.Mp.Mensais.Count;
+        await Servidor.Dados(await s.Para(s.Nova, "mensalidades", Mensalidade(da, 7, 19.9m)));
+        Assert.Equal(total, s.Mp.Mensais.Count);
+
+        // Uma nao ve nem cancela a da outra, mesmo sabendo o codigo dela no MP.
+        var idDaA = (string)(await Servidor.Dados(await s.Da(s.Nova, $"mensalidades/{da}")))["id"]!;
+        foreach (var q in new[] { "", "?id=" + idDaA })
+        {
+            foreach (var rota in new[] { $"api/apps/lojas/{s.Segunda}/pagamentos/mensalidades/{da}{q}", $"api/apps/pagamentos/mensalidades/{da}{q}" })
+            {
+                Assert.False((await s.Http.GetAsync(rota)).IsSuccessStatusCode);
+                Assert.False((await s.Http.DeleteAsync(rota)).IsSuccessStatusCode);
+            }
+            Assert.Equal(HttpStatusCode.NotFound, (await s.Da(s.Nova, $"mensalidades/{dona}{q}")).StatusCode);
+        }
+        Assert.All(s.Mp.Mensais.Values, m => Assert.NotEqual("cancelled", (string?)m.Dados["status"]));
+
+        // Cancelar nos dias gratis: nada foi nem sera cobrado.
+        var fim = await Servidor.Dados(await s.Http.DeleteAsync($"api/apps/lojas/{s.Nova}/pagamentos/mensalidades/{da}"));
+        Assert.True((string)fim["status"]! == "cancelled" && fim["proximaCobranca"] == null);
+        Assert.Empty((await Servidor.Dados(await s.Da(s.Nova, $"mensalidades/{da}")))["parcelas"]!.AsArray());
+        Assert.Equal("authorized", (string)(await Servidor.Dados(await s.Da(s.Segunda, $"mensalidades/{db}")))["status"]!);
+    }
+
+    /// <summary>Sem o modulo, parada ou sem conta: recusa com motivo. As que existem seguem com consulta e cancelamento.</summary>
+    [DeliveryDatabaseFact]
+    public async Task SemModuloOuParadaSoBarraAssinaturaNova()
+    {
+        await using var s = await Servidor.Criar();
+        s.Trocar(Chave);
+        s.Mp.Donos["a"] = 777002;
+        await s.Definir(s.Nova, true);
+        async Task Recusa(int status, string texto)
+        {
+            var r = await s.Para(s.Nova, "mensalidades", Mensalidade(Guid.NewGuid(), 7));
+            var t = JsonNode.Parse(await r.Content.ReadAsStringAsync())!.ToJsonString(new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            Assert.True(status == (int)r.StatusCode && t.Contains(texto), $"{(int)r.StatusCode} {t}");
+        }
+        await Recusa(422, "conectou a conta Mercado Pago");
+        await s.Conectar(s.Nova, "a");
+        var refs = new List<Guid>();
+        foreach (var _ in Enumerable.Range(0, 2)) { refs.Add(Guid.NewGuid()); await Servidor.Dados(await s.Para(s.Nova, "mensalidades", Mensalidade(refs[^1], 7))); }
+
+        s.Mp.RecusarAssinatura = true;
+        await Recusa(502, "recusou");
+        s.Mp.RecusarAssinatura = false;
+
+        s.SemModulos.Add("ZC_ASSINATURAS");
+        await Recusa(403, "módulo Assinaturas");
+        Assert.Equal("authorized", (string)(await Servidor.Dados(await s.Da(s.Nova, $"mensalidades/{refs[0]}")))["status"]!);
+        await Servidor.Dados(await s.Http.DeleteAsync($"api/apps/lojas/{s.Nova}/pagamentos/mensalidades/{refs[0]}"));
+        s.SemModulos.Clear();
+
+        await s.Definir(s.Nova, false);
+        await Recusa(403, "não está vendendo");
+        Assert.Equal("authorized", (string)(await Servidor.Dados(await s.Da(s.Nova, $"mensalidades/{refs[1]}")))["status"]!);
+        Assert.Equal("cancelled", (string)(await Servidor.Dados(await s.Http.DeleteAsync($"api/apps/lojas/{s.Nova}/pagamentos/mensalidades/{refs[1]}")))["status"]!);
+    }
+
+    /// <summary>Trocou de conta: a antiga segue na conta em que nasceu e a nova vai para a outra. A Gestao cancela as duas, so as desta loja.</summary>
+    [DeliveryDatabaseFact]
+    public async Task TrocaDeContaEGestaoCancelaTodas()
+    {
+        await using var s = await Servidor.Criar();
+        s.Trocar(Chave);
+        (s.Mp.Donos["a"], s.Mp.Donos["b"], s.Mp.Donos["c"]) = (777002, 888003, 777002);
+        await s.Definir(s.Nova, true);
+        await s.Definir(s.Segunda, true);
+        await s.Conectar(s.Nova, "a");
+        await s.Conectar(s.Segunda, "c"); // a mesma conta do MP recebe pelas duas lojas
+        var (antiga, nova, alheia, recusada) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await Servidor.Dados(await s.Para(s.Nova, "mensalidades", Mensalidade(antiga, 7)));
+        await Servidor.Dados(await s.Para(s.Segunda, "mensalidades", Mensalidade(alheia, 7)));
+        s.Mp.RecusarAssinatura = true;
+        await s.Para(s.Nova, "mensalidades", Mensalidade(recusada));
+        s.Mp.RecusarAssinatura = false;
+        await s.Conectar(s.Nova, "b");
+        await Servidor.Dados(await s.Para(s.Nova, "mensalidades", Mensalidade(nova)));
+        s.Mp.Autorizacoes.Clear();
+        Assert.Equal("authorized", (string)(await Servidor.Dados(await s.Da(s.Nova, $"mensalidades/{antiga}")))["status"]!);
+        Assert.All(s.Mp.Autorizacoes, x => Assert.Equal("Bearer TOKEN-777002", x.Token));
+        s.Mp.Autorizacoes.Clear();
+        await Servidor.Dados(await s.Da(s.Nova, $"mensalidades/{nova}"));
+        Assert.All(s.Mp.Autorizacoes, x => Assert.Equal("Bearer TOKEN-888003", x.Token));
+
+        // A recusada acabou de nascer: por alguns minutos nao da para garantir que ela nao existe.
+        var gestao = await s.Assinaturas(s.Nova);
+        Assert.True(gestao is { Ativas: 2, SemConferir: 1 }, $"{gestao.Ativas} {gestao.SemConferir}");
+        await s.Execute("UPDATE apps_assinatura_conta SET criada_em = NOW() - INTERVAL '1 day'");
+        Assert.Equal(0, (await s.Assinaturas(s.Nova)).SemConferir);
+
+        var mudou = await Assert.ThrowsAsync<PagamentoException>(() => s.CancelarTodas(s.Nova, 1));
+        Assert.True(mudou.Http == 409 && (int)mudou.Detalhes!["ativas"]! == 2);
+        Assert.Equal(2, (await s.Assinaturas(s.Nova)).Ativas);
+
+        // O MP falhou em uma: diz quantas faltaram, e repetir termina.
+        s.Mp.FalharCancelamentos = 1;
+        var parte = await s.CancelarTodas(s.Nova, 2);
+        Assert.True(parte is { Canceladas: 1, Ativas: 1 });
+        Assert.True(await s.CancelarTodas(s.Nova, 1) is { Canceladas: 1, Ativas: 0 });
+        Assert.Equal(1, (await s.Assinaturas(s.Segunda)).Ativas);
+        Assert.Equal(2L, await s.Scalar<long>("SELECT count(*) FROM pagamento_auditoria WHERE acao = 'assinaturas_canceladas' AND ator_id = 1"));
+        Assert.True(await s.CancelarTodas(s.Nova, 0) is { Canceladas: 0, Ativas: 0 });
+
+        // A loja tirou a autorizacao no MP: nao da para saber, e isso aparece.
+        await s.Desautorizar(777002);
+        Assert.True(await s.Assinaturas(s.Segunda) is { Ativas: 0, SemConferir: 1 });
+    }
+
+    /// <summary>As assinaturas que a loja principal ja tinha, de antes do registro da conta, nao se perdem quando ela troca de conta.</summary>
+    [DeliveryDatabaseFact]
+    public async Task AssinaturaAntigaSemRegistroSobreviveATroca()
+    {
+        await using var s = await Servidor.Criar();
+        s.Trocar(Chave);
+        await s.Conectar(s.Loja, "abc");
+        var (m, anual) = (Guid.NewGuid(), Guid.NewGuid());
+        await s.Post("mensalidades", Mensalidade(m, 15));
+        await s.Post("mensalidades", Mensalidade(anual, 0, 99m, 12));
+        await s.Execute("DELETE FROM apps_assinatura_conta");
+        Assert.Equal(15, (int)(await s.Get($"mensalidades/{m}"))["diasGratis"]!);
+        s.Mp.Donos["nova"] = 888003;
+        s.Produtos.Ativas = 2;
+        Assert.Contains("PAG_TROCA_COM_ASSINATURAS", await s.Ligar(s.Loja, "nova"));
+        await s.Conectar(s.Loja, "nova");
+        Assert.Equal("authorized", (string)(await s.Get($"mensalidades/{m}"))["status"]!);
+        s.Mp.Autorizacoes.Clear();
+        Assert.Contains("cancelled", await (await s.Http.DeleteAsync($"api/apps/pagamentos/mensalidades/{m}")).Content.ReadAsStringAsync());
+        Assert.All(s.Mp.Autorizacoes, a => Assert.Equal("Bearer TOKEN-DO-DONO", a.Token)); // achou uma vez, ficou registrada
+        Assert.Equal(12, (int)(await s.Get($"mensalidades/{anual}"))["meses"]!);
+        Assert.Equal(HttpStatusCode.NotFound, (await s.Http.GetAsync($"api/apps/pagamentos/mensalidades/{Guid.NewGuid()}")).StatusCode);
+    }
+
+    private sealed class ProdutosFalsos : APIBack.Payments.Conexao.IAssinaturasDaConta
+    {
+        public int? Ativas = 0;
+        public Task<int?> AtivasAsync(Guid loja, CancellationToken ct = default) => Task.FromResult(Ativas);
     }
 
     /// <summary>API publicada antes da migracao, ou migracao desfeita: a loja que ja vendia segue igual e nenhuma outra entra.</summary>
@@ -385,7 +563,10 @@ INSERT INTO estabelecimentos (id, nome_fantasia) VALUES (gen_random_uuid(), 'Sem
         public Guid Loja => _loja;
         public Guid DoOutro => _outra;
         public Guid Nova { get; } = Guid.NewGuid();
+        public Guid Segunda { get; } = Guid.NewGuid();
         public bool TemModulo { get; set; } = true;
+        public HashSet<string> SemModulos { get; } = new();
+        public ProdutosFalsos Produtos { get; } = new();
         private readonly string _schema = "apps_pag_" + Guid.NewGuid().ToString("N");
         private WebApplication _app = null!;
         private NpgsqlDataSource _source = null!;
@@ -406,7 +587,7 @@ CREATE TABLE conversas (id uuid PRIMARY KEY);
 CREATE TABLE clientes (id uuid PRIMARY KEY);
 CREATE TABLE cardapio_pedido_publico (id uuid PRIMARY KEY, id_estabelecimento uuid, status_pagamento text);
 CREATE TABLE delivery_tracking_schema_versions (version text PRIMARY KEY);
-INSERT INTO estabelecimentos VALUES (@L, 'Mensagens'), (@O, 'Outro'), (@N, 'Lojinha da Ação');", new { L = s._loja, O = s._outra, N = s.Nova });
+INSERT INTO estabelecimentos VALUES (@L, 'Mensagens'), (@O, 'Outro'), (@N, 'Lojinha da Ação'), (@S, 'Segunda');", new { L = s._loja, O = s._outra, N = s.Nova, S = s.Segunda });
             foreach (var m in new[] { "20261031_01_mercadopago_nucleo", "20261101_20_pagamentos_gestao_oauth", "20261102_60_mercadopago_orders", "20261104_10_pagamentos_multigateway", "chat e comercial", "20261129_01_infinitepay_checkout",
                          "20261129_07_cobranca_chat_link", "20261202_01_infinitepay_conta_zippy", "",
                          "20270108_01_pagamentos_apps", "20270108_01_pagamentos_apps", "20270108_02_pagamentos_apps_verify", "20270111_01_lojas_zippyclick", "20270111_01_lojas_zippyclick", "20270111_02_lojas_zippyclick_verify" })
@@ -429,7 +610,8 @@ INSERT INTO estabelecimentos VALUES (@L, 'Mensagens'), (@O, 'Outro'), (@N, 'Loji
             b.Services.AddSingleton(s._source);
             b.Services.AddPagamentosMercadoPago(b.Configuration);
             var situacao = new Moq.Mock<APIBack.Service.ISituacaoComercialService>();
-            situacao.Setup(x => x.TemModuloAsync(Moq.It.IsAny<Guid>(), Moq.It.IsAny<string>(), Moq.It.IsAny<CancellationToken>())).ReturnsAsync(() => s.TemModulo);
+            situacao.Setup(x => x.TemModuloAsync(Moq.It.IsAny<Guid>(), Moq.It.IsAny<string>(), Moq.It.IsAny<CancellationToken>())).ReturnsAsync((Guid _, string m, CancellationToken _) => s.TemModulo && !s.SemModulos.Contains(m));
+            b.Services.AddSingleton<APIBack.Payments.Conexao.IAssinaturasDaConta>(s.Produtos);
             b.Services.AddSingleton(situacao.Object);
             foreach (var h in b.Services.Where(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType?.Namespace?.StartsWith("APIBack") == true).ToList())
                 b.Services.Remove(h);
@@ -465,8 +647,25 @@ ON CONFLICT (ambiente) DO UPDATE SET habilitado = TRUE, lojas_podem_conectar = T
             return await e.ServiceProvider.GetRequiredService<APIBack.Payments.Apps.ILojasZippyClickService>().ListarAsync();
         }
         public Task Desconectar(Guid loja) => Com<APIBack.Payments.Conexao.IMercadoPagoConexaoLojaService>(x => x.DesconectarAsync(loja, 1, true));
-        public Task Conectar(Guid loja, string codigo) => Com<APIBack.Payments.Conexao.IMercadoPagoConexaoLojaService>(async x =>
-            Assert.Contains("mercadopago=ok", await x.ConcluirAsync(codigo, HttpUtility.ParseQueryString(new Uri((await x.ConectarAsync(loja, 1, true)).UrlAutorizacao).Query)["state"], null)));
+        public async Task Conectar(Guid loja, string codigo) => Assert.Contains("mercadopago=ok", await Ligar(loja, codigo, true));
+        public async Task<string> Ligar(Guid loja, string codigo, bool trocar = false)
+        {
+            var volta = "";
+            await Com<APIBack.Payments.Conexao.IMercadoPagoConexaoLojaService>(async x => volta = await x.ConcluirAsync(codigo,
+                HttpUtility.ParseQueryString(new Uri((await x.ConectarAsync(loja, 1, true, default, null, trocar)).UrlAutorizacao).Query)["state"], null));
+            return volta;
+        }
+
+        public Task<HttpResponseMessage> Da(Guid loja, string rota) => Http.GetAsync($"api/apps/lojas/{loja}/pagamentos/{rota}");
+        public Task<HttpResponseMessage> Para(Guid loja, string rota, object corpo) => Http.PostAsJsonAsync($"api/apps/lojas/{loja}/pagamentos/{rota}", corpo);
+        public Task<APIBack.Payments.Apps.AssinaturasDaLojaDto> Assinaturas(Guid loja) => NaGestao(loja, x => x.AssinaturasDaLojaAsync());
+        public Task<APIBack.Payments.Apps.AssinaturasDaLojaDto> CancelarTodas(Guid loja, int quantas) => NaGestao(loja, x => x.CancelarTodasAsync(quantas, 1));
+        private async Task<APIBack.Payments.Apps.AssinaturasDaLojaDto> NaGestao(Guid loja, Func<APIBack.Payments.Apps.IAppsPagamentosService, Task<APIBack.Payments.Apps.AssinaturasDaLojaDto>> fazer)
+        {
+            using var e = _app.Services.CreateScope();
+            e.ServiceProvider.GetRequiredService<APIBack.Payments.Apps.AppSistemaAtual>().Loja = await e.ServiceProvider.GetRequiredService<APIBack.Payments.Apps.ILojasZippyClickService>().ObterAsync(loja);
+            return await fazer(e.ServiceProvider.GetRequiredService<APIBack.Payments.Apps.IAppsPagamentosService>());
+        }
         public Task Desautorizar(long usuario) => Com<IEnumerable<IMercadoPagoTopicoHandler>>(async x =>
             Assert.Equal("processado", (await x.Single(h => h.Atende("mp-connect")).ProcessarAsync(new MpWebhookEvento { Ambiente = "producao", Topico = "mp-connect", Acao = "application.deauthorized", MpUserId = usuario, DataId = "1" }, CancellationToken.None)).Status));
 
@@ -508,8 +707,11 @@ ON CONFLICT (ambiente) DO UPDATE SET habilitado = TRUE, lojas_podem_conectar = T
         public Dictionary<string, long> Donos { get; } = new();
         private long _proximo = 9_000_000_000;
         private readonly ConcurrentDictionary<string, long> _porChave = new();
-        private JsonObject? _mensal;
-        public JsonObject? Mensal => _mensal;
+        public static readonly DateTimeOffset Hoje = new(2027, 1, 10, 12, 0, 0, TimeSpan.Zero);
+        public ConcurrentDictionary<string, (long Conta, JsonObject Dados)> Mensais { get; } = new();
+        public JsonObject? Mensal { get; private set; }
+        public bool RecusarAssinatura { get; set; }
+        public int FalharCancelamentos;
         public ConcurrentDictionary<long, MpPagamento> Pagamentos { get; } = new();
         public ConcurrentQueue<(string Caminho, string? Token)> Autorizacoes { get; } = new();
         public (string Status, string Detalhe) ProximoCartao { get; set; } = ("approved", "accredited");
@@ -577,16 +779,30 @@ ON CONFLICT (ambiente) DO UPDATE SET habilitado = TRUE, lojas_podem_conectar = T
                 return MpOrdersFalso.Resposta(pag);
             if (caminho == "preapproval")
             {
-                _mensal = JsonNode.Parse(texto!)!.AsObject();
-                _mensal["id"] = "assin1";
-                return Json(_mensal);
+                if (RecusarAssinatura) return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                // Mesma chave na mesma conta = a mesma assinatura, como o MP faz.
+                return Json(Mensal = Mensais.GetOrAdd("assin" + usuario + "-" + q.Headers.GetValues("X-Idempotency-Key").First(), id =>
+                {
+                    var m = JsonNode.Parse(texto!)!.AsObject();
+                    m["id"] = id;
+                    m["next_payment_date"] = Hoje.AddDays((int?)m["auto_recurring"]!["free_trial"]?["frequency"] ?? 30).ToString("O");
+                    return (usuario, m);
+                }).Dados);
             }
-            if (caminho == "preapproval/search") return Json(new JsonObject { ["results"] = new JsonArray(_mensal!.DeepClone()) });
-            if (caminho == "preapproval/assin1")
+            // Cada conta so enxerga as suas.
+            if (caminho == "preapproval/search")
             {
-                if (q.Method == HttpMethod.Put) _mensal!["status"] = "cancelled";
-                return Json(_mensal!);
+                var referencia = HttpUtility.ParseQueryString(q.RequestUri.Query)["external_reference"];
+                return Json(new JsonObject { ["results"] = new JsonArray(Mensais.Values.Where(m => m.Conta == usuario && (string?)m.Dados["external_reference"] == referencia).Select(m => m.Dados.DeepClone()).ToArray()) });
             }
+            if (caminho.StartsWith("preapproval/") && Mensais.TryGetValue(caminho.Split('/')[1], out var achada) && achada.Conta == usuario)
+            {
+                if (q.Method == HttpMethod.Put && Interlocked.Decrement(ref FalharCancelamentos) >= 0) return new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("{}") };
+                if (q.Method == HttpMethod.Put) achada.Dados["status"] = "cancelled";
+                return Json(achada.Dados);
+            }
+            if (caminho == "authorized_payments/search" && Mensais.GetValueOrDefault(HttpUtility.ParseQueryString(q.RequestUri.Query)["preapproval_id"]!).Dados?["auto_recurring"]?["free_trial"] != null)
+                return Json(new JsonObject { ["results"] = new JsonArray() });
             if (caminho == "authorized_payments/search")
                 return Json(JsonNode.Parse("{\"results\":[{\"id\":1,\"preapproval_id\":\"assin1\",\"status\":\"processed\",\"transaction_amount\":9.9,\"currency_id\":\"BRL\",\"debit_date\":\"2026-12-23T10:00:00.000-04:00\",\"payment\":{\"id\":777,\"status\":\"approved\",\"status_detail\":\"accredited\"}},{\"id\":2,\"status\":\"scheduled\",\"transaction_amount\":9.9}]}")!);
             return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
