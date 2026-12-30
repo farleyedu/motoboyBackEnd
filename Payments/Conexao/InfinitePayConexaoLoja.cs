@@ -54,6 +54,7 @@ namespace APIBack.Payments.Conexao
     {
         Task<InfinitePayConfiguracaoDto> EstadoAsync(Guid loja, CancellationToken ct = default);
         Task<InfinitePayConfiguracaoDto> ConfigurarAsync(Guid loja, int usuarioId, InfinitePayConfiguracaoRequest request, CancellationToken ct = default);
+        Task<InfinitePayConfiguracaoDto> ExcluirAsync(Guid loja, int usuarioId, CancellationToken ct = default);
     }
 
     public sealed class InfinitePayConexaoLojaService : IInfinitePayConexaoLojaService
@@ -125,7 +126,10 @@ SELECT id, id_conta, versao, infinite_tag_snapshot, api_key_cifrada, ativa
                         new { ativa.Id }, tx, cancellationToken: ct));
 
                 var versaoId = Guid.NewGuid();
-                var numero = ativa == null ? conta.Versao : conta.Versao + 1;
+                // Conta nova usa a versao 1; depois de excluida e cadastrada de novo, segue a numeracao.
+                var numero = await cx.ExecuteScalarAsync<int>(new CommandDefinition(
+                    "SELECT COALESCE(MAX(versao), 0) + 1 FROM infinitepay_conta_versao WHERE id_conta = @Conta",
+                    new { Conta = conta.Id }, tx, cancellationToken: ct));
                 var cifrada = segredo == null ? null : _segredos.Proteger(segredo, SegredoContexto.InfinitePayApiKey(versaoId));
                 await cx.ExecuteAsync(new CommandDefinition(@"
 INSERT INTO infinitepay_conta_versao (id, id_conta, id_estabelecimento, versao, infinite_tag_snapshot, api_key_cifrada, criada_por)
@@ -163,13 +167,45 @@ ON CONFLICT (id_estabelecimento, provedor) DO UPDATE
             return await EstadoAsync(cx, null, loja, ct);
         }
 
+        /// <summary>
+        /// Exclui a conta: some da tela e nao cria mais cobranca. A linha e as versoes ficam, porque as cobrancas ja criadas
+        /// apontam para elas e o aviso de pagamento ainda precisa ser conferido. Salvar de novo traz a conta de volta.
+        /// </summary>
+        public async Task<InfinitePayConfiguracaoDto> ExcluirAsync(Guid loja, int usuarioId, CancellationToken ct = default)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            await using var tx = await cx.BeginTransactionAsync(ct);
+            await cx.ExecuteAsync(new CommandDefinition(
+                "SELECT pg_advisory_xact_lock(hashtext('infinitepay_conta_loja:' || @Loja::text))",
+                new { Loja = loja }, tx, cancellationToken: ct));
+            var conta = await cx.ExecuteScalarAsync<Guid?>(new CommandDefinition(@"
+UPDATE infinitepay_conta_loja SET habilitada = FALSE, ultimo_erro = NULL, atualizado_por = @Usuario, updated_at = NOW()
+ WHERE id_estabelecimento = @Loja
+   AND EXISTS (SELECT 1 FROM infinitepay_conta_versao v WHERE v.id_conta = infinitepay_conta_loja.id AND v.ativa)
+RETURNING id", new { Loja = loja, Usuario = usuarioId }, tx, cancellationToken: ct))
+                ?? throw PagamentoException.NaoEncontrado("Nenhuma conta InfinitePay cadastrada.");
+            await cx.ExecuteAsync(new CommandDefinition(
+                "UPDATE infinitepay_conta_versao SET ativa = FALSE, rotacionada_em = NOW() WHERE id_conta = @Conta AND ativa",
+                new { Conta = conta }, tx, cancellationToken: ct));
+            await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE pagamento_provedor_loja SET habilitado = FALSE, ultimo_erro = NULL, atualizado_por = @Usuario, updated_at = NOW()
+ WHERE id_estabelecimento = @Loja AND provedor = 'infinitepay'", new { Loja = loja, Usuario = usuarioId }, tx, cancellationToken: ct));
+            // As proximas cobrancas voltam para o Mercado Pago.
+            await cx.ExecuteAsync(new CommandDefinition(@"
+UPDATE pagamento_preferencia_provedor SET provedor = 'mercadopago', atualizado_por = @Usuario, updated_at = NOW()
+ WHERE id_estabelecimento = @Loja AND provedor = 'infinitepay'", new { Loja = loja, Usuario = usuarioId }, tx, cancellationToken: ct));
+            await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "infinitepay_conta_loja", conta.ToString(), "conta_excluida", "usuario", usuarioId, new { }, ct);
+            await tx.CommitAsync(ct);
+            return await EstadoAsync(cx, null, loja, ct);
+        }
+
         private static async Task<InfinitePayConfiguracaoDto> EstadoAsync(NpgsqlConnection cx, NpgsqlTransaction? tx, Guid loja, CancellationToken ct)
         {
             var row = await cx.QueryFirstOrDefaultAsync<EstadoRow>(new CommandDefinition(@"
 SELECT c.infinite_tag_normalizada, c.habilitada, c.status, c.versao, c.ultimo_erro, c.recebimento_validado_em,
        (v.api_key_cifrada IS NOT NULL) AS tem_api_key
   FROM infinitepay_conta_loja c
-  LEFT JOIN infinitepay_conta_versao v ON v.id_conta = c.id AND v.ativa
+  JOIN infinitepay_conta_versao v ON v.id_conta = c.id AND v.ativa
  WHERE c.id_estabelecimento = @Loja", new { Loja = loja }, tx, cancellationToken: ct));
             if (row == null) return new InfinitePayConfiguracaoDto();
             return new InfinitePayConfiguracaoDto

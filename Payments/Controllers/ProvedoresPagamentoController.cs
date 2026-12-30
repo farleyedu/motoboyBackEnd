@@ -37,11 +37,18 @@ namespace APIBack.Payments.Controllers
             return _conexao.ConfigurarAsync(Loja(), usuario, request, HttpContext.RequestAborted);
         }, _logger);
 
+        [HttpDelete]
+        public Task<IActionResult> Excluir() => Executar(() =>
+        {
+            var usuario = UsuarioGerente();
+            return _conexao.ExcluirAsync(Loja(), usuario, HttpContext.RequestAborted);
+        }, _logger);
+
         private int UsuarioGerente()
         {
             var usuario = HttpContext.GetUserId() ?? throw new PagamentoException(PagamentoCodigos.NaoAutenticado, 401, "Usuário não autenticado.");
             if (!ConexaoMercadoPagoAcesso.PodeGerenciar(HttpContext))
-                throw PagamentoException.SemPermissao("So o dono ou o gerente da loja pode mudar a configuracao da InfinitePay.");
+                throw PagamentoException.SemPermissao("So um gerente, ou quem tem a permissao de contas, pode mudar a configuracao da InfinitePay.");
             return usuario;
         }
 
@@ -74,7 +81,7 @@ namespace APIBack.Payments.Controllers
         {
             var usuario = HttpContext.GetUserId() ?? throw new PagamentoException(PagamentoCodigos.NaoAutenticado, 401, "Usuário não autenticado.");
             if (!ConexaoMercadoPagoAcesso.PodeGerenciar(HttpContext))
-                throw PagamentoException.SemPermissao("So o dono ou o gerente da loja pode mudar os provedores de pagamento.");
+                throw PagamentoException.SemPermissao("So um gerente, ou quem tem a permissao de contas, pode mudar os provedores de pagamento.");
             return _provedores.SalvarAsync(Loja(), usuario, request, HttpContext.RequestAborted);
         }, _logger);
 

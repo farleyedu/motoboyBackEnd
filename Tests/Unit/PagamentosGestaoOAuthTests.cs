@@ -1,3 +1,4 @@
+using APIBack.Security;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -112,6 +113,20 @@ public sealed class PagamentosGestaoOAuthTests
         http.Items["TipoAcessoEmpresa"] = empresa;
         http.Items["TipoAcesso"] = loja;
         Assert.Equal(pode, ConexaoMercadoPagoAcesso.PodeGerenciar(http));
+    }
+
+    [Fact]
+    public void APermissaoDeContasLiberaQuemNaoEGerente()
+    {
+        var http = new DefaultHttpContext();
+        http.Items["UserId"] = 9;
+        http.Items["TipoAcesso"] = "atendente";
+        http.Items["Permissoes"] = new Dictionary<string, List<string>> { ["Configuracoes"] = new() { "configurar" } };
+        Assert.False(ConexaoMercadoPagoAcesso.PodeGerenciar(http));
+        http.Items["Permissoes"] = new Dictionary<string, List<string>> { ["Configuracoes"] = new() { "gerenciar_contas" } };
+        Assert.True(ConexaoMercadoPagoAcesso.PodeGerenciar(http));
+        Assert.False(ConexaoMercadoPagoAcesso.EhGerente(http));
+        Assert.Contains("gerenciar_contas", EstablishmentPermissions.Catalog()["Configuracoes"]);
     }
 
     [Fact]

@@ -14,9 +14,13 @@ namespace APIBack.Payments.Controllers
     /// <summary>Quem mexe na conexao MP da loja. Fica fora do catalogo de modulos: Integracoes vale antes de contratar modulos premium.</summary>
     public static class ConexaoMercadoPagoAcesso
     {
-        /// <summary>Conectar, desconectar e mudar meios: dono, gerente da empresa ou gerente da loja (ou super admin).</summary>
-        public static bool PodeGerenciar(HttpContext http) =>
+        /// <summary>Dono, gerente da empresa ou gerente da loja (ou super admin).</summary>
+        public static bool EhGerente(HttpContext http) =>
             http.IsSuperAdmin() || RoleCatalog.CanViewUsers(http.GetTipoAcessoEmpresa(), http.GetTipoAcesso(), false);
+
+        /// <summary>Editar e excluir as contas da loja: gerente, ou quem recebeu a permissao de contas.</summary>
+        public static bool PodeGerenciar(HttpContext http) =>
+            EhGerente(http) || http.TemPermissao("Configuracoes", EstablishmentPermissions.AcaoGerenciarContas);
 
         /// <summary>Ver estado e transacoes: quem gerencia ou quem tem Financeiro:visualizar.</summary>
         public static bool PodeVer(HttpContext http) => PodeGerenciar(http) || http.TemPermissao("Financeiro", "visualizar");
@@ -82,7 +86,7 @@ namespace APIBack.Payments.Controllers
         {
             var usuario = HttpContext.GetUserId() ?? throw new PagamentoException(PagamentoCodigos.NaoAutenticado, 401, "Usuário não autenticado.");
             if (!ConexaoMercadoPagoAcesso.PodeGerenciar(HttpContext))
-                throw PagamentoException.SemPermissao("Só o dono ou o gerente da loja pode mudar a conexão com o Mercado Pago.");
+                throw PagamentoException.SemPermissao("Só um gerente, ou quem tem a permissão de contas, pode mudar a conexão com o Mercado Pago.");
             return acao(Loja(), usuario);
         }, _logger);
 

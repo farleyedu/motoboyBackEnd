@@ -51,6 +51,26 @@ public class ContaQueRecebeTests
     }
 
     [Fact]
+    public async Task Quem_tem_a_permissao_de_contas_exclui_e_o_servidor_dos_produtos_fica_sabendo()
+    {
+        _conexao.Setup(x => x.DesconectarAsync(Loja, 7, true, It.IsAny<CancellationToken>())).ReturnsAsync(new DesconectarResultado("desconectada"));
+        _produtos.Setup(p => p.AcaoAsync(Loja, "conferir-conta", It.IsAny<JsonElement>(), 7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProdutosResultado(200, JsonDocument.Parse("{}").RootElement.Clone(), null));
+
+        var sem = Rota(Loja, null, "atendente");
+        Assert.Equal(403, Status(await sem.Excluir(true)));
+
+        var com = Rota(Loja, null, "atendente");
+        com.HttpContext.Items["Permissoes"] = new Dictionary<string, List<string>> { ["Configuracoes"] = new() { "configurar", "gerenciar_contas" } };
+        Assert.Equal(200, Status(await com.Excluir(true)));
+        _conexao.Verify(x => x.DesconectarAsync(Loja, 7, true, It.IsAny<CancellationToken>()), Times.Once());
+        _produtos.Verify(p => p.AcaoAsync(Loja, "conferir-conta", It.IsAny<JsonElement>(), 7, It.IsAny<CancellationToken>()), Times.Once());
+
+        var suporte = Rota(Loja, "dono", null, super: true);
+        Assert.Equal(403, Status(await suporte.Excluir(true)));
+    }
+
+    [Fact]
     public async Task Fora_da_loja_dona_ou_sem_a_permissao_nada_abre()
     {
         foreach (var c in new[] { Rota(Outra, "dono", null), Rota(Loja, "dono", null, configurar: false) })

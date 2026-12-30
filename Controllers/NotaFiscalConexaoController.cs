@@ -79,7 +79,7 @@ public sealed class NotaFiscalConexaoController : ControllerBase
     private void Autorizar()
     {
         if (!ConexaoMercadoPagoAcesso.PodeGerenciar(HttpContext))
-            throw NotaFiscalException.SemPermissao("So o dono ou o gerente da loja pode mexer na nota fiscal.");
+            throw NotaFiscalException.SemPermissao("So um gerente, ou quem tem a permissao de contas, pode mexer na nota fiscal.");
     }
 
     private async Task<IActionResult> Executar<T>(Func<Task<T>> operacao)

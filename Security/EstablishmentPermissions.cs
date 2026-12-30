@@ -12,6 +12,9 @@ public static class EstablishmentPermissions
     private static readonly HashSet<string> Administrative = new(StringComparer.OrdinalIgnoreCase)
         { "Configuracoes", "Usuarios", "Estabelecimentos", "Empresas" };
 
+    /// <summary>Editar e excluir as contas ligadas a loja (Mercado Pago, InfinitePay, nota fiscal). Gerentes ja tem.</summary>
+    public const string AcaoGerenciarContas = "gerenciar_contas";
+
     public static Dictionary<string, List<string>> Resolve(string? json, string[]? modules,
         IReadOnlyCollection<string>? funcoesDesligadas = null)
     {
@@ -119,6 +122,9 @@ public static class EstablishmentPermissions
         // "configurar" do WhatsApp (conectar/desconectar o numero da loja) e checado no CanaisWhatsappService, sem atributo.
         result["WhatsApp"] = result.GetValueOrDefault("WhatsApp", Array.Empty<string>())
             .Append("configurar").Distinct().OrderBy(a => a).ToArray();
+        // Contas conectadas: conferida em ConexaoMercadoPagoAcesso, sem atributo.
+        result["Configuracoes"] = result.GetValueOrDefault("Configuracoes", Array.Empty<string>())
+            .Append(AcaoGerenciarContas).Distinct().OrderBy(a => a).ToArray();
         foreach (var module in new[] { "Usuarios", "Empresas", "Estabelecimentos" })
             result[module] = new[] { "visualizar", "criar", "editar", "excluir", "deletar" };
         return result;

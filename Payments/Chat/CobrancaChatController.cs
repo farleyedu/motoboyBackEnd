@@ -98,7 +98,7 @@ namespace APIBack.Payments.Chat
         [RequirePermission("Financeiro", "configurar")]
         public Task<IActionResult> SalvarConfig([FromBody] CobrancaChatConfigRequest? body) => Executar(() =>
         {
-            if (body?.LinkPagamentoHabilitado != null && !ConexaoMercadoPagoAcesso.PodeGerenciar(HttpContext))
+            if (body?.LinkPagamentoHabilitado != null && !ConexaoMercadoPagoAcesso.EhGerente(HttpContext))
                 throw PagamentoException.SemPermissao("So o proprietario ou o gerente libera o Link de pagamento (Pix ou cartao) no chat.");
             return _service.SalvarConfigAsync(Loja(), Ator(), body, HttpContext.RequestAborted);
         }, _logger);

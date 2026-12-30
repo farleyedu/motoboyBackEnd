@@ -58,6 +58,15 @@ SELECT NULLIF(COALESCE(u.nome, u.email, ''), '') FROM mp_conta_loja c JOIN usuar
         public Task<ConectarResultado> ConectarAsync(Guid loja, int usuario, bool trocarComAssinaturas, CancellationToken ct) =>
             conexao.ConectarAsync(loja, usuario, true, ct, IMercadoPagoConexaoLojaService.OrigemProdutos, trocarComAssinaturas);
 
+        /// <summary>Desliga a conta (as vendas ja feitas ficam) e avisa o servidor dos produtos, que fecha as vendas.</summary>
+        public async Task<DesconectarResultado> ExcluirAsync(Guid loja, int usuario, bool confirmar, CancellationToken ct)
+        {
+            var r = await conexao.DesconectarAsync(loja, usuario, confirmar, ct);
+            // A conta ja saiu: o aviso vai mesmo que a pessoa feche a tela.
+            await produtos.AcaoAsync(loja, "conferir-conta", JsonDocument.Parse("{}").RootElement.Clone(), usuario, CancellationToken.None);
+            return r;
+        }
+
         public Task<TentativaDto> TentativaAsync(Guid loja, Guid id, CancellationToken ct) => conexao.TentativaAsync(loja, id, ct);
 
         /// <summary>Pergunta ao Mercado Pago e avisa o servidor dos produtos, que abre ou fecha as vendas conforme a conta.</summary>
