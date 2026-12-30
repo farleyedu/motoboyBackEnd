@@ -54,7 +54,7 @@ namespace APIBack.Payments.Apps
     /// </summary>
     public sealed class AppsMensagensService(AppSistemaAtual atual, IAvisoCompraStore store, ICanalRepository canais, AvisoCompraEnvio envio) : IAppsMensagensService
     {
-        private Guid Loja => atual.Sistema?.IdEstabelecimento ?? Guid.Empty;
+        private Guid Loja => atual.IdLoja;
 
         public async Task<AppsAvisoCompraDto> AvisarCompraAsync(AppsAvisoCompraRequest r, CancellationToken ct)
         {

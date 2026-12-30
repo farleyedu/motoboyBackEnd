@@ -7,6 +7,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using APIBack.Payments.Assinaturas;
@@ -66,6 +67,9 @@ namespace APIBack.Payments.Apps
             return Ligados.FirstOrDefault(s => CryptographicOperations.FixedTimeEquals(h, SHA256.HashData(Encoding.UTF8.GetBytes(s.Chave!))));
         }
 
+        /// <summary>O sistema onde moram os produtos das outras lojas ZippyClick (as que a Gestao libera). E um so: o primeiro ligado.</summary>
+        public AppSistema? DasLojas => Ligados.FirstOrDefault();
+
         /// <summary>Endereco de volta do OAuth quando a loja e de um sistema; null para todas as outras (voltam ao painel da Zippy).</summary>
         public string? Retorno(Guid? loja, bool ok, string? codigo) => Ligados.FirstOrDefault(s => s.IdEstabelecimento == loja)?.Retorno(ok, codigo);
     }
@@ -74,6 +78,9 @@ namespace APIBack.Payments.Apps
     public sealed class AppSistemaAtual
     {
         public AppSistema? Sistema { get; set; }
+        /// <summary>Preenchida so nas portas <c>api/apps/lojas/{loja}</c>: outra loja, liberada pela Gestao, dentro do mesmo sistema. Null = a loja do sistema.</summary>
+        public LojaZippyClick? Loja { get; set; }
+        public Guid IdLoja => Loja?.Id ?? Sistema?.IdEstabelecimento ?? Guid.Empty;
     }
 
     public sealed class AppsContaDto
@@ -90,6 +97,9 @@ namespace APIBack.Payments.Apps
         public int[] MesesAceitos { get; set; } = AppsMensalRequest.MesesAceitos;
         /// <summary>Quantos dias gratis a assinatura pode ter. O sistema dos apps so oferece dias gratis se este campo existir.</summary>
         public int DiasGratisMax { get; set; } = AppsMensalRequest.DiasGratisMax;
+        /// <summary>So nas portas por loja: nome dela e se pode vender agora (liberada, ligada e com o Checkout).</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Nome { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Vende { get; set; }
     }
 
     public sealed class AppsCartao
@@ -232,7 +242,10 @@ namespace APIBack.Payments.Apps
         }
 
         private AppSistema Sistema => _atual.Sistema ?? throw PagamentoException.NaoConfigurado("Pagamentos dos apps não configurados.");
-        private Guid Loja => Sistema.IdEstabelecimento;
+        /// <summary>Outra loja, que nao a do sistema. Ela so faz venda avulsa e nao mexe nas preferencias do cardapio.</summary>
+        private LojaZippyClick? Outra => _atual.Loja;
+        private Guid Loja => Outra?.Id ?? Sistema.IdEstabelecimento;
+        private int? Usuario => Outra != null || Sistema.UsuarioId == 0 ? null : Sistema.UsuarioId;
 
         // ---- conta que recebe ----------------------------------------------------------------------------------------
 
@@ -240,7 +253,7 @@ namespace APIBack.Payments.Apps
         {
             var c = await _conexao.EstadoAsync(Loja, ct);
             // O dono dos apps nao tem a tela de preferencias da loja: conectar ja liga Pix e cartao.
-            if (c.Estado == "ativa" && !(c.Preferencias.PixAtivo && c.Preferencias.CartaoAtivo))
+            if (Outra == null && c.Estado == "ativa" && !(c.Preferencias.PixAtivo && c.Preferencias.CartaoAtivo))
                 await _conexao.SalvarPreferenciasAsync(Loja, Sistema.UsuarioId, new PreferenciasPagamentoDto
                 {
                     PixAtivo = true, CartaoAtivo = true, PresencialAtivo = false, PixValidadeMinutos = 1440, CartaoParcelasMax = 1
@@ -249,18 +262,25 @@ namespace APIBack.Payments.Apps
             return new AppsContaDto
             {
                 Disponivel = c.ConexaoDisponivel, Conectada = c.Conectada, Estado = c.Estado, Conta = c.MpUserIdMascarado, PublicKey = brick.PublicKey,
-                Teste = c.LiveMode == false, ConectadaEm = c.ConectadoEm
+                Teste = c.LiveMode == false, ConectadaEm = c.ConectadoEm,
+                MesesAceitos = Outra == null ? AppsMensalRequest.MesesAceitos : Array.Empty<int>(), DiasGratisMax = Outra == null ? AppsMensalRequest.DiasGratisMax : 0,
+                Nome = Outra?.Nome, Vende = Outra?.Vende
             };
         }
 
-        public Task<ConectarResultado> ConectarAsync(CancellationToken ct = default) => _conexao.ConectarAsync(Loja, Sistema.UsuarioId, true, ct);
+        public Task<ConectarResultado> ConectarAsync(CancellationToken ct = default) =>
+            Outra == null ? _conexao.ConectarAsync(Loja, Sistema.UsuarioId, true, ct) : throw SoNoPainel();
 
-        public Task<DesconectarResultado> DesconectarAsync(CancellationToken ct = default) => _conexao.DesconectarAsync(Loja, Sistema.UsuarioId, true, ct);
+        public Task<DesconectarResultado> DesconectarAsync(CancellationToken ct = default) =>
+            Outra == null ? _conexao.DesconectarAsync(Loja, Sistema.UsuarioId, true, ct) : throw SoNoPainel();
+
+        private static PagamentoException SoNoPainel() => PagamentoException.SemPermissao("A conta desta loja se conecta no painel dela.");
 
         // ---- Pix e cartao --------------------------------------------------------------------------------------------
 
         public async Task<AppsCobrancaDto> CobrarAsync(AppsCobrarRequest r, CancellationToken ct = default)
         {
+            if (Outra is { Vende: false }) throw new PagamentoException(PagamentoCodigos.LojaNaoLiberada, 403, "Esta loja não está vendendo agora.");
             if (r.Referencia == Guid.Empty) throw PagamentoException.Invalida("Referência obrigatória.", "referencia");
             var produto = string.IsNullOrWhiteSpace(r.Produto) ? null : r.Produto.Trim();
             if (produto?.Length > 40) throw PagamentoException.Invalida("Produto deve ter até 40 caracteres.", "produto");
@@ -270,7 +290,8 @@ namespace APIBack.Payments.Apps
                 await _pix.CriarAsync(new PixChargeRequest
                 {
                     IdEstabelecimento = Loja, Origem = OrigensPagamento.Apps, Valor = r.Valor, Descricao = r.Descricao ?? string.Empty,
-                    IdempotencyKey = Chave(r.Referencia), OrigemRefId = r.Referencia, Pagador = pagador, ValidadeMinutos = 1440
+                    IdempotencyKey = Chave(r.Referencia), OrigemRefId = r.Referencia, Pagador = pagador, ValidadeMinutos = 1440,
+                    SemPreferencias = Outra != null, TaxaPercentual = Outra?.TaxaPercentual
                 }, ct);
             }
             else if (r.Forma == MetodosPagamento.Cartao)
@@ -279,7 +300,8 @@ namespace APIBack.Payments.Apps
                 {
                     IdEstabelecimento = Loja, Origem = OrigensPagamento.Apps, Valor = r.Valor, Descricao = r.Descricao ?? string.Empty,
                     IdempotencyKey = Chave(r.Referencia), OrigemRefId = r.Referencia, Pagador = pagador, Token = r.Cartao?.Token ?? string.Empty,
-                    PaymentMethodId = r.Cartao?.Metodo ?? string.Empty, TextoFatura = Sistema.TextoFatura
+                    PaymentMethodId = r.Cartao?.Metodo ?? string.Empty, TextoFatura = Outra == null ? Sistema.TextoFatura : NomeNaFatura(Outra.Nome),
+                    SemPreferencias = Outra != null, TaxaPercentual = Outra?.TaxaPercentual
                 }, ct);
             }
             else throw PagamentoException.Invalida("Forma deve ser pix ou cartao.", "forma");
@@ -292,6 +314,15 @@ namespace APIBack.Payments.Apps
             return (await LerAsync(r.Referencia, ct))!;
         }
 
+        /// <summary>O nome da loja como cabe na fatura: sem acento, so letras e numeros, ate 13 caracteres.</summary>
+        public static string NomeNaFatura(string? nome)
+        {
+            var s = new string((nome ?? string.Empty).Normalize(NormalizationForm.FormD).Where(c => char.IsAsciiLetterOrDigit(c) || c == ' ').ToArray()).ToUpperInvariant();
+            s = string.Join(' ', s.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            s = (s.Length > 13 ? s[..13] : s).Trim();
+            return s.Length == 0 ? "COMPRA ONLINE" : s;
+        }
+
         public async Task<AppsCobrancaDto> CobrancaAsync(Guid referencia, CancellationToken ct = default)
         {
             var linha = await LerAsync(referencia, ct) ?? throw PagamentoException.NaoEncontrado();
@@ -299,7 +330,10 @@ namespace APIBack.Payments.Apps
             // Quem comprou esta olhando a tela: pergunta ao MP agora, sem esperar o aviso ou o conciliador.
             try
             {
-                await _sync.SincronizarOrderAsync(await _credenciais.LojaAsync(Loja, null, ct), linha.OrderId, "sistema", ct);
+                // Pela conta em que a venda nasceu, mesmo que a loja ja tenha trocado.
+                PagamentoIntent? venda;
+                await using (var cx = await _db.OpenConnectionAsync(ct)) venda = await PagamentoIntentSql.ObterAsync(cx, null, linha.Id, false, ct);
+                if (venda != null) await _sync.SincronizarOrderAsync(await _credenciais.ParaIntentAsync(venda, ct), linha.OrderId, "sistema", ct);
             }
             catch (Exception ex) when (ex is MercadoPagoApiException or PagamentoException)
             {
@@ -326,7 +360,7 @@ namespace APIBack.Payments.Apps
             {
                 var e = await _estornos.EstornarAsync(new EstornoRequest
                 {
-                    IntentId = linha.Id, IdEstabelecimento = Loja, Valor = r.Valor, Motivo = "Produto extra devolvido", UsuarioId = Sistema.UsuarioId == 0 ? null : Sistema.UsuarioId,
+                    IntentId = linha.Id, IdEstabelecimento = Loja, Valor = r.Valor, Motivo = "Produto extra devolvido", UsuarioId = Usuario,
                     IdempotencyKey = $"apps-devolver:{r.Chave:N}" + (n == 0 ? "" : $":{n}")
                 }, ct);
                 if (e.Status is not (StatusEstorno.Recusado or StatusEstorno.Falhou) || n >= 20) return new AppsDevolucaoDto { Status = e.Status, Valor = e.Valor };
@@ -357,8 +391,42 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
         // ---- mensalidade ---------------------------------------------------------------------------------------------
         // O MP cobra sozinho todo mes (ou todo ano, com Meses = 12). Nao cria pagamento_intent: a referencia e do sistema dos apps, e e ele quem registra cada parcela.
 
+        // As outras lojas so tem venda avulsa. A trava fica aqui, e nao so no servidor dos produtos.
+        private void SoDoSistema()
+        {
+            if (Outra != null) throw PagamentoException.Regra(PagamentoCodigos.LojaNaoLiberada, "Esta loja só tem venda avulsa: assinatura e dias grátis ainda não estão liberados.");
+        }
+
+        /// <summary>Guarda em que conta a assinatura nasce, antes de falar com o MP. A mesma referencia nunca muda de conta.</summary>
+        private async Task GuardarContaDaAssinaturaAsync(Guid referencia, Guid conta, CancellationToken ct)
+        {
+            try
+            {
+                await using var cx = await _db.OpenConnectionAsync(ct);
+                await cx.ExecuteAsync(new CommandDefinition("INSERT INTO apps_assinatura_conta (id_estabelecimento, referencia, id_conta_loja) VALUES (@Loja, @Ref, @Conta) ON CONFLICT DO NOTHING",
+                    new { Loja, Ref = referencia, Conta = conta }, cancellationToken: ct));
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable) { _logger.LogWarning("[mp.apps] ev=conta_da_assinatura_sem_tabela"); }
+        }
+
+        private async Task<Guid?> ContaGuardadaAsync(Guid referencia, CancellationToken ct)
+        {
+            try
+            {
+                await using var cx = await _db.OpenConnectionAsync(ct);
+                return await cx.ExecuteScalarAsync<Guid?>(new CommandDefinition("SELECT id_conta_loja FROM apps_assinatura_conta WHERE id_estabelecimento = @Loja AND referencia = @Ref",
+                    new { Loja, Ref = referencia }, cancellationToken: ct));
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable) { return null; }
+        }
+
+        /// <summary>A conta em que a assinatura nasceu. Assinatura antiga, sem registro: a conta atual, como sempre foi.</summary>
+        private async Task<CredencialRecebedora> ContaDaAssinaturaAsync(Guid referencia, CancellationToken ct) =>
+            await ContaGuardadaAsync(referencia, ct) is { } conta ? await _credenciais.ContaDaVendaAsync(Loja, conta, ct) : await _credenciais.LojaAsync(Loja, null, ct);
+
         public async Task<AppsMensalDto> AssinarAsync(AppsMensalRequest r, CancellationToken ct = default)
         {
+            SoDoSistema();
             if (r.Referencia == Guid.Empty) throw PagamentoException.Invalida("Referência obrigatória.", "referencia");
             if (r.Valor <= 0 || r.Valor > 9_999.99m || decimal.Round(r.Valor, 2) != r.Valor)
                 throw PagamentoException.Regra(PagamentoCodigos.ValorInvalido, "Valor da mensalidade inválido.");
@@ -368,6 +436,9 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
             if (string.IsNullOrWhiteSpace(r.Email) || string.IsNullOrWhiteSpace(r.Token) || string.IsNullOrWhiteSpace(r.Descricao) || r.Descricao.Length > 60)
                 throw PagamentoException.Invalida("Confira e-mail, cartão e descrição.");
             var cred = await _credenciais.LojaAsync(Loja, null, ct);
+            await GuardarContaDaAssinaturaAsync(r.Referencia, cred.IdContaLoja!.Value, ct);
+            if (await ContaGuardadaAsync(r.Referencia, ct) is { } nasceu && nasceu != cred.IdContaLoja)
+                throw PagamentoException.Estado("A loja trocou a conta que recebe. Comece a assinatura de novo.");
             var a = await MpAsync<MpPreapproval>(cred, HttpMethod.Post, "preapproval", new MpCriarPreapproval
             {
                 Reason = r.Descricao, ExternalReference = r.Referencia.ToString(), PayerEmail = r.Email, CardTokenId = r.Token, BackUrl = r.Voltar,
@@ -386,7 +457,8 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
 
         public async Task<AppsMensalDto> MensalAsync(Guid referencia, string? id, CancellationToken ct = default)
         {
-            var cred = await _credenciais.LojaAsync(Loja, null, ct);
+            SoDoSistema();
+            var cred = await ContaDaAssinaturaAsync(referencia, ct);
             var a = await AcharMensalAsync(cred, referencia, id, ct);
             var parcelas = await MpAsync<Busca<MpAuthorizedPayment>>(cred, HttpMethod.Get,
                 $"authorized_payments/search?preapproval_id={Uri.EscapeDataString(a.Id)}", null, null, ct);
@@ -403,7 +475,8 @@ SELECT i.id, i.origem_ref_id AS referencia, i.produto, i.status, p.mp_status_det
 
         public async Task<AppsMensalDto> CancelarMensalAsync(Guid referencia, string? id, CancellationToken ct = default)
         {
-            var cred = await _credenciais.LojaAsync(Loja, null, ct);
+            SoDoSistema();
+            var cred = await ContaDaAssinaturaAsync(referencia, ct);
             var a = await AcharMensalAsync(cred, referencia, id, ct);
             if (a.Status != "cancelled")
                 a = await MpAsync<MpPreapproval>(cred, HttpMethod.Put, $"preapproval/{Uri.EscapeDataString(a.Id)}", new { status = "cancelled" }, null, ct);

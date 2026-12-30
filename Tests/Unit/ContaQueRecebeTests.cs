@@ -24,6 +24,7 @@ public class ContaQueRecebeTests
     private GestaoProdutosContaController Rota(Guid loja, string? empresa, string? estab, bool super = false, bool configurar = true)
     {
         _produtos.Setup(p => p.Vende(Loja)).Returns(true);
+        _produtos.Setup(p => p.AtendeAsync(Loja, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var c = new DefaultHttpContext();
         c.Items["UserId"] = 7; c.Items["EstabelecimentoId"] = loja; c.Items["IsSuperAdmin"] = super;
         c.Items["TipoAcessoEmpresa"] = empresa ?? ""; c.Items["TipoAcesso"] = estab ?? "";
@@ -64,6 +65,7 @@ public class ContaQueRecebeTests
     public async Task Conta_as_assinaturas_no_servidor_dos_produtos(int status, string corpo, int? esperado)
     {
         _produtos.Setup(p => p.Vende(Loja)).Returns(true);
+        _produtos.Setup(p => p.AtendeAsync(Loja, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         _produtos.Setup(p => p.AcaoAsync(Loja, "conta/assinaturas", It.IsAny<JsonElement>(), 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ProdutosResultado(status, JsonDocument.Parse(corpo).RootElement.Clone(), null));
         var a = new AssinaturasDosProdutos(_produtos.Object);

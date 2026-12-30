@@ -39,6 +39,10 @@ namespace APIBack.Payments.MercadoPago
         public Guid? OrigemRefId { get; set; }
         public PagadorInfo? Pagador { get; set; }
         public int? CriadoPor { get; set; }
+        /// <summary>Venda de produtos de uma loja ZippyClick: Pix e cartao a vista valem sempre, sem olhar nem mudar as preferencias do cardapio dela.</summary>
+        public bool SemPreferencias { get; set; }
+        /// <summary>Taxa da Zippy desta loja, em %. Null = a do servidor (<see cref="MercadoPagoOptions.ComissaoPercentual"/>). So vale com a divisao ligada.</summary>
+        public decimal? TaxaPercentual { get; set; }
     }
 
     public sealed class PixChargeRequest : NovaCobrancaRequest
@@ -218,6 +222,13 @@ RETURNING id", new
             return intent;
         }
 
+        /// <summary>A loja trocou de conta entre uma tentativa e outra: cobrar na nova perderia o pagamento (a venda aponta para a antiga), e a antiga nunca mais cobra.</summary>
+        public static void ExigirMesmaConta(PagamentoIntent intent, CredencialRecebedora cred)
+        {
+            if (cred.Contexto == ContextoCredencial.Loja && intent.IdContaLoja != cred.IdContaLoja)
+                throw PagamentoException.Estado("A loja trocou a conta que recebe. Comece a compra de novo.", intent.Status);
+        }
+
         /// <summary>Tentativa 'criando' com a chave dada, ou a ja existente com a mesma chave (repeticao segura no MP).</summary>
         public async Task<(Guid Id, string Status, long? MpPaymentId)> ObterOuCriarTentativaAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid intentId,
             string metodo, string chave, CancellationToken ct)
@@ -260,8 +271,9 @@ UPDATE pagamento_tentativa SET status = 'falhou', erro_codigo = @C, erro_mensage
                 }
             };
             pedido.Pagamento.Amount = valor;
-            if (_options.SplitHabilitado && _options.ComissaoPercentual > 0 && intent.ContaTipo == "loja")
-                pedido.MarketplaceFee = MpCriarOrderRequest.Moeda(decimal.Round(intent.Valor * _options.ComissaoPercentual / 100m, 2, MidpointRounding.ToZero));
+            var taxa = r.TaxaPercentual ?? _options.ComissaoPercentual;
+            if (_options.SplitHabilitado && taxa > 0 && intent.ContaTipo == "loja")
+                pedido.MarketplaceFee = MpCriarOrderRequest.Moeda(decimal.Round(intent.Valor * taxa / 100m, 2, MidpointRounding.ToZero));
             return pedido;
         }
 
@@ -292,7 +304,7 @@ UPDATE pagamento_tentativa SET status = 'falhou', erro_codigo = @C, erro_mensage
             PagamentoCriacaoBase.Validar(r);
             await using var cx = await _base.Db.OpenConnectionAsync(ct);
             var validade = r.ValidadeMinutos ?? _base.Options.PixValidadePadraoMinutos;
-            if (CredencialRegras.ContextoDaOrigem(r.Origem) == ContextoCredencial.Loja)
+            if (CredencialRegras.ContextoDaOrigem(r.Origem) == ContextoCredencial.Loja && !r.SemPreferencias)
             {
                 var prefs = await PreferenciasPagamento.LerAsync(cx, r.IdEstabelecimento, ct);
                 if (!prefs.PixAtivo) throw PagamentoException.Regra(PagamentoCodigos.PixDesativado, "A loja não aceita Pix online.");
@@ -324,6 +336,8 @@ UPDATE pagamento_tentativa SET status = 'falhou', erro_codigo = @C, erro_mensage
                     throw PagamentoException.Estado("Esta cobrança já foi encerrada. Gere outra (nova chave de idempotência).", intent.Status);
                 if (intent.Status == StatusIntent.Processando)
                     throw PagamentoException.Estado("Há um pagamento com cartão em análise para este pedido.", intent.Status);
+
+                PagamentoCriacaoBase.ExigirMesmaConta(intent, cred);
 
                 // Tentativa 'criando' sobra de uma chamada sem resposta: repete com a MESMA chave (o MP devolve o mesmo pagamento).
                 var pendente = await cx.QueryFirstOrDefaultAsync<(Guid Id, string Chave)?>(new CommandDefinition(@"
@@ -525,7 +539,11 @@ SELECT public_key, estado FROM mp_conta_loja WHERE id_estabelecimento = @Loja AN
             if (string.IsNullOrWhiteSpace(r.Pagador?.Email)) throw PagamentoException.Invalida("E-mail do pagador obrigatório no cartão.", "pagador.email");
 
             await using var cx = await _base.Db.OpenConnectionAsync(ct);
-            if (CredencialRegras.ContextoDaOrigem(r.Origem) == ContextoCredencial.Loja)
+            if (r.SemPreferencias)
+            {
+                if (r.Parcelas != 1) throw PagamentoException.Invalida("O cartão é só à vista.", "parcelas");
+            }
+            else if (CredencialRegras.ContextoDaOrigem(r.Origem) == ContextoCredencial.Loja)
             {
                 var prefs = await PreferenciasPagamento.LerAsync(cx, r.IdEstabelecimento, ct);
                 if (!prefs.CartaoAtivo) throw PagamentoException.Regra(PagamentoCodigos.CartaoDesativado, "A loja não aceita cartão online.");
@@ -547,6 +565,7 @@ SELECT public_key, estado FROM mp_conta_loja WHERE id_estabelecimento = @Loja AN
                 var ultimo = await PagamentoIntentSql.UltimoPagamentoAsync(cx, tx, intent.Id, ct);
                 if (ultimo is { Metodo: MetodosPagamento.Pix, Status: StatusPagamento.Pendente })
                     throw PagamentoException.Estado("Há um Pix em aberto para este pedido; cancele-o antes de pagar com cartão.", intent.Status);
+                PagamentoCriacaoBase.ExigirMesmaConta(intent, cred);
                 tentativa = await _base.ObterOuCriarTentativaAsync(cx, tx, intent.Id, MetodosPagamento.Cartao, string.Format(chave, intent.Id), ct);
                 await tx.CommitAsync(ct);
             }

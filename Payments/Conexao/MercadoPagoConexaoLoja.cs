@@ -351,13 +351,15 @@ UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, 
             {
                 if (viva != null)
                 {
-                    // Outra conta MP: a anterior sai (tokens apagados), a linha fica para o historico dos pagamentos.
+                    // Outra conta MP: a anterior sai e a linha fica para o historico. Os tokens so ficam se ela vendeu produtos (devolver e cancelar o que e dela).
+                    var guardar = await ContaComVendas.GuardarAsync(cx, tx, viva.Id, ct);
                     await cx.ExecuteAsync(new CommandDefinition(@"
-UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = NULL, refresh_token_cifrado = NULL, desconectado_em = NOW(),
+UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = CASE WHEN @Guardar THEN access_token_cifrado END,
+       refresh_token_cifrado = CASE WHEN @Guardar THEN refresh_token_cifrado END, desconectado_em = NOW(),
        desconectado_por = @Usuario, ultimo_erro = 'substituida', updated_at = NOW()
- WHERE id = @Id", new { viva.Id, Usuario = t.UsuarioId }, tx, cancellationToken: ct));
+ WHERE id = @Id", new { viva.Id, Usuario = t.UsuarioId, Guardar = guardar }, tx, cancellationToken: ct));
                     await PagamentoAuditoria.RegistrarAsync(cx, tx, t.IdEstabelecimento, "conta_loja", viva.Id.ToString(), "conta_desconectada", "usuario", t.UsuarioId,
-                        new { motivo = "substituida_por_outra_conta", mp = viva.MpUserIdMascarado }, ct);
+                        new { motivo = "substituida_por_outra_conta", mp = viva.MpUserIdMascarado, acessoGuardado = guardar }, ct);
                 }
 
                 idConta = Guid.NewGuid();
@@ -409,16 +411,18 @@ SELECT count(*)::int FROM pagamento_intent WHERE id_conta_loja = @Conta AND stat
                     "Ha cobrancas aguardando pagamento nesta conta. Depois de desconectar, elas nao serao mais acompanhadas.",
                     new Dictionary<string, object?> { ["abertas"] = abertas });
 
-            // Desconectar nunca apaga transacoes: a linha fica (pagamentos apontam para ela), so os tokens saem.
+            // Desconectar nunca apaga transacoes: a linha fica (pagamentos apontam para ela) e os tokens saem, menos se ela vendeu produtos.
+            var guardar = await ContaComVendas.GuardarAsync(cx, tx, viva.Id, ct);
             await cx.ExecuteAsync(new CommandDefinition(@"
-UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = NULL, refresh_token_cifrado = NULL, desconectado_em = NOW(),
+UPDATE mp_conta_loja SET estado = 'desconectada', access_token_cifrado = CASE WHEN @Guardar THEN access_token_cifrado END,
+       refresh_token_cifrado = CASE WHEN @Guardar THEN refresh_token_cifrado END, desconectado_em = NOW(),
        desconectado_por = @Usuario, updated_at = NOW()
- WHERE id = @Id", new { viva.Id, Usuario = usuarioId }, tx, cancellationToken: ct));
+ WHERE id = @Id", new { viva.Id, Usuario = usuarioId, Guardar = guardar }, tx, cancellationToken: ct));
             await cx.ExecuteAsync(new CommandDefinition(
                 "UPDATE mp_oauth_tentativa SET estado = 'cancelada', erro_codigo = 'desconectada' WHERE id_estabelecimento = @Loja AND estado = 'iniciada'",
                 new { Loja = loja }, tx, cancellationToken: ct));
             await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "conta_loja", viva.Id.ToString(), "conta_desconectada", "usuario", usuarioId,
-                new { mp = viva.MpUserIdMascarado, abertas }, ct);
+                new { mp = viva.MpUserIdMascarado, abertas, acessoGuardado = guardar }, ct);
             await tx.CommitAsync(ct);
             return new DesconectarResultado("desconectada");
         }

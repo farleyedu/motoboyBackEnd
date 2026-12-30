@@ -13,6 +13,7 @@ using APIBack.Payments.Apps;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit;
 
 namespace APIBack.Tests.Unit;
@@ -168,6 +169,55 @@ public class ProdutosDigitaisTests
         Assert.Equal(2, f.Chamadas.Count);
     }
 
+    private static (ProdutosDigitaisService Servico, LojaZippyClick Loja) Liberada(Falso f)
+    {
+        var l = new LojaZippyClick { Id = Outra, Nome = "Outra", Ligada = true, TemCheckout = true };
+        var lojas = new Moq.Mock<ILojasZippyClickService>();
+        lojas.Setup(x => x.ObterAsync(Outra, Moq.It.IsAny<CancellationToken>())).ReturnsAsync(l);
+        lojas.Setup(x => x.TemModuloAsync(Moq.It.IsAny<Guid>(), Moq.It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        return (new(f, Microsoft.Extensions.Options.Options.Create(new AppsPagamentosOptions
+        {
+            Sistemas = new() { ["mensagens"] = new AppSistema { Chave = Chave, IdEstabelecimento = Loja, RetornoUrl = "https://apps.teste/gestor" } }
+        }), NullLogger<ProdutosDigitaisService>.Instance, lojas.Object), l);
+    }
+
+    [Fact]
+    public async Task A_loja_liberada_tem_porta_e_senha_so_dela()
+    {
+        var f = new Falso();
+        var (s, l) = Liberada(f);
+        await s.EstadoAsync(Loja, default);
+        await s.EstadoAsync(Outra, default);
+        await s.AcaoAsync(Outra, "produto/salvar", Json("{}"), 1, default);
+        Assert.Equal(("https://apps.teste/api/gestor/estado", ProdutosDigitaisService.Senha(Chave)), (f.Chamadas[0].Url, f.Chamadas[0].Senha));
+        Assert.Equal(("https://apps.teste/api/loja/estado", ProdutosDigitaisService.SenhaDaLoja(Chave, Outra)), (f.Chamadas[1].Url, f.Chamadas[1].Senha));
+        Assert.Equal("https://apps.teste/api/loja/produto/salvar", f.Chamadas[2].Url);
+        Assert.NotEqual(ProdutosDigitaisService.SenhaDaLoja(Chave, Loja), ProdutosDigitaisService.SenhaDaLoja(Chave, Outra));
+        Assert.False(s.Vende(Outra));
+        Assert.True(await s.AtendeAsync(Outra, default));
+        Assert.False(await s.EmPreparoAsync(Outra, default));
+
+        // Quem nao foi liberada nao chama ninguem, mesmo tendo o modulo.
+        var nenhuma = Guid.NewGuid();
+        Assert.Equal((false, true), (await s.AtendeAsync(nenhuma, default), await s.EmPreparoAsync(nenhuma, default)));
+        Assert.Equal("nao_configurado", (await s.EstadoAsync(nenhuma, default)).Codigo);
+        Assert.Equal(3, f.Chamadas.Count);
+
+        // Parada: so ver e cuidar de quem ja comprou.
+        l.Ligada = false;
+        Assert.Equal((403, "loja_parada"), (await s.AcaoAsync(Outra, "produto/salvar", Json("{}"), 1, default)) is var r ? (r.Status, r.Codigo) : default);
+        Assert.Equal(3, f.Chamadas.Count);
+        Assert.True((await s.EstadoAsync(Outra, default)).Ok);
+        Assert.True((await s.AcaoAsync(Outra, "acesso/link", Json("{}"), 1, default)).Ok);
+
+        // Servidor dos produtos ainda antigo.
+        f.Status = HttpStatusCode.NotFound; f.Resposta = "{\"erro\":\"Não encontrado\"}";
+        Assert.Equal("em_preparo", (await s.EstadoAsync(Outra, default)).Codigo);
+        Assert.Equal(new APIBack.Service.FatosZippyClick(), await new FatosZippyClickLeitor(s).LerAsync(Outra, default));
+        f.Status = HttpStatusCode.OK; f.Resposta = "{\"produtoPublicado\":true,\"compraDeTeste\":false,\"pixelLigado\":\"x\"}";
+        Assert.Equal(new APIBack.Service.FatosZippyClick(true, false, null, null), await new FatosZippyClickLeitor(s).LerAsync(Outra, default));
+    }
+
     private static GestaoProdutosController Rota(Falso f, Guid loja, bool superAdmin = false, string? permissao = null)
     {
         var c = new DefaultHttpContext();
@@ -176,8 +226,8 @@ public class ProdutosDigitaisTests
         return new(Servico(f)) { ControllerContext = new() { HttpContext = c } };
     }
 
-    private static bool Vende(GestaoProdutosController c) =>
-        JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(c.Acesso()).Value).GetRawText().Contains("\"vende\":true");
+    private static async Task<bool> Vende(GestaoProdutosController c) =>
+        JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await c.Acesso()).Value).GetRawText().Contains("\"vende\":true");
 
     [Fact]
     public async Task So_abre_na_loja_dona_e_para_quem_cuida_dela()
@@ -186,7 +236,7 @@ public class ProdutosDigitaisTests
         // Nem o dono da plataforma ve daqui de fora: ele entra na loja.
         foreach (var c in new[] { Rota(f, APIBack.Security.PlatformAdministration.EstablishmentId, true), Rota(f, Outra, true), Rota(f, Loja) })
         {
-            Assert.False(Vende(c));
+            Assert.False(await Vende(c));
             Assert.Equal(403, Assert.IsType<ObjectResult>(await c.Obter()).StatusCode);
             Assert.Equal(403, Assert.IsType<ObjectResult>(await c.Acao("precos", Json("{}"))).StatusCode);
             Assert.Equal(403, Assert.IsType<ObjectResult>(await c.Arquivo()).StatusCode);
@@ -194,7 +244,7 @@ public class ProdutosDigitaisTests
         Assert.Empty(f.Chamadas);
         foreach (var c in new[] { Rota(f, Loja, true), Rota(f, Loja, permissao: "configurar") })
         {
-            Assert.True(Vende(c));
+            Assert.True(await Vende(c));
             Assert.IsType<OkObjectResult>(await c.Obter());
         }
         Assert.Equal(2, f.Chamadas.Count);

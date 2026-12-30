@@ -10,6 +10,7 @@ namespace APIBack.Payments.MercadoPago
         public const string NaoAutenticado = "PAG_NAO_AUTENTICADO";                     // 401
         public const string WebhookAssinaturaInvalida = "PAG_WEBHOOK_ASSINATURA_INVALIDA"; // 401
         public const string SemPermissao = "PAG_SEM_PERMISSAO";                         // 403
+        public const string LojaNaoLiberada = "PAG_LOJA_NAO_LIBERADA";                 // 403
         public const string NaoEncontrado = "PAG_NAO_ENCONTRADO";                       // 404
         public const string IdempotenciaConflito = "PAG_IDEMPOTENCIA_CONFLITO";         // 409
         public const string EstadoInvalido = "PAG_ESTADO_INVALIDO";                     // 409

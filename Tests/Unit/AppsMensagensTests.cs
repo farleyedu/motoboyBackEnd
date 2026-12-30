@@ -112,6 +112,10 @@ public class AppsMensagensTests
         public AppsMensagensService Servico(Guid? loja = null) =>
             new(new AppSistemaAtual { Sistema = new AppSistema { IdEstabelecimento = loja ?? Loja } }, Guarda, _canais.Object, Envio());
 
+        /// <summary>Outra loja, liberada pela Gestao, no mesmo sistema.</summary>
+        public AppsMensagensService DaLiberada(Guid loja) =>
+            new(new AppSistemaAtual { Sistema = new AppSistema { IdEstabelecimento = Loja }, Loja = new LojaZippyClick { Id = loja, Nome = "Outra" } }, Guarda, _canais.Object, Envio());
+
         public AvisoCompraPainelService Painel()
         {
             var http = new Mock<IHttpClientFactory>();
@@ -244,6 +248,10 @@ public class AppsMensagensTests
         await c.Servico().AvisarCompraAsync(Pedido(), default);
         Assert.Single((await c.Servico().AvisosAsync(DateTime.UnixEpoch, default)).Envios);
         Assert.Empty((await c.Servico(Guid.NewGuid()).AvisosAsync(DateTime.UnixEpoch, default)).Envios);
+        var outra = Guid.NewGuid();
+        await c.DaLiberada(outra).AvisarCompraAsync(Pedido(), default);
+        Assert.Single(c.Guarda.Envios.Keys, k => k.Item1 == outra);
+        Assert.Single((await c.Servico().AvisosAsync(DateTime.UnixEpoch, default)).Envios);
     }
 
     [Theory]

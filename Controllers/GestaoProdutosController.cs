@@ -15,20 +15,27 @@ namespace APIBack.Controllers
     {
         /// <summary>A loja atual tem produtos para esta pessoa cuidar? O menu do painel pergunta antes de mostrar o item.</summary>
         [HttpGet("acesso")]
-        public IActionResult Acesso() => !CurrentUserId.HasValue ? UnauthorizedResponse() : Ok(ApiResponse<object>.Ok(new { vende = PodeVer() }));
+        public async Task<IActionResult> Acesso()
+        {
+            if (!CurrentUserId.HasValue) return UnauthorizedResponse();
+            var ct = HttpContext.RequestAborted;
+            var vende = await PodeVerAsync();
+            // emPreparo: tem o ZippyClick, mas a Zippy ainda nao liberou os produtos dela.
+            return Ok(ApiResponse<object>.Ok(new { vende, emPreparo = !vende && TemPermissao && await produtos.EmPreparoAsync(Loja, ct) }));
+        }
 
         [HttpGet]
-        public async Task<IActionResult> Obter() => Barrar() ?? Responder(await produtos.EstadoAsync(Loja, HttpContext.RequestAborted));
+        public async Task<IActionResult> Obter() => await BarrarAsync() ?? Responder(await produtos.EstadoAsync(Loja, HttpContext.RequestAborted));
 
         [HttpPost("acao/{*rota}")]
         public async Task<IActionResult> Acao(string rota, [FromBody] JsonElement corpo) =>
-            Barrar() ?? Responder(await produtos.AcaoAsync(Loja, rota, corpo, CurrentUserId!.Value, HttpContext.RequestAborted));
+            await BarrarAsync() ?? Responder(await produtos.AcaoAsync(Loja, rota, corpo, CurrentUserId!.Value, HttpContext.RequestAborted));
 
         [HttpPost("arquivo")]
         [RequestSizeLimit(ProdutosDigitaisService.TetoPdf + 1024)]
         public async Task<IActionResult> Arquivo()
         {
-            if (Barrar() is { } barrado) return barrado;
+            if (await BarrarAsync() is { } barrado) return barrado;
             if (Request.ContentType is not { } tipo || !ProdutosDigitaisService.Tipos.Contains(tipo)) return StatusCode(415, ApiResponse<object>.Fail("Envie um PDF ou uma foto."));
             // O arquivo inteiro chega primeiro ao disco daqui: a internet lenta de quem envia nao segura a conexao com o servidor dos produtos, que tem prazo.
             Request.EnableBuffering();
@@ -39,12 +46,14 @@ namespace APIBack.Controllers
 
         private Guid Loja => CurrentEstabelecimentoId ?? Guid.Empty;
 
-        private bool PodeVer() => produtos.Vende(Loja) && HasAnyPermission(("Configuracoes", "configurar"));
+        private bool TemPermissao => HasAnyPermission(("Configuracoes", "configurar"));
 
-        private IActionResult? Barrar()
+        private async Task<bool> PodeVerAsync() => TemPermissao && await produtos.AtendeAsync(Loja, HttpContext.RequestAborted);
+
+        private async Task<IActionResult?> BarrarAsync()
         {
             Response.Headers.CacheControl = "no-store";
-            return !CurrentUserId.HasValue ? UnauthorizedResponse() : !PodeVer() ? ForbiddenResponse() : null;
+            return !CurrentUserId.HasValue ? UnauthorizedResponse() : !await PodeVerAsync() ? ForbiddenResponse() : null;
         }
 
         private IActionResult Responder(ProdutosResultado r) => r.Ok

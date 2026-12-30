@@ -29,15 +29,15 @@ namespace APIBack.Controllers
 
         public static bool PodeTrocar(HttpContext http) => !http.IsSuperAdmin() && RoleCatalog.CanViewUsers(http.GetTipoAcessoEmpresa(), http.GetTipoAcesso(), false);
 
-        private Task<IActionResult> Fazer<T>(bool trocar, Func<Guid, int, Task<T>> acao) => Executar(() =>
+        private Task<IActionResult> Fazer<T>(bool trocar, Func<Guid, int, Task<T>> acao) => Executar(async () =>
         {
             Response.Headers.CacheControl = "no-store";
             var usuario = HttpContext.GetUserId() ?? throw new PagamentoException(PagamentoCodigos.NaoAutenticado, 401, "Usuário não autenticado.");
             var loja = HttpContext.GetEstabelecimentoId() ?? Guid.Empty;
-            if (!produtos.Vende(loja) || !(HttpContext.IsSuperAdmin() || HttpContext.TemPermissao("Configuracoes", "configurar")))
+            if (!await produtos.AtendeAsync(loja, HttpContext.RequestAborted) || !(HttpContext.IsSuperAdmin() || HttpContext.TemPermissao("Configuracoes", "configurar")))
                 throw PagamentoException.SemPermissao("Os produtos aparecem na loja que cuida deles.");
             if (trocar && !PodeTrocar(HttpContext)) throw PagamentoException.SemPermissao("Só o dono ou um gerente da loja pode trocar a conta que recebe.");
-            return acao(loja, usuario);
+            return await acao(loja, usuario);
         }, log);
     }
 }

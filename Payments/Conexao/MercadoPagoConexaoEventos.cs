@@ -40,6 +40,12 @@ UPDATE mp_conta_loja SET estado = 'revogada', access_token_cifrado = NULL, refre
        desconectado_em = NOW(), updated_at = NOW()
  WHERE ambiente = @Amb AND mp_user_id = @U AND estado IN ('ativa', 'expirada', 'erro')
 RETURNING id, id_estabelecimento", new { Amb = evento.Ambiente, U = userId }, tx, cancellationToken: ct))).ToList();
+            // Conta ja trocada, guardada so pelas vendas antigas: sem a autorizacao, o acesso guardado tambem sai.
+            var guardadas = (await cx.QueryAsync<(Guid Id, Guid Loja)>(new CommandDefinition(@"
+UPDATE mp_conta_loja SET access_token_cifrado = NULL, refresh_token_cifrado = NULL, ultimo_erro = 'desautorizada_no_mp'
+ WHERE ambiente = @Amb AND mp_user_id = @U AND estado = 'desconectada' AND access_token_cifrado IS NOT NULL
+RETURNING id, id_estabelecimento", new { Amb = evento.Ambiente, U = userId }, tx, cancellationToken: ct))).ToList();
+            revogadas.AddRange(guardadas);
             foreach (var (id, loja) in revogadas)
                 await PagamentoAuditoria.RegistrarAsync(cx, tx, loja, "conta_loja", id.ToString(), "conta_revogada", "webhook", null,
                     new { evento = evento.Id, mp = CredencialRecebedora.MascararId(userId) }, ct);
@@ -87,7 +93,8 @@ RETURNING id, id_estabelecimento", new { Amb = evento.Ambiente, U = userId }, tx
                 "UPDATE mp_oauth_tentativa SET estado = 'expirada', erro_codigo = 'abandonada', code_verifier_cifrado = NULL WHERE estado = 'iniciada' AND expira_em < NOW()",
                 cancellationToken: ct));
             var vencendo = (await cx.QueryAsync<Guid>(new CommandDefinition(@"
-SELECT id FROM mp_conta_loja WHERE estado = 'ativa' AND token_expira_em < NOW() + INTERVAL '7 days' ORDER BY token_expira_em LIMIT 100",
+SELECT id FROM mp_conta_loja WHERE (estado = 'ativa' OR (estado = 'desconectada' AND refresh_token_cifrado IS NOT NULL))
+   AND token_expira_em < NOW() + INTERVAL '7 days' ORDER BY token_expira_em LIMIT 100",
                 cancellationToken: ct))).ToList();
             if (vencendo.Count == 0) return;
 

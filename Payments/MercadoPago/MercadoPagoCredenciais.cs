@@ -95,6 +95,8 @@ namespace APIBack.Payments.MercadoPago
         Task<CredencialRecebedora> LojaAsync(Guid idEstabelecimento, string? ambiente = null, CancellationToken ct = default);
         /// <summary>Exatamente a conta gravada na intencao (mesmo que a loja tenha conectado outra depois).</summary>
         Task<CredencialRecebedora> ParaIntentAsync(PagamentoIntent intent, CancellationToken ct = default);
+        /// <summary>Exatamente esta conta da loja, mesmo que ela ja tenha conectado outra. So para consultar, devolver e cancelar o que nasceu nela.</summary>
+        Task<CredencialRecebedora> ContaDaVendaAsync(Guid idEstabelecimento, Guid idContaLoja, CancellationToken ct = default);
         /// <summary>Conta recebedora dona do user_id do MP (webhook sem pagamento local). Null quando nao e nossa.</summary>
         Task<CredencialRecebedora?> PorMpUserIdAsync(string ambiente, long mpUserId, CancellationToken ct = default);
     }
@@ -208,11 +210,22 @@ SELECT id, NULL::uuid AS id_estabelecimento, mp_user_id, access_token_cifrado, N
                     new { Id = intent.IdContaLoja }, cancellationToken: ct));
                 if (linha == null || linha.AccessTokenCifrado == null)
                     throw PagamentoException.Regra(PagamentoCodigos.ContaLojaReautorizar, "A conta Mercado Pago que recebeu este pagamento foi desconectada.");
-                credencial = await AbrirContaLojaAsync(linha, intent.Ambiente, ct);
+                credencial = await AbrirContaLojaAsync(linha, intent.Ambiente, ct, antiga: true);
             }
 
             CredencialRegras.Exigir(credencial, intent.Origem, intent.IdEstabelecimento, intent.IdContaLoja, intent.IdContaZippy);
             return credencial;
+        }
+
+        public async Task<CredencialRecebedora> ContaDaVendaAsync(Guid idEstabelecimento, Guid idContaLoja, CancellationToken ct = default)
+        {
+            var amb = AmbienteAtivo;
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var linha = await cx.QueryFirstOrDefaultAsync<LinhaConta>(new CommandDefinition(SqlContaLoja + " WHERE id = @Id AND id_estabelecimento = @Loja AND ambiente = @Amb",
+                new { Id = idContaLoja, Loja = idEstabelecimento, Amb = amb }, cancellationToken: ct));
+            if (linha == null || linha.AccessTokenCifrado == null)
+                throw PagamentoException.Regra(PagamentoCodigos.ContaLojaReautorizar, "A conta Mercado Pago que recebeu esta venda foi desconectada.");
+            return await AbrirContaLojaAsync(linha, amb, ct, antiga: true);
         }
 
         public async Task<CredencialRecebedora?> PorMpUserIdAsync(string ambiente, long mpUserId, CancellationToken ct = default)
@@ -223,18 +236,20 @@ SELECT id, NULL::uuid AS id_estabelecimento, mp_user_id, access_token_cifrado, N
             if (zippy != null) return await RecebedorZippyAsync(ambiente, ct);
 
             var linha = await cx.QueryFirstOrDefaultAsync<LinhaConta>(new CommandDefinition(SqlContaLoja + @"
- WHERE ambiente = @Amb AND mp_user_id = @U AND access_token_cifrado IS NOT NULL ORDER BY conectado_em DESC LIMIT 1",
+ WHERE ambiente = @Amb AND mp_user_id = @U AND access_token_cifrado IS NOT NULL
+ ORDER BY (estado IN ('ativa', 'expirada', 'erro')) DESC, conectado_em DESC LIMIT 1",
                 new { Amb = ambiente, U = mpUserId }, cancellationToken: ct));
-            return linha == null ? null : await AbrirContaLojaAsync(linha, ambiente, ct);
+            return linha == null ? null : await AbrirContaLojaAsync(linha, ambiente, ct, antiga: true);
         }
 
         private const string SqlContaLoja = @"
 SELECT id, id_estabelecimento, mp_user_id, access_token_cifrado, refresh_token_cifrado, public_key, token_expira_em, estado
   FROM mp_conta_loja";
 
-        private async Task<CredencialRecebedora> AbrirContaLojaAsync(LinhaConta linha, string ambiente, CancellationToken ct)
+        /// <param name="antiga">Aceita a conta que a loja ja trocou ou desconectou e que ficou guardada por ter vendas (<see cref="ContaComVendas"/>). Nunca para cobrar.</param>
+        private async Task<CredencialRecebedora> AbrirContaLojaAsync(LinhaConta linha, string ambiente, CancellationToken ct, bool antiga = false)
         {
-            if (linha.Estado is "revogada" or "desconectada")
+            if (linha.Estado == "revogada" || (linha.Estado == "desconectada" && !antiga))
                 throw PagamentoException.Regra(PagamentoCodigos.ContaLojaReautorizar, "A conta Mercado Pago da loja precisa ser conectada de novo.");
 
             var token = _protector.Revelar(linha.AccessTokenCifrado, SegredoContexto.LojaAccessToken(linha.Id));
@@ -282,6 +297,25 @@ SELECT id, id_estabelecimento, mp_user_id, access_token_cifrado, refresh_token_c
     }
 
     /// <summary>
+    /// Trocar ou desconectar a conta apaga o acesso dela, menos quando ha vendas de produtos: ai o acesso fica guardado (cifrado, estado 'desconectada')
+    /// so para consultar, devolver e cancelar o que ela vendeu. <see cref="IMercadoPagoCredencialResolver.LojaAsync"/>, que cobra, nunca a enxerga.
+    /// </summary>
+    internal static class ContaComVendas
+    {
+        public static async Task<bool> GuardarAsync(NpgsqlConnection cx, NpgsqlTransaction tx, Guid idContaLoja, CancellationToken ct)
+        {
+            if (await cx.ExecuteScalarAsync<bool>(new CommandDefinition(
+                    "SELECT EXISTS (SELECT 1 FROM pagamento_intent WHERE id_conta_loja = @Conta AND origem = @Apps)",
+                    new { Conta = idContaLoja, Apps = OrigensPagamento.Apps }, tx, cancellationToken: ct))) return true;
+            // Consultar tabela que ainda nao existe derrubaria a transacao: pergunta antes.
+            if (!await cx.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT to_regclass('apps_assinatura_conta') IS NOT NULL",
+                    transaction: tx, cancellationToken: ct))) return false;
+            return await cx.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT EXISTS (SELECT 1 FROM apps_assinatura_conta WHERE id_conta_loja = @Conta)",
+                new { Conta = idContaLoja }, tx, cancellationToken: ct));
+        }
+    }
+
+    /// <summary>
     /// Lojas que recebem na mesma conta MP sao a mesma autorizacao no Mercado Pago (aplicacao + usuario). Todas guardam sempre o token mais novo:
     /// reconectar ou renovar por uma loja nunca deixa outra com um token velho.
     /// </summary>
@@ -296,12 +330,14 @@ SELECT id, id_estabelecimento, mp_user_id, access_token_cifrado, refresh_token_c
             long mpUserId, string access, string refresh, string? publicKey, DateTime expira, CancellationToken ct)
         {
             var outras = (await cx.QueryAsync<Guid>(new CommandDefinition(@"
-SELECT id FROM mp_conta_loja WHERE ambiente = @Amb AND mp_user_id = @U AND id <> @Id AND estado IN ('ativa', 'expirada', 'erro') ORDER BY id FOR UPDATE",
+SELECT id FROM mp_conta_loja WHERE ambiente = @Amb AND mp_user_id = @U AND id <> @Id
+   AND (estado IN ('ativa', 'expirada', 'erro') OR (estado = 'desconectada' AND access_token_cifrado IS NOT NULL)) ORDER BY id FOR UPDATE",
                 new { Amb = ambiente, U = mpUserId, Id = idOrigem }, tx, cancellationToken: ct))).ToList();
             foreach (var id in outras)
                 await cx.ExecuteAsync(new CommandDefinition(@"
 UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, public_key = COALESCE(@Pk, public_key), token_expira_em = @E,
-       estado = 'ativa', ultimo_erro = NULL, ultimo_refresh_em = NOW(), updated_at = NOW()
+       estado = CASE WHEN estado = 'desconectada' THEN estado ELSE 'ativa' END, ultimo_erro = CASE WHEN estado = 'desconectada' THEN ultimo_erro END,
+       ultimo_refresh_em = NOW(), updated_at = CASE WHEN estado = 'desconectada' THEN updated_at ELSE NOW() END
  WHERE id = @Id", new
                 {
                     Id = id, A = protector.Proteger(access, SegredoContexto.LojaAccessToken(id)), R = protector.Proteger(refresh, SegredoContexto.LojaRefreshToken(id)),
@@ -343,9 +379,9 @@ UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, 
                 "SELECT ambiente, mp_user_id FROM mp_conta_loja WHERE id = @Id", new { Id = idContaLoja }, tx, cancellationToken: ct));
             if (dono.Ambiente == null) return null;
             await ContaMpCompartilhada.TravarAsync(cx, tx, dono.Ambiente, dono.MpUserId, ct);
-            var linha = await cx.QueryFirstOrDefaultAsync<(string Ambiente, string? Refresh, string? Access, DateTime? Expira, Guid Loja)>(new CommandDefinition(@"
-SELECT ambiente, refresh_token_cifrado, access_token_cifrado, token_expira_em, id_estabelecimento
-  FROM mp_conta_loja WHERE id = @Id AND estado IN ('ativa', 'expirada', 'erro') FOR UPDATE", new { Id = idContaLoja }, tx, cancellationToken: ct));
+            var linha = await cx.QueryFirstOrDefaultAsync<(string Ambiente, string? Refresh, string? Access, DateTime? Expira, Guid Loja, string Estado)>(new CommandDefinition(@"
+SELECT ambiente, refresh_token_cifrado, access_token_cifrado, token_expira_em, id_estabelecimento, estado
+  FROM mp_conta_loja WHERE id = @Id AND (estado IN ('ativa', 'expirada', 'erro') OR (estado = 'desconectada' AND access_token_cifrado IS NOT NULL)) FOR UPDATE", new { Id = idContaLoja }, tx, cancellationToken: ct));
             if (linha.Refresh == null) return null;
 
             // Outra requisicao ja renovou enquanto esperavamos a trava.
@@ -360,8 +396,9 @@ SELECT ambiente, refresh_token_cifrado, access_token_cifrado, token_expira_em, i
                 var token = await _client.RenovarTokenAsync(app, refresh, ct);
                 var expira = DateTime.UtcNow.AddSeconds(token.ExpiresIn);
                 await cx.ExecuteAsync(new CommandDefinition(@"
-UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, token_expira_em = @E, estado = 'ativa',
-       ultimo_refresh_em = NOW(), ultimo_erro = NULL, updated_at = NOW()
+UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, token_expira_em = @E,
+       estado = CASE WHEN estado = 'desconectada' THEN estado ELSE 'ativa' END, ultimo_erro = CASE WHEN estado = 'desconectada' THEN ultimo_erro END,
+       ultimo_refresh_em = NOW(), updated_at = CASE WHEN estado = 'desconectada' THEN updated_at ELSE NOW() END
  WHERE id = @Id", new
                 {
                     Id = idContaLoja,
@@ -377,8 +414,10 @@ UPDATE mp_conta_loja SET access_token_cifrado = @A, refresh_token_cifrado = @R, 
             catch (MercadoPagoApiException ex) when (ex.StatusHttp is 400 or 401 or 403)
             {
                 // invalid_grant: a loja revogou o acesso no MP.
-                await cx.ExecuteAsync(new CommandDefinition(
-                    "UPDATE mp_conta_loja SET estado = 'expirada', ultimo_erro = @Erro, updated_at = NOW() WHERE id = @Id",
+                // A conta guardada so pelas vendas antigas nao volta a viver: sem acesso, os tokens saem de vez.
+                await cx.ExecuteAsync(new CommandDefinition(linha.Estado == "desconectada"
+                    ? "UPDATE mp_conta_loja SET access_token_cifrado = NULL, refresh_token_cifrado = NULL, ultimo_erro = @Erro WHERE id = @Id"
+                    : "UPDATE mp_conta_loja SET estado = 'expirada', ultimo_erro = @Erro, updated_at = NOW() WHERE id = @Id",
                     new { Id = idContaLoja, Erro = $"refresh {ex.StatusHttp}" }, tx, cancellationToken: ct));
                 await tx.CommitAsync(ct);
                 _logger.LogWarning("[mp.cred] ev=refresh_recusado conta={Conta} http={Http}", idContaLoja, ex.StatusHttp);

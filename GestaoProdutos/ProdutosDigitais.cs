@@ -19,6 +19,12 @@ namespace APIBack.GestaoProdutos
         string? GestorUrl(Guid loja);
         /// <summary>Ha um sistema de produtos cadastrado para esta loja.</summary>
         bool Vende(Guid loja);
+        /// <summary>A loja cuida de produtos aqui: a do sistema ou uma que a Gestao liberou (mesmo parada, para cuidar de quem ja comprou).</summary>
+        Task<bool> AtendeAsync(Guid loja, CancellationToken ct);
+        /// <summary>Tem o modulo do ZippyClick, mas a Gestao ainda nao liberou.</summary>
+        Task<bool> EmPreparoAsync(Guid loja, CancellationToken ct);
+        /// <summary>O que o "Para operar" confere: produto publicado, compra de teste, pagina e pixel.</summary>
+        Task<ProdutosResultado> FatosAsync(Guid loja, CancellationToken ct);
         Task<ProdutosResultado> EstadoAsync(Guid loja, CancellationToken ct);
         Task<ProdutosResultado> AcaoAsync(Guid loja, string rota, JsonElement corpo, int usuarioId, CancellationToken ct);
         Task<ProdutosResultado> EnviarArquivoAsync(Guid loja, Stream arquivo, string tipo, int usuarioId, CancellationToken ct);
@@ -29,13 +35,16 @@ namespace APIBack.GestaoProdutos
     /// uma lista fechada de rotas, e sempre para o sistema da loja que pediu. O endereco vem do sistema ja cadastrado em <c>Payments:Apps:Sistemas</c> e a senha e tirada da chave dele
     /// (HMAC), entao nao ha segredo novo e a chave de cobrar nunca sai daqui.
     /// </summary>
-    public sealed class ProdutosDigitaisService(IHttpClientFactory http, IOptions<AppsPagamentosOptions> apps, ILogger<ProdutosDigitaisService> log) : IProdutosDigitaisService
+    public sealed class ProdutosDigitaisService(IHttpClientFactory http, IOptions<AppsPagamentosOptions> apps, ILogger<ProdutosDigitaisService> log,
+        ILojasZippyClickService? liberadas = null) : IProdutosDigitaisService
     {
         public const string Cliente = "produtos-digitais";
         public const string Cabecalho = "X-Zippy-Gestor";
+        /// <summary>Nas portas por loja: de qual loja e o pedido. Vale so com a senha feita para ela.</summary>
+        public const string CabecalhoLoja = "X-Zippy-Loja";
         public const long TetoPdf = 100L * 1024 * 1024;
         /// <summary>Um arquivo grande demora mais que as outras chamadas.</summary>
-        private static readonly TimeSpan Prazo = TimeSpan.FromSeconds(100), PrazoDoArquivo = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan Prazo = TimeSpan.FromSeconds(100), PrazoDoArquivo = TimeSpan.FromMinutes(10), PrazoDosFatos = TimeSpan.FromSeconds(5);
 
         /// <summary>O que o painel pode pedir. Conta que recebe, senha e convite ficam de fora de proposito.</summary>
         public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
@@ -47,6 +56,12 @@ namespace APIBack.GestaoProdutos
             "pixel/ver", "pixel/salvar", "pixel/tirar"
         };
 
+        /// <summary>O que a loja parada ainda pode fazer: ver e cuidar de quem ja comprou. Criar, mudar e publicar esperam ela voltar.</summary>
+        public static readonly IReadOnlySet<string> RotasDaParada = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "liberar", "recuperar", "conferir-conta", "conta/assinaturas", "acesso/link", "oferta/listar", "oferta/devolver", "aviso/mandar", "ligacao/ver", "pixel/ver"
+        };
+
         /// <summary>Arquivo de entrega e foto do produto. O servidor dos produtos confere o conteudo e o tamanho de cada um.</summary>
         public static readonly IReadOnlySet<string> Tipos = new HashSet<string>(StringComparer.Ordinal) { "application/pdf", "image/jpeg", "image/png", "image/webp" };
 
@@ -56,7 +71,21 @@ namespace APIBack.GestaoProdutos
 
         public static string Senha(string chave) => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(chave), Encoding.UTF8.GetBytes("gestor-v1"))).ToLowerInvariant();
 
+        /// <summary>A loja entra na conta da senha: a de uma loja nao abre outra, nem as portas antigas, que sao so da loja do sistema.</summary>
+        public static string SenhaDaLoja(string chave, Guid loja) =>
+            Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(chave), Encoding.UTF8.GetBytes("loja-v1:" + loja.ToString("D")))).ToLowerInvariant();
+
+        public async Task<bool> AtendeAsync(Guid loja, CancellationToken ct) => Vende(loja) || await LiberadaAsync(loja, ct) != null;
+
+        public async Task<bool> EmPreparoAsync(Guid loja, CancellationToken ct) =>
+            liberadas != null && !await AtendeAsync(loja, ct) && await liberadas.TemModuloAsync(loja, ct);
+
+        private Task<LojaZippyClick?> LiberadaAsync(Guid loja, CancellationToken ct) =>
+            liberadas == null || apps.Value.DasLojas == null ? Task.FromResult<LojaZippyClick?>(null) : liberadas.ObterAsync(loja, ct);
+
         public Task<ProdutosResultado> EstadoAsync(Guid loja, CancellationToken ct) => ChamarAsync(loja, HttpMethod.Get, "estado", null, ct);
+
+        public Task<ProdutosResultado> FatosAsync(Guid loja, CancellationToken ct) => ChamarAsync(loja, HttpMethod.Get, "fatos", null, ct, PrazoDosFatos);
 
         public Task<ProdutosResultado> AcaoAsync(Guid loja, string rota, JsonElement corpo, int usuarioId, CancellationToken ct)
         {
@@ -76,9 +105,15 @@ namespace APIBack.GestaoProdutos
 
         private async Task<ProdutosResultado> ChamarAsync(Guid loja, HttpMethod metodo, string rota, HttpContent? corpo, CancellationToken ct, TimeSpan? prazo = null)
         {
-            if (Sistema(loja) is not { } s) return new(503, null, "Os produtos ainda não estão ligados à Zippy.", "nao_configurado");
-            using var pedido = new HttpRequestMessage(metodo, new Uri(new Uri(new Uri(s.RetornoUrl!).GetLeftPart(UriPartial.Authority)), "/api/gestor/" + rota)) { Content = corpo };
-            pedido.Headers.Add(Cabecalho, Senha(s.Chave!));
+            var dela = Sistema(loja);
+            var liberada = dela == null ? await LiberadaAsync(loja, ct) : null;
+            if ((dela ?? (liberada == null ? null : apps.Value.DasLojas)) is not { } s) return new(503, null, "Os produtos ainda não estão ligados à Zippy.", "nao_configurado");
+            if (liberada is { Cria: false } && metodo != HttpMethod.Get && !RotasDaParada.Contains(rota))
+                return new(403, null, "Esta loja está parada: não dá para criar nem mudar produtos agora. Quem já comprou continua com acesso.", "loja_parada");
+            // As outras lojas tem portas proprias. Um servidor de produtos antigo nao as conhece e recusa: nunca mostra os produtos da loja do sistema.
+            using var pedido = new HttpRequestMessage(metodo, new Uri(new Uri(new Uri(s.RetornoUrl!).GetLeftPart(UriPartial.Authority)), (liberada == null ? "/api/gestor/" : "/api/loja/") + rota)) { Content = corpo };
+            pedido.Headers.Add(Cabecalho, liberada == null ? Senha(s.Chave!) : SenhaDaLoja(s.Chave!, loja));
+            if (liberada != null) pedido.Headers.Add(CabecalhoLoja, loja.ToString("D"));
             using var limite = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limite.CancelAfter(prazo ?? Prazo);
             try
@@ -91,6 +126,8 @@ namespace APIBack.GestaoProdutos
 
                 var status = (int)r.StatusCode;
                 var erro = dados is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("erro", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+                if (liberada != null && (status is 401 or 404) && rota == "estado")
+                    return new(503, null, "Os produtos desta loja ainda estão sendo preparados.", "em_preparo");
                 // 401 = o servidor dos produtos ainda nao tem esta porta, ou a chave dos dois lados nao bate.
                 if (status == 401) return new(502, null, "O servidor dos produtos não reconheceu a Zippy.", "sem_acesso");
                 if (erro != null && status is >= 400 and < 500) return new(status, dados, erro);
@@ -114,6 +151,7 @@ namespace APIBack.GestaoProdutos
             services.AddHttpClient(ProdutosDigitaisService.Cliente, c => c.Timeout = Timeout.InfiniteTimeSpan)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             services.AddScoped<ContaQueRecebeService>();
+            services.AddScoped<APIBack.Service.IFatosZippyClickLeitor, FatosZippyClickLeitor>();
             services.AddScoped<APIBack.Payments.Conexao.IAssinaturasDaConta, AssinaturasDosProdutos>();
             return services.AddScoped<IProdutosDigitaisService, ProdutosDigitaisService>();
         }

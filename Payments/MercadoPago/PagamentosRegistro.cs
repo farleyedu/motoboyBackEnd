@@ -43,6 +43,7 @@ namespace APIBack.Payments.MercadoPago
             services.AddScoped<ICardPaymentService, CardPaymentService>();
             services.Configure<APIBack.Payments.Apps.AppsPagamentosOptions>(configuration.GetSection(APIBack.Payments.Apps.AppsPagamentosOptions.Secao));
             services.AddScoped<APIBack.Payments.Apps.AppSistemaAtual>();
+            services.AddScoped<APIBack.Payments.Apps.ILojasZippyClickService, APIBack.Payments.Apps.LojasZippyClickService>();
             services.AddScoped<APIBack.Payments.Apps.IAppsPagamentosService, APIBack.Payments.Apps.AppsPagamentosService>();
             services.AddScoped<APIBack.Payments.Apps.IAppsMensagensService, APIBack.Payments.Apps.AppsMensagensService>();
             services.Configure<APIBack.Payments.Apps.AvisoCompraOptions>(configuration.GetSection(APIBack.Payments.Apps.AvisoCompraOptions.Secao));

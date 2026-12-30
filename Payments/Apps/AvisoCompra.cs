@@ -292,8 +292,13 @@ SELECT e.id AS Id, e.nome_fantasia AS Nome,
     }
 
     public sealed class AvisoCompraPainelService(IAvisoCompraStore store, ICanalRepository canais, ITemplatesWhatsappService modelos, IHttpClientFactory http,
-        AvisoCompraEnvio envio, IOptions<AvisoCompraOptions> opcoes, IOptions<AppsPagamentosOptions> apps, ILogger<AvisoCompraPainelService> log) : IAvisoCompraPainelService
+        AvisoCompraEnvio envio, IOptions<AvisoCompraOptions> opcoes, IOptions<AppsPagamentosOptions> apps, ILogger<AvisoCompraPainelService> log,
+        ILojasZippyClickService? liberadas = null) : IAvisoCompraPainelService
     {
+        /// <summary>A loja que ja vendia e as que a Gestao liberou.</summary>
+        private async Task<List<Guid>> LojasAsync(CancellationToken ct) =>
+            apps.Value.Ligados.Select(s => s.IdEstabelecimento).Union(liberadas == null ? Array.Empty<Guid>() : await liberadas.LiberadasAsync(ct)).ToList();
+
         public const string Cliente = "aviso-compra-endereco";
         /// <summary>A pagina do link traz esta marca (compra/index.html, no servidor dos produtos). Outra pagina no ar nao vale.</summary>
         public const string MarcaDaPagina = "name=\"zippy-pagina\" content=\"compra\"";
@@ -306,7 +311,7 @@ SELECT e.id AS Id, e.nome_fantasia AS Nome,
             var escolhido = numeros.FirstOrDefault(c => c.Id == cfg.IdCanal);
             var endereco = EnderecoAsync(ct);
             var mensagem = MensagemAsync(escolhido);
-            var lojas = await store.MesAsync(apps.Value.Ligados.Select(s => s.IdEstabelecimento).ToList(), ct);
+            var lojas = await store.MesAsync(await LojasAsync(ct), ct);
             await Task.WhenAll(endereco, mensagem);
             var numero = escolhido != null ? new AvisoItem(true, escolhido.NumeroE164)
                 : new AvisoItem(false, cfg.IdCanal != null ? "O número escolhido não está mais em uso." : numeros.Count == 0 ? "A Zippy ainda não tem um número oficial em uso." : "Escolha o número que vai enviar.");
@@ -336,7 +341,7 @@ SELECT e.id AS Id, e.nome_fantasia AS Nome,
 
         public async Task<AvisoCompraPainel> PararLojaAsync(Guid loja, bool parada, int usuario, CancellationToken ct)
         {
-            if (parada && apps.Value.Ligados.All(s => s.IdEstabelecimento != loja)) throw PagamentoException.NaoEncontrado("Loja não encontrada.");
+            if (parada && !(await LojasAsync(ct)).Contains(loja)) throw PagamentoException.NaoEncontrado("Loja não encontrada.");
             await store.SalvarParadaAsync(loja, parada, usuario, ct);
             log.LogInformation("[apps.msg] ev=aviso_loja_parada loja={Loja} parada={Parada} usuario={Usuario}", loja, parada, usuario);
             return await ObterAsync(ct);
