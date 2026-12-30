@@ -12,6 +12,13 @@ using Microsoft.Extensions.Logging;
 
 namespace APIBack.Payments.Assinaturas
 {
+    /// <summary>Tempo de uso antes da primeira cobranca. O MP nao deixa mudar depois de criada a assinatura.</summary>
+    public sealed class MpTesteGratis
+    {
+        [JsonPropertyName("frequency")] public int Frequency { get; set; }
+        [JsonPropertyName("frequency_type")] public string FrequencyType { get; set; } = "days";
+    }
+
     public sealed class MpPreapprovalRecorrencia
     {
         [JsonPropertyName("frequency")] public int Frequency { get; set; } = 1;
@@ -19,6 +26,7 @@ namespace APIBack.Payments.Assinaturas
         [JsonPropertyName("start_date")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? StartDate { get; set; }
         [JsonPropertyName("transaction_amount")] public decimal TransactionAmount { get; set; }
         [JsonPropertyName("currency_id")] public string CurrencyId { get; set; } = "BRL";
+        [JsonPropertyName("free_trial")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public MpTesteGratis? FreeTrial { get; set; }
     }
 
     public sealed class MpCriarPreapproval

@@ -150,6 +150,19 @@ public sealed class AppsPagamentosDatabaseTests
         var errado = await s.Http.PostAsJsonAsync("api/apps/pagamentos/mensalidades", new { referencia = Guid.NewGuid(), valor = 9.9, descricao = "x", email = "a@b.com", token = "tok", meses = 6 });
         Assert.False(errado.IsSuccessStatusCode);
 
+        // Dias gratis: o MP recebe o teste antes da primeira cobranca e a resposta devolve o que ele confirmou. Sem pedir, nada muda.
+        Assert.Null(s.Mp.Mensal!["auto_recurring"]!["free_trial"]);
+        Assert.Equal(0, (int)anual["diasGratis"]!);
+        Assert.Equal(90, (int)(await s.Get("conta"))["diasGratisMax"]!);
+        var g = Guid.NewGuid();
+        var gratis = await s.Post("mensalidades", new { referencia = g, valor = 94.99, descricao = "Zippy Delivery", email = "a@b.com", token = "tok", diasGratis = 15 });
+        Assert.Equal(15, (int)gratis["diasGratis"]!);
+        Assert.Equal(15, (int)s.Mp.Mensal!["auto_recurring"]!["free_trial"]!["frequency"]!);
+        Assert.Equal("days", (string)s.Mp.Mensal["auto_recurring"]!["free_trial"]!["frequency_type"]!);
+        Assert.Equal(15, (int)(await s.Get($"mensalidades/{g}"))["diasGratis"]!);
+        foreach (var dias in new[] { -1, 91 })
+            Assert.False((await s.Http.PostAsJsonAsync("api/apps/pagamentos/mensalidades", new { referencia = Guid.NewGuid(), valor = 9.9, descricao = "x", email = "a@b.com", token = "tok", diasGratis = dias })).IsSuccessStatusCode);
+
         Assert.All(s.Mp.Autorizacoes.Where(a => a.Caminho != "oauth/token"), a => Assert.Equal("Bearer TOKEN-DO-DONO", a.Token));
         Assert.Equal(0, await s.Scalar<long>("SELECT count(*) FROM pagamento_intent WHERE conta_tipo <> 'loja' OR id_conta_zippy IS NOT NULL"));
 
