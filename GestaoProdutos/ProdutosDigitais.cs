@@ -50,7 +50,7 @@ namespace APIBack.GestaoProdutos
         public static readonly IReadOnlySet<string> Rotas = new HashSet<string>(StringComparer.Ordinal)
         {
             "contato", "contato/desfazer", "salvar", "precos", "pdf", "pdf/mudar", "liberar", "recuperar", "conferir-conta", "conta/assinaturas",
-            "produto/salvar", "produto/situacao", "produto/duplicar", "produto/aparencia", "acesso/link",
+            "produto/salvar", "produto/situacao", "produto/duplicar", "produto/aparencia", "produto/cria-loja", "acesso/link",
             "oferta/listar", "oferta/salvar", "oferta/ligar", "oferta/ordem", "oferta/tirar", "oferta/regras", "oferta/devolver",
             "aviso/mandar", "ligacao/ver", "ligacao/salvar", "ligacao/segredo", "ligacao/testar", "ligacao/reenviar",
             "pixel/ver", "pixel/salvar", "pixel/tirar"

@@ -108,6 +108,7 @@ public class ProdutosDigitaisTests
     [Theory]
     [InlineData("produto/salvar")]
     [InlineData("produto/aparencia")]
+    [InlineData("produto/cria-loja")]
     [InlineData("pixel/ver")]
     [InlineData("pixel/salvar")]
     [InlineData("pixel/tirar")]
