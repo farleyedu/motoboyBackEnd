@@ -79,13 +79,18 @@ namespace APIBack.AtendimentoZippy
             if (conversa == null)
             {
                 if (soEmoji || await mensagens.ExisteAsync(mid, ct)) return;
+                // Encerrou sozinha em 24 h: volta a mesma conversa, com o robo ou a pessoa que estava nela.
+                conversa = await repo.ReabrirAsync(Guid.Empty, pessoa, null, Agora, Agora - RegrasZippy.Parada, ct);
+            }
+            else await repo.TocarAsync(conversa.Id, Agora, ct);
+            if (conversa == null)
+            {
                 var encerrada = await mensagens.EncerradaEmAsync(pessoa, ct);
                 // Acabou de encerrar: um "obrigado" nao faz o robo recomecar. Pedir pelo ZIP, sim.
                 var voltou = encerrada is { } quando && Agora - quando < RegrasZippy.Parada && !ComentouZip(texto);
                 conversa = await repo.AbrirAsync(Nova(pessoa, await api.NomeAsync(pessoa, ct), "Direct", voltou ? "Voltou a escrever" : "Interessado novo",
                     voltou ? EstadoZippy.Humano : EstadoZippy.Robo), ct);
             }
-            else await repo.TocarAsync(conversa.Id, Agora, ct);
 
             // Ja registrada = a Meta entregou de novo: nunca responde duas vezes, mas a Gestao confere.
             if (!await mensagens.InserirAsync(Registro(conversa, "entrada", texto ?? "[áudio, imagem ou arquivo]", "recebida", mid), ct))
@@ -121,6 +126,7 @@ namespace APIBack.AtendimentoZippy
             var texto = Texto(valor, "text");
             if (id == null || pessoa == null || pessoa == conta || !ComentouZip(texto) || await mensagens.ExisteAsync(id, ct)) return;
 
+            if (await AbertaAsync(pessoa, ct) == null) await repo.ReabrirAsync(Guid.Empty, pessoa, null, Agora, Agora - RegrasZippy.Parada, ct);
             var media = Texto(No(valor, "media"), "id");
             var post = media == null ? "" : " no post " + (await api.LinkDoPostAsync(media, ct) ?? media);
             var usuario = Texto(de, "username");
@@ -154,6 +160,7 @@ namespace APIBack.AtendimentoZippy
         private async Task RespondeuPeloAppAsync(string pessoa, string mid, string? texto, CancellationToken ct)
         {
             if (await mensagens.ExisteAsync(mid, ct)) return;
+            if (await AbertaAsync(pessoa, ct) == null) await repo.ReabrirAsync(Guid.Empty, pessoa, null, Agora, Agora - RegrasZippy.Parada, ct);
             // Sem conversa aberta, abre ja com uma pessoa: o robo nao cumprimenta quem o Farley chamou.
             var conversa = await AbertaAsync(pessoa, ct)
                 ?? await repo.AbrirAsync(Nova(pessoa, await api.NomeAsync(pessoa, ct), "Direct", null, EstadoZippy.Humano), ct);

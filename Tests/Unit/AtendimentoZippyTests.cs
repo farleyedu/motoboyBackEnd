@@ -9,9 +9,12 @@ using APIBack.Atendimento;
 using APIBack.Atendimento.Motor;
 using APIBack.AtendimentoZippy;
 using APIBack.Automation.Interfaces;
+using APIBack.ComprasZippy;
 using APIBack.GestaoMensagens;
+using APIBack.Payments.MercadoPago;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using MensagemZippy = APIBack.AtendimentoZippy.MensagemZippy;
 using Xunit;
 
 namespace APIBack.Tests.Unit
@@ -50,6 +53,32 @@ namespace APIBack.Tests.Unit
             public List<(Guid Lead, string? Negocio, string? Bairro)> Leads { get; } = new();
 
             public Task<ConfigZippy?> ConfigAsync(CancellationToken ct = default) => Task.FromResult(Config);
+            public Dictionary<Guid, ConfigZippy> OutrasLojas { get; } = new();
+            public Task<ConfigZippy?> ConfigDoCanalAsync(Guid canalId, CancellationToken ct = default) =>
+                Task.FromResult(Config == null || Config.CanalId == canalId ? Config : OutrasLojas.Values.FirstOrDefault(c => c.CanalId == canalId));
+            public Task<ConfigZippy?> ConfigDaLojaAsync(Guid lojaId, CancellationToken ct = default) => Task.FromResult(OutrasLojas.GetValueOrDefault(lojaId));
+            public Task<ConversaZippy?> UltimaAsync(Guid canalId, string chave, Guid? lojaId, CancellationToken ct = default) =>
+                Task.FromResult(Conversas.Where(c => c.CanalId == canalId && c.TelefoneChave == chave && c.LojaId == lojaId).Select(Copia).LastOrDefault());
+            // As regras de quando encerra e reabre estao no SQL (AtendimentoZippyDatabaseTests); aqui so o caminho do servico.
+            public HashSet<Guid> EncerradasSozinhas { get; } = new();
+            public Task<ConversaZippy?> ReabrirAsync(Guid canalId, string chave, Guid? lojaId, DateTime em, DateTime desde, CancellationToken ct = default)
+            {
+                var c = Conversas.LastOrDefault(x => x.CanalId == canalId && x.TelefoneChave == chave && x.LojaId == lojaId);
+                if (c == null || !EncerradasSozinhas.Remove(c.Id)) return Task.FromResult<ConversaZippy?>(null);
+                (c.EncerradaEm, c.Estado, c.UltimaMensagemEm) = (null, EstadoZippy.Robo, em);
+                return Task.FromResult<ConversaZippy?>(Copia(c));
+            }
+            public Task<(int Encerradas, int Avisadas)> EncerrarParadasAsync(DateTime em, DateTime limite, CancellationToken ct = default) => Task.FromResult((0, 0));
+            public Task GuardarDemonstracaoAsync(Guid id, string? codigo, CancellationToken ct = default) => Mudar(id, c =>
+            {
+                c.DemonstracaoCodigo = codigo;
+                if (c.Estado == EstadoZippy.Robo) (c.Etapa, c.Atencao) = (EtapaZippy.Conversa, codigo == null ? c.Atencao : RegrasZippy.DemoCriada);
+            });
+            public bool JaComprou { get; set; }
+            public Task<bool> DemonstracaoCompradaAsync(Guid compra, CancellationToken ct = default) => Task.FromResult(JaComprou);
+            public Dictionary<Guid, string> NomesDasLojas { get; } = new();
+            public Task NomearLojaAsync(Guid id, string negocio, CancellationToken ct = default) { NomesDasLojas[id] = negocio; return Task.CompletedTask; }
+
             public Task SalvarConfigAsync(ConfigZippy config, int usuarioId, CancellationToken ct = default) { Config = config; return Task.CompletedTask; }
             public Task<ConversaZippy?> AbertaAsync(Guid canalId, string chave, CancellationToken ct = default) =>
                 Task.FromResult(Conversas.Where(c => c.CanalId == canalId && c.TelefoneChave == chave && c.EncerradaEm == null).Select(Copia).FirstOrDefault());
@@ -70,14 +99,16 @@ namespace APIBack.Tests.Unit
                 var c = Conversas.Single(x => x.Id == n.Id);
                 if (c.Estado != EstadoZippy.Robo || c.EncerradaEm != null) return Task.FromResult(false);
                 (c.Estado, c.Etapa, c.Negocio, c.Bairro, c.Atencao, c.EncerradaEm) = (n.Estado, n.Etapa, n.Negocio, n.Bairro, n.Atencao ?? c.Atencao, n.EncerradaEm);
+                (c.Vende, c.Email) = (n.Vende, n.Email);
                 return Task.FromResult(true);
             }
             public Task<bool> JaRecebidaAsync(string wamid, CancellationToken ct = default) => Task.FromResult(Fila!.Eventos.Any(e => e.Chave == wamid));
             public Task<bool> PessoaRespondeuAsync(Guid canalId, string chave, DateTime desde, CancellationToken ct = default) => Task.FromResult(PessoaEscreveu.Contains(chave));
-            public Task<IReadOnlyList<ConversaZippy>> ListarAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ConversaZippy>>(Conversas);
-            public Task<IReadOnlyList<MensagemZippy>> MensagensAsync(Guid canalId, string chave, CancellationToken ct = default) =>
+            public Task<IReadOnlyList<ConversaZippy>> ListarAsync(Guid? lojaId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ConversaZippy>>(Conversas.Where(c => c.LojaId == lojaId).ToList());
+            public Task<IReadOnlyList<MensagemZippy>> MensagensAsync(ConversaZippy c, CancellationToken ct = default) =>
                 Task.FromResult<IReadOnlyList<MensagemZippy>>(Array.Empty<MensagemZippy>());
             public Task<IReadOnlyList<NumeroZippy>> NumerosAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<NumeroZippy>>(Array.Empty<NumeroZippy>());
+            public Task<IReadOnlyList<NumeroZippy>> NumerosDaLojaAsync(Guid lojaId, CancellationToken ct = default) => NumerosAsync(ct);
             public Task AtualizarLeadAsync(Guid id, string? negocio, string? bairro, CancellationToken ct = default) { Leads.Add((id, negocio, bairro)); return Task.CompletedTask; }
         }
 
@@ -129,8 +160,12 @@ namespace APIBack.Tests.Unit
                 });
             }
 
+            /// <summary>Vendas ligadas: o robo monta a loja de demonstracao. Nulo = desligadas, como esta hoje no ar.</summary>
+            public CriacaoFalsa? Lojas { get; set; }
+
             private AtendimentoZippyServico Servico() => new(Repo, _store.Object, _meta.Object, Ia.Object, _leads.Object,
-                new Mock<IGestaoMarcos>().Object, TimeProvider.System, NullLogger<AtendimentoZippyServico>.Instance);
+                new Mock<IGestaoMarcos>().Object, TimeProvider.System, NullLogger<AtendimentoZippyServico>.Instance,
+                Lojas, Microsoft.Extensions.Options.Options.Create(new ComprasZippyOptions { Ligado = Lojas != null }));
 
             public void IaResponde(string? intencao) => Ia.Setup(i => i.ClassificarAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(intencao);
 
@@ -172,6 +207,320 @@ namespace APIBack.Tests.Unit
 
             public int ParaALoja => Pipeline.Invocations.Count;
             public ConversaZippy Conversa => Repo.Conversas.Last();
+        }
+
+        private sealed class CriacaoFalsa : ICriacaoDeLoja
+        {
+            public const string Entrada = "https://painel.test/auth/definir-senha?token=segredo";
+            public List<DemonstracaoPedido> Pedidos { get; } = new();
+            public Exception? Falha { get; set; }
+            public DateTimeOffset ValidaAte { get; set; } = DateTimeOffset.UtcNow.AddDays(15);
+            public async Task<CompraRowZippy> CriarDaCompraAsync(DadosDaCompra d, CancellationToken ct = default) => throw new NotSupportedException();
+            private readonly Guid _compra = Guid.NewGuid(), _loja = Guid.NewGuid();
+            public Task<DemonstracaoCriada> CriarDemonstracaoAsync(DemonstracaoPedido pedido, CancellationToken ct = default)
+            {
+                Pedidos.Add(pedido);
+                return Falha != null ? Task.FromException<DemonstracaoCriada>(Falha)
+                    : Task.FromResult(new DemonstracaoCriada(_compra, _loja, pedido.Nome, "DEMO123", Entrada, ValidaAte, Pedidos.Count > 1));
+            }
+        }
+
+        private static Cenario ComVendas()
+        {
+            var c = new Cenario { Lojas = new CriacaoFalsa() };
+            c.Repo.Config!.VendasNoAr = true;
+            c.IaResponde(Intencao.Conversa);
+            return c;
+        }
+
+        private const string Compra = "https://mensagens-do-dia-seven.vercel.app/p/zippy-delivery";
+
+        private static async Task<List<string>> AteALoja(Cenario c, string inicio = "Oi! Vim da página do Zippy Delivery e quero testar os 15 dias grátis sem cartão. #ZIP")
+        {
+            await c.Manda(inicio);
+            await c.Manda("Burger da Marina");
+            await c.Manda("Santa Mônica");
+            await c.Manda("Hambúrguer e porção");
+            return await c.Manda("é Marina@Exemplo.com");
+        }
+
+        [Fact]
+        public async Task Conversa_inteira_pergunta_uma_coisa_por_vez_e_entrega_a_loja()
+        {
+            var c = ComVendas();
+
+            var inicio = await c.Manda(DaPagina);
+            Assert.Equal(2, inicio.Count);
+            Assert.StartsWith("Oi, Marina!", inicio[0]);
+            Assert.Contains("Com o cartão, são 15 dias grátis completos, já na sua loja:\n" + Compra + "\n", inicio[0]);
+            Assert.Contains("Sem o cartão, eu monto uma loja de demonstração", inicio[0]);
+            Assert.EndsWith("Qual o nome do seu negócio?", inicio[1]);
+            Assert.Equal("E em que bairro ele fica?", Assert.Single(await c.Manda("Burger da Marina")));
+            Assert.Equal("Legal! E o que você vende?", Assert.Single(await c.Manda("Santa Mônica")));
+            Assert.StartsWith("Última: qual o seu e-mail?", Assert.Single(await c.Manda("Hambúrguer e porção")));
+            Assert.StartsWith("Não achei o e-mail", Assert.Single(await c.Manda("marina arroba exemplo")));
+            Assert.StartsWith("Não achei o e-mail", Assert.Single(await c.Manda("marina@exemplo")));
+            Assert.Empty(c.Lojas!.Pedidos);
+            var fim = await c.Manda("é Marina@Exemplo.com");
+
+            Assert.Equal(2, fim.Count);
+            Assert.StartsWith("Show! Estou preparando", fim[0]);
+            Assert.Contains(CriacaoFalsa.Entrada, fim[1]);
+            Assert.Contains(Compra + "?demo=DEMO123", fim[1]);
+            Assert.DoesNotContain("{", fim[1]);
+            var pedido = Assert.Single(c.Lojas.Pedidos);
+            Assert.Equal(("marina souza", "+" + Pessoa, "marina@exemplo.com"), (pedido.Nome, pedido.Whatsapp, pedido.Email));
+            Assert.Equal((EstadoZippy.Robo, EtapaZippy.Conversa, "DEMO123", RegrasZippy.DemoCriada, "Hambúrguer e porção"),
+                (c.Conversa.Estado, c.Conversa.Etapa, c.Conversa.DemonstracaoCodigo, c.Conversa.Atencao, c.Conversa.Vende));
+            Assert.Equal("Burger da Marina", Assert.Single(c.Repo.NomesDasLojas).Value);
+            // O link abre a loja da pessoa: nao fica no historico. O e-mail nunca vai para a IA.
+            Assert.All(c.Gravadas, m => Assert.DoesNotContain("segredo", JsonSerializer.Serialize(m)));
+            c.Ia.Verify(i => i.ClassificarAsync(It.Is<string>(t => t.Contains('@')), It.IsAny<CancellationToken>()), Times.Never);
+            // Um "ok" depois disso nao manda tudo de novo.
+            await c.Manda("ok");
+            Assert.Single(c.Lojas.Pedidos);
+        }
+
+        [Fact]
+        public async Task Mesmo_numero_pedindo_de_novo_recebe_a_mesma_loja_sem_responder_tudo_outra_vez()
+        {
+            var c = ComVendas();
+            await AteALoja(c);
+
+            var naMesma = await c.Manda("quero testar sem cartão");
+            await c.Manda("SAIR");
+            var depoisDeSair = await c.Manda(DaPagina);
+
+            foreach (var r in new[] { naMesma, depoisDeSair })
+            {
+                Assert.StartsWith("Você já tem uma loja de demonstração", r.Last());
+                Assert.Contains(CriacaoFalsa.Entrada, r.Last());
+            }
+            Assert.Single(c.Repo.NomesDasLojas);
+        }
+
+        [Fact]
+        public async Task Demonstracao_vencida_oferece_a_compra_e_quem_ja_comprou_recebe_so_a_entrada()
+        {
+            var c = ComVendas();
+            await AteALoja(c);
+            c.Lojas!.ValidaAte = DateTimeOffset.UtcNow.AddDays(-1);
+
+            var vencida = (await c.Manda("quero testar sem cartão")).Last();
+            Assert.StartsWith("O prazo da sua loja de demonstração terminou", vencida);
+            Assert.Contains("?demo=DEMO123", vencida);
+
+            c.Repo.JaComprou = true;
+            Assert.StartsWith("Sua loja já está pronta", (await c.Manda("quero testar sem cartão")).Last());
+            Assert.Null(c.Conversa.DemonstracaoCodigo);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Criacao_falhou_a_pessoa_recebe_resposta_honesta_e_o_dono_e_avisado(bool conhecida)
+        {
+            var c = ComVendas();
+            c.Lojas!.Falha = conhecida ? new PagamentoException("indisponivel", 503, "x") : new InvalidOperationException("x");
+
+            var fim = await AteALoja(c);
+
+            Assert.Equal(2, fim.Count);
+            Assert.StartsWith("Poxa, não consegui montar a sua loja agora", fim[1]);
+            Assert.Equal((EstadoZippy.Humano, RegrasZippy.DemoFalhou), (c.Conversa.Estado, c.Conversa.Atencao));
+            Assert.Null(c.Conversa.DemonstracaoCodigo);
+        }
+
+        [Fact]
+        public async Task No_meio_das_perguntas_diz_que_e_robo_e_passa_para_uma_pessoa_quando_pedem()
+        {
+            var c = ComVendas();
+            await c.Manda(DaPagina);
+
+            Assert.StartsWith("Essa parte é automática, sim", Assert.Single(await c.Manda("você é um robô?")));
+            c.IaResponde(Intencao.FalarPessoa);
+            Assert.StartsWith("Combinado!", Assert.Single(await c.Manda("quero falar com uma pessoa")));
+            Assert.Equal(EstadoZippy.Humano, c.Conversa.Estado);
+            Assert.Empty(c.Lojas!.Pedidos);
+        }
+
+        [Fact]
+        public async Task Quer_assinar_recebe_o_link_com_o_codigo_da_demonstracao()
+        {
+            var c = ComVendas();
+            await c.Manda("#ZIP");
+            Assert.Contains(Compra + "\n", Assert.Single(await c.Manda("quero assinar")));
+            await AteALoja(c, "quero testar sem cartão");
+
+            Assert.Contains("?demo=DEMO123", Assert.Single(await c.Manda("quero assinar")));
+        }
+
+        [Fact]
+        public async Task Vendas_desligadas_nao_prometem_nem_criam_loja()
+        {
+            var c = new Cenario();
+            await c.Manda("#ZIP");
+            c.IaResponde(Intencao.QueroVer);
+
+            Assert.Equal("Boa! Qual o nome do seu negócio?", Assert.Single(await c.Manda("quero testar sem cartão")));
+        }
+
+        [Fact]
+        public async Task Dizer_que_assinou_manda_para_a_pagina_da_compra_e_nao_promete_acesso()
+        {
+            var resposta = Assert.Single(await ComVendas().Manda(Assinou));
+
+            Assert.Contains(Compra, resposta);
+            Assert.DoesNotContain("te mando", resposta);
+        }
+
+        [Theory]
+        [InlineData("quero testar sem cartão", true)]
+        [InlineData("precisa de cartão pra testar?", true)]
+        [InlineData("não tenho cartão, dá pra testar?", true)]
+        [InlineData("meu cliente paga sem cartão?", false)]
+        [InlineData("aceita cartão?", false)]
+        public void Pedido_sem_cartao(string texto, bool esperado) => Assert.Equal(esperado, RegrasZippy.SemCartao(texto));
+
+        [Theory]
+        [InlineData("quero assinar", true)]
+        [InlineData("como faço para comprar?", true)]
+        [InlineData("me manda o link da compra", true)]
+        [InlineData("quero saber como funciona", false)]
+        [InlineData("meu cliente quer comprar pelo app", false)]
+        public void Pedido_de_compra(string texto, bool esperado) => Assert.Equal(esperado, RegrasZippy.QuerComprar(texto));
+
+        [Fact]
+        public void Oferta_do_robo_e_a_da_pagina_e_o_texto_do_dono_vence()
+        {
+            var preco = new ConfigZippy { VendasNoAr = true }.Texto(TextosZippy.Preco);
+            Assert.Contains("no cartão ou no Pix", preco);
+            Assert.Contains("R$ 124,99", preco);
+            Assert.DoesNotContain("motoboys", preco);
+            Assert.DoesNotContain("6 meses", preco);
+            // Desligada, nada muda no que ja esta no ar.
+            Assert.Contains("por até 6 meses", new ConfigZippy().Texto(TextosZippy.Preco));
+            Assert.Contains("te mando por essa conversa", new ConfigZippy().Texto(TextosZippy.Assinou));
+            var doDono = new ConfigZippy { VendasNoAr = true };
+            doDono.Textos[TextosZippy.Preco] = "do dono";
+            Assert.Equal("do dono", doDono.Texto(TextosZippy.Preco));
+            Assert.All(TextosZippy.Padrao.Values.Concat(TextosZippy.PadraoDasLojas.Values), t => Assert.True(t.Length <= 1000));
+            Assert.All(TextosZippy.PadraoDasLojas.Values, t => Assert.DoesNotContain("Zippy", t));
+        }
+
+        [Fact]
+        public async Task Voltou_depois_de_encerrar_sozinha_continua_a_mesma_conversa_sem_o_codigo()
+        {
+            var c = ComVendas();
+            await c.Manda(DaPagina);
+            await c.Manda("Burger da Marina");
+            await c.Repo.EncerrarAsync(c.Conversa.Id, DateTime.UtcNow);
+            c.Repo.EncerradasSozinhas.Add(c.Conversa.Id);
+
+            Assert.Equal("Legal! E o que você vende?", Assert.Single(await c.Manda("Santa Mônica")));
+            Assert.Single(c.Repo.Conversas);
+            Assert.Equal("Burger da Marina", c.Conversa.Negocio);
+            Assert.Equal(0, c.ParaALoja);
+        }
+
+        [Fact]
+        public async Task Reenvio_antigo_da_Meta_nao_reabre_a_conversa()
+        {
+            var c = ComVendas();
+            await c.Manda("#ZIP", "wamid.R");
+            await c.Repo.EncerrarAsync(c.Conversa.Id, DateTime.UtcNow);
+            c.Repo.EncerradasSozinhas.Add(c.Conversa.Id);
+
+            await c.Reenvia("#ZIP", "wamid.R");
+
+            Assert.NotNull(c.Conversa.EncerradaEm);
+        }
+
+        [Fact]
+        public async Task Outra_loja_responde_sem_falar_da_Zippy_e_uma_nao_ve_a_conversa_da_outra()
+        {
+            Guid lojaA = Guid.NewGuid(), lojaB = Guid.NewGuid();
+            var c = ComVendas();
+            c.Repo.Config!.CanalId = Guid.NewGuid(); // a Zippy atende por outro numero
+            c.Repo.OutrasLojas[lojaA] = new ConfigZippy { LojaId = lojaA, Ligado = true, CanalId = c.Canal.Id };
+            c.Repo.OutrasLojas[lojaB] = new ConfigZippy { LojaId = lojaB, Ligado = true };
+
+            var resposta = Assert.Single(await c.Manda(DaPagina));
+
+            Assert.DoesNotContain("Zippy", resposta);
+            Assert.Equal((lojaA, EstadoZippy.Humano), (c.Conversa.LojaId!.Value, c.Conversa.Estado));
+            Assert.Empty(c.LeadsCriados);
+            Assert.Empty(c.Lojas!.Pedidos);
+            var painel = c.Painel();
+            Assert.Single(await painel.ListarAsync(lojaA, default));
+            foreach (var outra in new Guid?[] { lojaB, null })
+            {
+                Assert.Empty(await painel.ListarAsync(outra, default));
+                Assert.Equal(0, (await painel.ResumoAsync(outra, default)).Atencao);
+                foreach (var acao in new Func<Task>[]
+                {
+                    () => painel.DetalheAsync(outra, c.Conversa.Id, default), () => painel.ResponderAsync(outra, c.Conversa.Id, "oi", 7, default),
+                    () => painel.EncerrarAsync(outra, c.Conversa.Id, default), () => painel.VistaAsync(outra, c.Conversa.Id, default)
+                })
+                    Assert.Equal(404, (await Assert.ThrowsAsync<ZippyPainelException>(acao)).Http);
+            }
+            Assert.Null(c.Conversa.EncerradaEm);
+        }
+
+        [Theory]
+        [InlineData(false, true, true, 401)]
+        [InlineData(true, false, true, 403)]
+        [InlineData(true, true, false, 403)]
+        [InlineData(true, true, true, 200)]
+        public async Task Interessados_exige_login_permissao_e_loja_que_vende(bool login, bool permissao, bool vende, int esperado)
+        {
+            var loja = Guid.NewGuid();
+            var painel = new Mock<IAtendimentoZippyPainel>();
+            painel.Setup(p => p.ListarAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ConversaZippy>());
+
+            Assert.Equal(esperado, await Interessados(painel, loja, Guid.NewGuid(), login, permissao, vende));
+
+            painel.Verify(p => p.ListarAsync(loja, It.IsAny<CancellationToken>()), Times.Exactly(esperado == 200 ? 1 : 0));
+            painel.Verify(p => p.ListarAsync(null, It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task A_loja_da_Zippy_ve_as_conversas_da_Zippy()
+        {
+            var loja = Guid.NewGuid();
+            var painel = new Mock<IAtendimentoZippyPainel>();
+            painel.Setup(p => p.ListarAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<ConversaZippy>());
+
+            Assert.Equal(200, await Interessados(painel, loja, loja));
+
+            painel.Verify(p => p.ListarAsync(null, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        private static async Task<int> Interessados(Mock<IAtendimentoZippyPainel> painel, Guid loja, Guid zippy, bool login = true, bool permissao = true, bool vende = true)
+        {
+            var produtos = new Mock<APIBack.GestaoProdutos.IProdutosDigitaisService>();
+            produtos.Setup(p => p.AtendeAsync(loja, It.IsAny<CancellationToken>())).ReturnsAsync(vende);
+            var config = new Microsoft.Extensions.Configuration.ConfigurationManager { ["AtendimentoZippy:Loja"] = zippy.ToString() };
+            var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            http.Items["EstabelecimentoId"] = loja;
+            if (login) http.Items["UserId"] = 7;
+            http.Items["Permissoes"] = new Dictionary<string, List<string>> { ["Configuracoes"] = permissao ? new() { "configurar" } : new() { "ver" } };
+            var controller = new InteressadosController(painel.Object, produtos.Object,
+                new LojaDaZippy(config, Microsoft.Extensions.Options.Options.Create(new APIBack.Payments.Apps.AppsPagamentosOptions())))
+                { ControllerContext = new() { HttpContext = http } };
+            return ((Microsoft.AspNetCore.Mvc.ObjectResult)await controller.Conversas()).StatusCode ?? 200;
+        }
+
+        [Fact]
+        public async Task Loja_nao_pega_o_numero_que_nao_e_dela()
+        {
+            var c = ComVendas();
+            var loja = Guid.NewGuid();
+            c.Repo.OutrasLojas[loja] = new ConfigZippy { LojaId = loja };
+
+            var erro = await Assert.ThrowsAsync<ZippyPainelException>(() => c.Painel().SalvarAsync(loja, new SalvarConfigBody(true, c.Canal.Id, false, 0, null, null), 7, default));
+
+            Assert.Equal(400, erro.Http);
         }
 
         [Theory]
@@ -524,15 +873,15 @@ namespace APIBack.Tests.Unit
             var c = new Cenario();
             await c.Manda("#ZIP");
             var painel = c.Painel();
-            var novo = Assert.Single((await painel.ResumoAsync(default)).Avisos);
+            var novo = Assert.Single((await painel.ResumoAsync(null, default)).Avisos);
             await c.Manda("tem integração com o iFood?");
-            var passou = Assert.Single((await painel.ResumoAsync(default)).Avisos);
+            var passou = Assert.Single((await painel.ResumoAsync(null, default)).Avisos);
             Assert.NotEqual(novo, passou);
 
-            await painel.EncerrarAsync(c.Conversa.Id, default);
+            await painel.EncerrarAsync(null, c.Conversa.Id, default);
 
-            Assert.Equal(409, (await Assert.ThrowsAsync<ZippyPainelException>(() => painel.ResponderAsync(c.Conversa.Id, "oi", 7, default))).Http);
-            Assert.Equal(0, (await painel.ResumoAsync(default)).Atencao);
+            Assert.Equal(409, (await Assert.ThrowsAsync<ZippyPainelException>(() => painel.ResponderAsync(null, c.Conversa.Id, "oi", 7, default))).Http);
+            Assert.Equal(0, (await painel.ResumoAsync(null, default)).Atencao);
         }
 
         [Theory]

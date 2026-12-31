@@ -22,17 +22,17 @@ namespace APIBack.AtendimentoZippy
     /// <summary>Avisos = "conversa:motivo" de cada pendencia; um novo na lista e o que faz a Gestao avisar na tela.</summary>
     public sealed record ResumoDto(int Atencao, IReadOnlyList<string> Avisos);
 
-    /// <summary>O que a Gestao ve e faz no atendimento da Zippy. Quem chama ja conferiu que e o dono da plataforma.</summary>
+    /// <summary>O que a loja que vende ve e faz nas conversas dela. Loja nula = a da Zippy. Quem chama ja conferiu a permissao; aqui nada sai da loja pedida.</summary>
     public interface IAtendimentoZippyPainel
     {
-        Task<ConfigDto> ConfigAsync(CancellationToken ct);
-        Task<ConfigDto> SalvarAsync(SalvarConfigBody body, int usuarioId, CancellationToken ct);
-        Task<IReadOnlyList<ConversaZippy>> ListarAsync(CancellationToken ct);
-        Task<ResumoDto> ResumoAsync(CancellationToken ct);
-        Task<DetalheDto> DetalheAsync(Guid id, CancellationToken ct);
-        Task<DetalheDto> ResponderAsync(Guid id, string? texto, int usuarioId, CancellationToken ct);
-        Task<DetalheDto> EncerrarAsync(Guid id, CancellationToken ct);
-        Task<DetalheDto> VistaAsync(Guid id, CancellationToken ct);
+        Task<ConfigDto> ConfigAsync(Guid? loja, CancellationToken ct);
+        Task<ConfigDto> SalvarAsync(Guid? loja, SalvarConfigBody body, int usuarioId, CancellationToken ct);
+        Task<IReadOnlyList<ConversaZippy>> ListarAsync(Guid? loja, CancellationToken ct);
+        Task<ResumoDto> ResumoAsync(Guid? loja, CancellationToken ct);
+        Task<DetalheDto> DetalheAsync(Guid? loja, Guid id, CancellationToken ct);
+        Task<DetalheDto> ResponderAsync(Guid? loja, Guid id, string? texto, int usuarioId, CancellationToken ct);
+        Task<DetalheDto> EncerrarAsync(Guid? loja, Guid id, CancellationToken ct);
+        Task<DetalheDto> VistaAsync(Guid? loja, Guid id, CancellationToken ct);
     }
 
     public sealed class AtendimentoZippyPainel(IAtendimentoZippyRepositorio repo, IGestaoMensagensStore mensagens, IGestaoEnviadorMeta meta,
@@ -41,40 +41,46 @@ namespace APIBack.AtendimentoZippy
     {
         private const int MaximoTexto = 900;
 
-        private async Task<ConfigZippy> CarregarAsync(CancellationToken ct) =>
-            await repo.ConfigAsync(ct) ?? throw new ZippyPainelException(503, "O atendimento ainda não foi instalado no servidor.");
+        private Task<ConfigZippy?> DaLojaAsync(Guid? loja, CancellationToken ct) => loja is { } l ? repo.ConfigDaLojaAsync(l, ct) : repo.ConfigAsync(ct);
 
-        public async Task<ConfigDto> ConfigAsync(CancellationToken ct) => await MontarAsync(await CarregarAsync(ct), ct);
+        private Task<IReadOnlyList<NumeroZippy>> NumerosAsync(Guid? loja, CancellationToken ct) => loja is { } l ? repo.NumerosDaLojaAsync(l, ct) : repo.NumerosAsync(ct);
+
+        private async Task<ConfigZippy> CarregarAsync(Guid? loja, CancellationToken ct) =>
+            await DaLojaAsync(loja, ct) ?? throw new ZippyPainelException(503, "O atendimento ainda não foi instalado no servidor.");
+
+        public async Task<ConfigDto> ConfigAsync(Guid? loja, CancellationToken ct) => await MontarAsync(await CarregarAsync(loja, ct), ct);
 
         private async Task<ConfigDto> MontarAsync(ConfigZippy c, CancellationToken ct) => new(c.Ligado, c.CanalId, c.OfertaLigada, c.Vagas,
-            TextosZippy.Padrao.Select(p => new TextoDto(p.Key, p.Value, c.Textos.TryGetValue(p.Key, out var t) && !string.IsNullOrWhiteSpace(t) ? t : p.Value)).ToList(),
-            await repo.NumerosAsync(ct), c.InstagramLigado, credenciais.Prontas);
+            TextosZippy.PadraoDe(c.LojaId).Keys.Where(k => c.VendasNoAr || !TextosZippy.SoComVenda.Contains(k)).Select(k => new TextoDto(k, c.Padrao(k), c.Texto(k))).ToList(),
+            await NumerosAsync(c.LojaId, ct), c.InstagramLigado, c.LojaId == null && credenciais.Prontas);
 
-        public async Task<ConfigDto> SalvarAsync(SalvarConfigBody body, int usuarioId, CancellationToken ct)
+        public async Task<ConfigDto> SalvarAsync(Guid? loja, SalvarConfigBody body, int usuarioId, CancellationToken ct)
         {
-            var atual = await CarregarAsync(ct);
+            var atual = await CarregarAsync(loja, ct);
             if (body.Vagas is < 0 or > 10000) throw new ZippyPainelException(400, "Número de vagas inválido.");
             if (body.Ligado && body.CanalId == null) throw new ZippyPainelException(400, "Escolha o número antes de ligar.");
-            if (body.CanalId is { } escolhido && escolhido != atual.CanalId && (await repo.NumerosAsync(ct)).All(n => n.CanalId != escolhido))
-                throw new ZippyPainelException(400, "Esse número não pode ser usado pela Zippy.");
+            if (body.CanalId is { } escolhido && escolhido != atual.CanalId && (await NumerosAsync(loja, ct)).All(n => n.CanalId != escolhido))
+                throw new ZippyPainelException(400, loja == null ? "Esse número não pode ser usado pela Zippy." : "Escolha um número conectado a esta loja.");
+            if (body.CanalId is { } numero && await repo.ConfigDoCanalAsync(numero, ct) is { } dono && dono.LojaId != loja)
+                throw new ZippyPainelException(409, "Esse número já atende outra loja.");
 
-            var instagramLigado = body.InstagramLigado ?? atual.InstagramLigado;
+            var instagramLigado = loja == null && (body.InstagramLigado ?? atual.InstagramLigado);
             if (instagramLigado && !atual.InstagramLigado && !credenciais.Prontas)
                 throw new ZippyPainelException(400, "Falta conectar o Instagram no servidor antes de ligar.");
 
             var textos = new Dictionary<string, string>(atual.Textos);
             foreach (var (chave, valor) in body.Textos ?? new())
             {
-                if (!TextosZippy.Padrao.TryGetValue(chave, out var padrao)) throw new ZippyPainelException(400, "Texto desconhecido.");
+                if (!TextosZippy.PadraoDe(loja).ContainsKey(chave)) throw new ZippyPainelException(400, "Texto desconhecido.");
                 var limpo = (valor ?? "").Replace("\r\n", "\n").Trim();
                 if (limpo.Length > MaximoTexto) throw new ZippyPainelException(400, $"Cada texto pode ter até {MaximoTexto} letras.");
-                if (limpo.Length == 0 || limpo == padrao) textos.Remove(chave);
+                if (limpo.Length == 0 || limpo == atual.Padrao(chave)) textos.Remove(chave);
                 else textos[chave] = limpo;
             }
 
             var novo = new ConfigZippy
             {
-                Ligado = body.Ligado, InstagramLigado = instagramLigado, CanalId = body.CanalId, OfertaLigada = body.OfertaLigada, Vagas = body.Vagas, Textos = textos,
+                LojaId = loja, Ligado = body.Ligado, InstagramLigado = instagramLigado, CanalId = body.CanalId, OfertaLigada = body.OfertaLigada, Vagas = body.Vagas, Textos = textos,
                 // Quem salvou primeiro e o responsavel pelos interessados no CRM.
                 ResponsavelUsuarioId = atual.ResponsavelUsuarioId ?? usuarioId
             };
@@ -82,17 +88,17 @@ namespace APIBack.AtendimentoZippy
             return await MontarAsync(novo, ct);
         }
 
-        public Task<IReadOnlyList<ConversaZippy>> ListarAsync(CancellationToken ct) => repo.ListarAsync(ct);
+        public Task<IReadOnlyList<ConversaZippy>> ListarAsync(Guid? loja, CancellationToken ct) => repo.ListarAsync(loja, ct);
 
-        public async Task<ResumoDto> ResumoAsync(CancellationToken ct)
+        public async Task<ResumoDto> ResumoAsync(Guid? loja, CancellationToken ct)
         {
-            if (await repo.ConfigAsync(ct) == null) return new(0, Array.Empty<string>());
-            var avisos = (await repo.ListarAsync(ct)).Where(c => c.Atencao != null).Select(c => $"{c.Id}:{c.Atencao}").ToList();
+            if (await DaLojaAsync(loja, ct) == null) return new(0, Array.Empty<string>());
+            var avisos = (await repo.ListarAsync(loja, ct)).Where(c => c.Atencao != null).Select(c => $"{c.Id}:{c.Atencao}").ToList();
             return new(avisos.Count, avisos);
         }
 
-        private async Task<ConversaZippy> AcharAsync(Guid id, CancellationToken ct) =>
-            await repo.ObterAsync(id, ct) ?? throw new ZippyPainelException(404, "Conversa não encontrada.");
+        private async Task<ConversaZippy> AcharAsync(Guid? loja, Guid id, CancellationToken ct) =>
+            await repo.ObterAsync(id, ct) is { } c && c.LojaId == loja ? c : throw new ZippyPainelException(404, "Conversa não encontrada.");
 
         private async Task<DetalheDto> MontarAsync(ConversaZippy c, CancellationToken ct)
         {
@@ -104,7 +110,7 @@ namespace APIBack.AtendimentoZippy
                 return new DetalheDto(c, historico.Select(m => new MensagemZippy(m.Id, m.Direcao, m.Texto, m.Estado, m.Direcao == DirecaoMensagem.Saida && m.AutorUsuarioId == null, m.CriadoEm)).ToList(),
                     Janela(recebida?.CriadoEm));
             }
-            var lista = await repo.MensagensAsync(c.CanalId, c.TelefoneChave, ct);
+            var lista = await repo.MensagensAsync(c, ct);
             var ultima = lista.LastOrDefault(m => m.Direcao == DirecaoMensagem.Entrada);
             return new DetalheDto(c, lista, Janela(ultima?.CriadoEm));
         }
@@ -121,14 +127,14 @@ namespace APIBack.AtendimentoZippy
             var envio = await instagram.EnviarAsync(c.TelefoneChave, texto, ct);
             await direct.ConcluirAsync(m.Id, envio == null ? EstadoMensagem.Falhou : EstadoMensagem.Enviado, envio?.MensagemId, ct);
             if (envio == null) throw new ZippyPainelException(502, "O Instagram não confirmou o envio. Tente de novo.");
-            return await DetalheAsync(c.Id, ct);
+            return await DetalheAsync(c.LojaId, c.Id, ct);
         }
 
-        public async Task<DetalheDto> DetalheAsync(Guid id, CancellationToken ct) => await MontarAsync(await AcharAsync(id, ct), ct);
+        public async Task<DetalheDto> DetalheAsync(Guid? loja, Guid id, CancellationToken ct) => await MontarAsync(await AcharAsync(loja, id, ct), ct);
 
-        public async Task<DetalheDto> ResponderAsync(Guid id, string? texto, int usuarioId, CancellationToken ct)
+        public async Task<DetalheDto> ResponderAsync(Guid? loja, Guid id, string? texto, int usuarioId, CancellationToken ct)
         {
-            var c = await AcharAsync(id, ct);
+            var c = await AcharAsync(loja, id, ct);
             if (c.EncerradaEm != null) throw new ZippyPainelException(409, "Esta conversa foi encerrada. Ela volta se a pessoa usar o link de novo.");
             var limpo = (texto ?? "").Trim();
             if (limpo.Length is 0 or > 4000) throw new ZippyPainelException(400, "Escreva a mensagem.");
@@ -158,25 +164,25 @@ namespace APIBack.AtendimentoZippy
             else m.ErroCodigo = "SEM_CONFIRMACAO_META";
             await mensagens.AtualizarAsync(m, EstadoMensagem.Enviando, ct);
             if (m.Estado == EstadoMensagem.Falhou) throw new ZippyPainelException(502, "O WhatsApp não confirmou o envio. Tente de novo.");
-            return await DetalheAsync(id, ct);
+            return await DetalheAsync(loja, id, ct);
         }
 
-        public async Task<DetalheDto> EncerrarAsync(Guid id, CancellationToken ct)
+        public async Task<DetalheDto> EncerrarAsync(Guid? loja, Guid id, CancellationToken ct)
         {
-            var c = await AcharAsync(id, ct);
+            var c = await AcharAsync(loja, id, ct);
             if (c.EncerradaEm == null)
             {
                 await repo.EncerrarAsync(id, relogio.GetUtcNow().UtcDateTime, ct);
                 await repo.AvisarAsync(id, null, ct);
             }
-            return await DetalheAsync(id, ct);
+            return await DetalheAsync(loja, id, ct);
         }
 
-        public async Task<DetalheDto> VistaAsync(Guid id, CancellationToken ct)
+        public async Task<DetalheDto> VistaAsync(Guid? loja, Guid id, CancellationToken ct)
         {
-            await AcharAsync(id, ct);
+            await AcharAsync(loja, id, ct);
             await repo.AvisarAsync(id, null, ct);
-            return await DetalheAsync(id, ct);
+            return await DetalheAsync(loja, id, ct);
         }
     }
 }

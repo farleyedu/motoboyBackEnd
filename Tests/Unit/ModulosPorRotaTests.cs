@@ -88,6 +88,8 @@ public class ModulosPorRotaTests
         // inclusive a configuracao da loja sem modulo nenhum. Exige login; o unico dado de cliente e o ponto ja salvo, devolvido so a quem
         // envia o mesmo endereco, e so dentro da loja do login. Um modulo so (Clientes ou Pedidos) quebraria as outras telas.
         "api/endereco",
+        // quem procurou a loja para comprar (ZippyClick): como api/zippyclick, confere a permissao e se a loja vende; cada loja so ve as dela
+        "api/zippyclick/interessados",
         // recado do teste no navegador (sem login, so grava resultado de teste da Gestao > Testes): nao e da loja
         "api/testes/recado",
         // outros sistemas do dono (sem login de loja): a porta exige a chave do sistema em X-Apps-Chave e so abre se estiver configurada
