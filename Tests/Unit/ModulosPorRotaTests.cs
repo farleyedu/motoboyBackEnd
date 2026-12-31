@@ -96,6 +96,10 @@ public class ModulosPorRotaTests
         "api/apps/mensagens",
         // Cakto para os sistemas do dono: exige X-Cakto-Chave e so abre se estiver configurada
         "api/apps/cakto",
+        // venda da Zippy pelo site: mesma chave dos sistemas do dono, so o ZippyClick
+        "api/apps/compras-zippy",
+        // "adicionar esta loja": a pessoa logada aceita a loja que comprou, antes de ter acesso a ela
+        "api/compras-zippy",
         // avisos do Instagram do perfil da Zippy (Direct e comentarios): a Meta chama sem login, com assinatura
         "ig/webhook"
     };

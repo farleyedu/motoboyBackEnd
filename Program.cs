@@ -139,6 +139,7 @@ builder.Services.AddScoped<APIBack.Acompanhamento.Implantacao.IImplantacaoPenden
 builder.Services.AddScoped<IAdminUsuariosRepository, AdminUsuariosRepository>();
 builder.Services.AddScoped<IAdminUsuariosService, AdminUsuariosService>();
 builder.Services.AddScoped<APIBack.Service.IAcessoService, APIBack.Service.AcessoService>();
+APIBack.Acesso.AcessoRegistro.AddAcesso(builder.Services, builder.Configuration);
 builder.Services.AddScoped<IGestaoOperacaoRepository, GestaoOperacaoRepository>();
 builder.Services.AddScoped<IGestaoOperacaoService, GestaoOperacaoService>();
 builder.Services.AddScoped<IGestaoRepository, GestaoRepository>();
@@ -521,6 +522,7 @@ builder.Services.AddSingleton<APIBack.AtendimentoZippy.InstagramCredenciais>();
 builder.Services.AddHttpClient<APIBack.AtendimentoZippy.IInstagramApi, APIBack.AtendimentoZippy.InstagramApi>();
 builder.Services.AddScoped<APIBack.AtendimentoZippy.IInstagramRepositorio, APIBack.AtendimentoZippy.InstagramRepositorio>();
 builder.Services.AddScoped<APIBack.AtendimentoZippy.IAtendimentoInstagram, APIBack.AtendimentoZippy.AtendimentoInstagramServico>();
+APIBack.AtendimentoZippy.AtendimentoZippyRegistro.AddAtendimentoZippyVendas(builder.Services, builder.Configuration);
 builder.Services.AddScoped<APIBack.Acompanhamento.Relacionamento.ILeadStore>(sp => sp.GetRequiredService<ICrmRepository>());
 // Assistente de visitas por audio (docs/crm-inteligente/02-backend-whatsapp-ia.md, Parte B). Processamento externo desligado ate a configuracao
 // CrmAssistente:Audio estar completa (fornecedor, modelo, custos, teto, limites); o worker so le a fila do banco.
@@ -570,6 +572,8 @@ APIBack.GestaoProdutos.ProdutosDigitaisRegistro.AddProdutosDigitais(builder.Serv
 // InfinitePay: checkout hospedado + webhook sem assinatura (confirma por /payment_check). Depende das migrations 20261129_*; sem elas o worker so registra aviso.
 APIBack.Payments.InfinitePay.InfinitePayRegistro.AddPagamentosInfinitePay(builder.Services, builder.Configuration);
 APIBack.Payments.Assinaturas.AssinaturasRegistro.AddAssinaturasZippy(builder.Services);
+// Venda da Zippy pelo site (ComprasZippy/): a compra cria a loja e a cobranca. Nasce desligada.
+APIBack.ComprasZippy.ComprasZippyRegistro.AddComprasZippy(builder.Services, builder.Configuration);
 // Cobranca Pix do atendente no chat (sessao 5, CONTRATOS.md §8.5). Depois do nucleo: o efeito do chat roda apos o ChatCobrancaEfeito.
 APIBack.Payments.Chat.CobrancaChatDependencias.AddCobrancaChat(builder.Services);
 // ================= PAYMENTS SECTION (END) ===================

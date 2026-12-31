@@ -372,6 +372,7 @@ UPDATE comercial_cobranca SET status = 'paga', pago_em = NOW(), pago_via = @Via,
                 mudouAcesso |= await RecalcularFinanceiroAsync(cx, tx, c.IdAssinatura.Value, DateTimeOffset.UtcNow, ct);
             await LiberacoesSql.AoPagarAsync(cx, tx, c.Id, usuarioId, ct);
             await ConversasDeCobranca.AoPagarAsync(cx, tx, c.Id, ct);
+            if (c.Tipo == TiposCobranca.Ciclo) mudouAcesso |= await ComprasZippy.CompraGanchos.AoPagarAsync(cx, tx, c.IdAssinatura, c.IdCiclo, c.Id, ct);
             return new EfeitoPagamento(true, mudouAcesso, aMais);
         }
 

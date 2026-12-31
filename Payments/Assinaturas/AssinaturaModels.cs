@@ -61,7 +61,9 @@ namespace APIBack.Payments.Assinaturas
     public sealed record AssinaturaDto(Guid Id, PlanoResumoDto Plano, string Periodicidade, decimal Preco, string Status, string Financeiro, string Acesso,
         DateTimeOffset? PeriodoInicio, DateTimeOffset? PeriodoFim, DateTimeOffset? ProximoVencimento, CobrancaDto? ProximaCobranca,
         string? Metodo, bool RenovacaoAutomatica, string? CartaoFinal, string? CartaoBandeira, string? PreapprovalStatus,
-        MudancaAgendadaDto? MudancaAgendada, CancelamentoDto? Cancelamento, InadimplenciaDto? Inadimplencia, int Versao, DateTimeOffset CriadaEm);
+        MudancaAgendadaDto? MudancaAgendada, CancelamentoDto? Cancelamento, InadimplenciaDto? Inadimplencia, int Versao, DateTimeOffset CriadaEm,
+        // origem: zippyclick (comprada pelo site) | gestao. ProximaCobranca continua o objeto de sempre, com o vencimento dentro.
+        DateTimeOffset? TesteAte = null, bool Cancelada = false, string Origem = "gestao");
 
     public sealed record CompraDto(Guid Id, long ProdutoAvulsoId, string Nome, int Quantidade, decimal PrecoUnitario, decimal ValorTotal, int Motoboys,
         string Status, DateTimeOffset? VigenciaFim, Guid? CobrancaId, DateTimeOffset CriadaEm);

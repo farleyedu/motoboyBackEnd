@@ -26,6 +26,14 @@ namespace APIBack.Payments.Assinaturas
         Task<AssinaturaDto> DesfazerTrocaAsync(Guid loja, int? usuarioId, CancellationToken ct = default);
         /// <summary>Liga ou troca o cartão com cobrança automática.</summary>
         Task<AssinaturaDto> LigarCartaoAsync(Guid loja, CartaoAutomaticoRequest r, int? usuarioId, CancellationToken ct = default);
+        /// <summary>
+        /// Cartão de uma loja que nasce (ou nasceu) da compra no site. Só ComprasZippy chama. Aceita mensalidade vencida, só tira o cartão antigo depois
+        /// de o novo ser aceito e, sem resposta do Mercado Pago, pergunta antes de repetir.
+        /// </summary>
+        Task<string?> LigarCartaoDaCompraAsync(Guid assinaturaId, CartaoCheckoutRequest? cartao, bool autorizo, CancellationToken ct = default);
+        /// <summary>As assinaturas no cartão que o Mercado Pago tem para esta, criadas desde a data.</summary>
+        Task<IReadOnlyList<MpPreapproval>> CartoesNoMercadoPagoAsync(Guid assinaturaId, DateTimeOffset? desde, CancellationToken ct = default);
+        Task CancelarCartaoNoMercadoPagoAsync(string preapprovalId, CancellationToken ct = default);
         Task<AssinaturaDto> DesligarCartaoAsync(Guid loja, int? usuarioId, CancellationToken ct = default);
         /// <summary>A assinatura viva (ou a última encerrada), para as respostas.</summary>
         Task<AssinaturaDto> AssinaturaAsync(Guid loja, CancellationToken ct = default);
@@ -108,7 +116,7 @@ SELECT EXISTS (SELECT 1 FROM infinitepay_conta_zippy c JOIN infinitepay_conta_zi
             var dias = situ.Situacao == "teste" ? ProntidaoRegras.DiasRestantes(situ.Fim, DateTimeOffset.UtcNow) : null;
 
             return new PainelAssinaturaDto(
-                a == null ? null : Montar(dados, a, planos),
+                a == null ? null : Montar(dados, a, planos, await APIBack.ComprasZippy.CompraSql.DaLojaAsync(cx, null, loja, ct)),
                 new SituacaoResumoDto(situ.Situacao ?? SituacoesComerciais.Ativo, situ.Fim, dias),
                 planos.Where(p => !p.Arquivado || p.Chave == a?.PlanoChave).Select(p => new PlanoDto(p.Chave, p.Nome, p.Preco, p.PrecoDe(Periodicidades.Anual), p.Cor,
                     p.Icone, p.Frase, p.ModulosAtivos, p.MotoboysBase, p.Chave == a?.PlanoChave)).ToList(),
@@ -220,7 +228,8 @@ SELECT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.etapas) e
             return Dto(linha, (await ComprovantesAsync(cx, new[] { linha }, ct)).GetValueOrDefault(cobrancaId));
         }
 
-        private static AssinaturaDto Montar(AssinaturaDaLoja dados, AssinaturaRow a, IReadOnlyList<PlanoCatalogoRow> planos)
+        private static AssinaturaDto Montar(AssinaturaDaLoja dados, AssinaturaRow a, IReadOnlyList<PlanoCatalogoRow> planos,
+            APIBack.ComprasZippy.CompraRowZippy? compra)
         {
             var plano = planos.FirstOrDefault(p => p.Chave == a.PlanoChave);
             var divida = dados.Divida;
@@ -239,7 +248,8 @@ SELECT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.etapas) e
                 a.CancelamentoSolicitadoEm == null ? null : new CancelamentoDto(a.CancelamentoSolicitadoEm.Value, a.CancelamentoMotivo, dados.AcessoAte),
                 divida == null ? null
                     : new InadimplenciaDto(divida.Desde, Math.Max(0, hoje.DayNumber - FusoComercial.Data(divida.Desde).DayNumber), 0, null, null, divida.Valor),
-                a.Versao, a.CreatedAt);
+                a.Versao, a.CreatedAt, compra == null ? null : compra.TesteAte ?? compra.DemonstracaoAte, a.CancelamentoSolicitadoEm != null || compra?.CanceladaEm != null,
+                compra == null ? "gestao" : "zippyclick");
         }
 
         private static CobrancaDto Dto(CobrancaRow c, ComprovanteDto? comprovante)
@@ -367,7 +377,7 @@ VALUES (@Id, @Loja, @Plano, @Per, @Preco, 'pendente', @U, @K)", new { Id = id, L
             await using var cx = await _db.OpenConnectionAsync(ct);
             var dados = await AssinaturaConsulta.UmaAsync(cx, loja, DateTimeOffset.UtcNow, ct);
             var a = dados.Assinatura ?? throw new PagamentoException(AssinaturaCodigos.SemAssinatura, 404, "A loja não tem assinatura.");
-            return Montar(dados, a, await PlanosAsync(cx, ct));
+            return Montar(dados, a, await PlanosAsync(cx, ct), await APIBack.ComprasZippy.CompraSql.DaLojaAsync(cx, null, loja, ct));
         }
 
         /// <summary>Depois do commit: derruba o Pix das cobranças canceladas e o cache da situação.</summary>
@@ -768,6 +778,14 @@ UPDATE comercial_cobranca SET id_intent_atual = @I, meio = 'cartao', versao = ve
             await EncerrarCanceladaVencidaAsync(cx, loja, agora, ct);
             var a = await AssinaturaSql.VivaAsync(cx, null, loja, false, ct)
                 ?? throw new PagamentoException(AssinaturaCodigos.SemAssinatura, 404, "A loja não tem assinatura.");
+            // A loja da compra pode trocar o cartão devendo: é assim que ela volta.
+            var daCompra = a.CancelamentoSolicitadoEm == null && a.IdCicloAtual != null
+                && await ComprasZippy.CompraSql.DaLojaAsync(cx, null, loja, ct) is { Fase: ComprasZippy.FaseCompra.Liberada, DevolucaoPedidaEm: null, ContestadaEm: null };
+            if (daCompra)
+            {
+                await LigarCartaoDaCompraAsync(a.Id, r.Cartao, r.AutorizoRenovacao, ct);
+                return await AssinaturaAsync(loja, ct);
+            }
             await ExigirAsync(cx, loja, RegrasDeAcesso.Cartao, ct);
             var k = ValidarCartaoAutomatico(r.Cartao, r.AutorizoRenovacao);
 
@@ -804,6 +822,63 @@ SELECT {AssinaturaSql.ColunasCobranca} FROM comercial_cobranca WHERE id_assinatu
             return await AssinaturaAsync(loja, ct);
         }
 
+        public async Task<string?> LigarCartaoDaCompraAsync(Guid assinaturaId, CartaoCheckoutRequest? cartao, bool autorizo, CancellationToken ct = default)
+        {
+            var k = ValidarCartaoAutomatico(cartao, autorizo);
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            var a = await AssinaturaSql.PorIdAsync(cx, null, assinaturaId, false, ct);
+            if (a is not { Viva: true }) throw new PagamentoException(AssinaturaCodigos.SemAssinatura, 404, "A loja não tem assinatura.");
+            var agora = DateTimeOffset.UtcNow;
+            var aberta = await cx.QueryFirstOrDefaultAsync<CobrancaRow>(new CommandDefinition($@"
+SELECT {AssinaturaSql.ColunasCobranca} FROM comercial_cobranca WHERE id_assinatura = @A AND tipo = 'ciclo' AND status IN ('aberta', 'processando')
+ ORDER BY vencimento LIMIT 1", new { A = a.Id }, cancellationToken: ct));
+            if (aberta != null) await CancelarPixPendenteAsync(cx, aberta, null, ct);
+            var quando = aberta?.Vencimento ?? a.PeriodoFim ?? agora;
+            var antigo = PreapprovalVivo(a);
+            var (status, _) = await CriarPreapprovalAsync(cx, a, k, aberta?.Valor ?? a.Preco, a.Periodicidade, quando > agora.AddMinutes(10) ? quando : null, null, ct,
+                daCompra: true, desde: agora);
+            if (antigo != null) await CancelarPreapprovalAsync(antigo, ct);
+            _cache.Remove(SituacaoComercialService.CacheKey(a.IdEstabelecimento));
+            return status;
+        }
+
+        public async Task<IReadOnlyList<MpPreapproval>> CartoesNoMercadoPagoAsync(Guid assinaturaId, DateTimeOffset? desde, CancellationToken ct = default)
+        {
+            var cred = await _credenciais.RecebedorZippyAsync(null, ct);
+            // Folga de 2 minutos para relógios diferentes. Sem data de criação, só vale o que não depende dela.
+            return (await _preapproval.BuscarPorReferenciaAsync(cred, PreapprovalReferencia.Gerar(cred.Ambiente, assinaturaId), ct))
+                .Where(p => desde == null || p.DateCreated >= desde.Value.AddMinutes(-2)).ToList();
+        }
+
+        public Task CancelarCartaoNoMercadoPagoAsync(string preapprovalId, CancellationToken ct = default) => CancelarPreapprovalAsync(preapprovalId, ct);
+
+        private async Task<MpPreapproval?> AcharCartaoPerdidoAsync(AssinaturaRow a, DateTimeOffset desde, CancellationToken ct)
+        {
+            try
+            {
+                return (await CartoesNoMercadoPagoAsync(a.Id, desde, ct)).Where(p => p.Id != a.MpPreapprovalId && (p.Status is "authorized" or "pending"))
+                    .OrderBy(p => p.DateCreated).FirstOrDefault();
+            }
+            catch (MercadoPagoApiException) { return null; }
+        }
+
+        /// <summary>Sem resposta: primeiro pergunta se a assinatura existe; só então repete, com a mesma chave. Nunca pede o cartão de novo à toa.</summary>
+        private async Task<MpPreapproval> CriarOuAcharAsync(CredencialRecebedora cred, AssinaturaRow a, MpCriarPreapproval corpo, string chave, DateTimeOffset desde, CancellationToken ct)
+        {
+            try { return await _preapproval.CriarAsync(cred, corpo, chave, ct); }
+            catch (MercadoPagoApiException ex) when (ex.Indisponivel)
+            {
+                if (await AcharCartaoPerdidoAsync(a, desde, ct) is { } achou) return achou;
+                try { return await _preapproval.CriarAsync(cred, corpo, chave, ct); }
+                catch (MercadoPagoApiException)
+                {
+                    // Uma recusa aqui pode ser só o código do cartão já usado na primeira vez: continua sem resposta, não recusado.
+                    if (await AcharCartaoPerdidoAsync(a, desde, ct) is { } depois) return depois;
+                    throw ex.ParaPagamento();
+                }
+            }
+        }
+
         public async Task<AssinaturaDto> DesligarCartaoAsync(Guid loja, int? usuarioId, CancellationToken ct = default)
         {
             await using var cx = await _db.OpenConnectionAsync(ct);
@@ -835,9 +910,9 @@ UPDATE comercial_cobranca SET status = 'aberta', meio = NULL, versao = versao + 
         }
 
         private async Task<(string? Status, string? Final)> CriarPreapprovalAsync(NpgsqlConnection cx, AssinaturaRow a, CartaoCheckoutRequest k, decimal valor,
-            string periodicidade, DateTimeOffset? inicio, int? usuarioId, CancellationToken ct)
+            string periodicidade, DateTimeOffset? inicio, int? usuarioId, CancellationToken ct, bool daCompra = false, DateTimeOffset desde = default)
         {
-            if (PreapprovalVivo(a) is { } anterior) await CancelarPreapprovalAsync(anterior, ct); // troca de cartao
+            if (!daCompra && PreapprovalVivo(a) is { } anterior) await CancelarPreapprovalAsync(anterior, ct); // troca de cartao
 
             var cred = await _credenciais.RecebedorZippyAsync(null, ct);
             var nome = (await AssinaturaSql.PlanoAsync(cx, null, a.PlanoChave, ct))?.Nome ?? a.PlanoChave;
@@ -868,7 +943,7 @@ UPDATE comercial_cobranca SET status = 'aberta', meio = NULL, versao = versao + 
             MpPreapproval pre;
             try
             {
-                pre = await _preapproval.CriarAsync(cred, corpo, chave, ct);
+                pre = daCompra ? await CriarOuAcharAsync(cred, a, corpo, chave, desde, ct) : await _preapproval.CriarAsync(cred, corpo, chave, ct);
             }
             catch (MercadoPagoApiException ex)
             {
@@ -886,9 +961,9 @@ UPDATE assinatura SET mp_preapproval_id = @P, mp_preapproval_status = @S, preapp
        renovacao_autorizada_em = NOW(), renovacao_autorizada_por = @U, cartao_bandeira = @B, cartao_final = @F, versao = versao + 1, updated_at = NOW()
  WHERE id = @A;
 UPDATE comercial_cobranca SET status = 'processando', meio = 'cartao_recorrente', versao = versao + 1, updated_at = NOW()
- WHERE id_assinatura = @A AND tipo = 'ciclo' AND status = 'aberta' AND divida_valor = 0 AND vencimento >= @Hoje;", new
+ WHERE id_assinatura = @A AND tipo = 'ciclo' AND status = 'aberta' AND divida_valor = 0 AND (vencimento >= @Hoje OR @DaCompra);", new
             {
-                P = pre.Id, S = pre.Status ?? "pending", V = valor, U = usuarioId, B = k.PaymentMethodId, F = final, A = a.Id,
+                P = pre.Id, S = pre.Status ?? "pending", V = valor, U = usuarioId, B = k.PaymentMethodId, F = final, A = a.Id, DaCompra = daCompra,
                 Hoje = FusoComercial.InicioDeHoje(DateTimeOffset.UtcNow)
             }, tx, cancellationToken: ct));
             await PagamentoAuditoria.RegistrarAsync(cx, tx, a.IdEstabelecimento, "assinatura", a.Id.ToString(), "renovacao_autorizada", "usuario", usuarioId,

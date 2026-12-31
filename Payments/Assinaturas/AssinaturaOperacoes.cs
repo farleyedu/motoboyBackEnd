@@ -216,6 +216,8 @@ UPDATE comercial_cobranca SET descricao = @D,
         {
             var a = await AssinaturaSql.PorIdAsync(cx, tx, assinaturaId, true, ct);
             if (a is not { Status: StatusAssinatura.Ativa, PeriodoFim: { } fimAtual } || a.CancelamentoSolicitadoEm != null || a.Ancora == null) return;
+            // Loja da compra pausada não acumula mês novo: volta a cobrar quando voltar.
+            if (await APIBack.ComprasZippy.CompraSql.DaLojaAsync(cx, tx, a.IdEstabelecimento, ct) is { PausadaEm: not null }) return;
             var periodicidade = a.MudancaPeriodicidade ?? a.Periodicidade;
             if (fimAtual - agora > TimeSpan.FromDays(DiasAntecedencia(a.Periodicidade))) return;
             var atual = await CicloAtualAsync(cx, tx, a, ct);

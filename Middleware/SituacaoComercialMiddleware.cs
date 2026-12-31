@@ -31,7 +31,8 @@ namespace APIBack.Middleware
 
             var situacao = await situacoes.ObterAsync(estabelecimentoId.Value, context.RequestAborted);
             if (situacao?.Situacao == SituacoesComerciais.Bloqueado &&
-                !SituacaoComercialRules.PermitidoQuandoBloqueado(context.Request.Path.Value, context.Request.Method))
+                !SituacaoComercialRules.PermitidoQuandoBloqueado(context.Request.Path.Value, context.Request.Method) &&
+                !(situacao.PausadaPorPagamento && SituacaoComercialRules.PermitidoNaPausaPorPagamento(context.Request.Path.Value, context.Request.Method)))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(ErrosOperacionais.Corpo(
@@ -41,6 +42,7 @@ namespace APIBack.Middleware
                 return;
             }
             // Atraso, teste vencido e assinatura terminada NAO travam nada: so a Gestao bloqueia uma loja.
+            // Excecao: a loja comprada pelo site (ComprasZippy/) para sozinha depois da tolerancia e volta quando paga.
             if (situacao?.Situacao == SituacoesComerciais.Implantacao &&
                 SituacaoComercialRules.OperacaoExigeInicio(context.Request.Path.Value, context.Request.Method))
             {

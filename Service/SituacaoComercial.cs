@@ -57,7 +57,7 @@ namespace APIBack.Service
         public static bool PermitidoQuandoBloqueado(string? path, string? method)
         {
             var p = (path ?? string.Empty).TrimEnd('/').ToLowerInvariant();
-            if (RotaSempreLiberada(p)) return true;
+            if (RotaSempreLiberada(p) || Sob(p, "/api/compras-zippy")) return true;
             if (HttpMethods.IsPost(method ?? string.Empty))
             {
                 var parts = p.Split('/');
@@ -84,6 +84,19 @@ namespace APIBack.Service
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Loja da compra pausada por falta de pagamento: ve tudo e termina os pedidos que ja existem (o numero do pedido vem no endereco).
+        /// Pedido novo e reabertura continuam parados.
+        /// </summary>
+        public static bool PermitidoNaPausaPorPagamento(string? path, string? method)
+        {
+            var m = method ?? string.Empty;
+            if (HttpMethods.IsGet(m) || HttpMethods.IsHead(m)) return true;
+            var partes = (path ?? string.Empty).TrimEnd('/').ToLowerInvariant().Split('/');
+            return partes.Length >= 6 && partes[1] == "api" && partes[2] == "v2" && partes[3] is "delivery" or "atendimento" && partes[4] is "pedidos" or "rotas"
+                && (int.TryParse(partes[5], out _) || Guid.TryParse(partes[5], out _)) && !partes.Any(x => x.StartsWith("reabrir", StringComparison.Ordinal));
         }
 
         /// <summary>
@@ -173,7 +186,9 @@ namespace APIBack.Service
         string? Financeiro = null,
         DateTimeOffset? SuspensaEm = null,
         // Quem bloqueou, quando e por que (nulo = a loja nao esta bloqueada).
-        SituacaoBloqueioDto? Bloqueio = null);
+        SituacaoBloqueioDto? Bloqueio = null,
+        // Loja comprada pelo site e parada por falta de pagamento, fim da assinatura ou devolucao: entra para ver e pagar, e termina os pedidos abertos.
+        bool PausadaPorPagamento = false);
 
     public sealed record SituacaoBloqueioDto(string? Motivo, string? Por, DateTimeOffset? Em);
 
@@ -356,7 +371,9 @@ SELECT COALESCE(upper(@Modulo::text) = ANY (" + ModulosVigentes.Sql("e") + @"::t
             await using var tx = await connection.BeginTransactionAsync(ct);
 
             // "Comecar a operar" da propria loja segue o caminho escolhido na implantacao: o teste e opcional.
+            // Loja comprada pelo site nao: o teste dela termina no dia combinado na compra.
             var semTeste = acao == "iniciar_operacao" && origem == OrigensSituacao.Loja &&
+                await APIBack.ComprasZippy.CompraSql.DaLojaAsync(connection, tx, estabelecimentoId, ct) == null &&
                 await AtivacaoDireta.PelaLojaAsync(connection, tx, estabelecimentoId, usuarioId, DateTimeOffset.UtcNow, ct);
             if (!semTeste)
             {
@@ -419,6 +436,12 @@ SELECT modulos_ativos::text[] AS ModulosAtivos, motoboys_base AS MotoboysBase
                 case "iniciar_operacao":
                     if (antes != SituacoesComerciais.Implantacao)
                         throw new SituacaoComercialException(409, ErrosOperacionais.OperacaoJaIniciada, "A operação só pode ser iniciada a partir da implantação.");
+                    if (await APIBack.ComprasZippy.CompraGanchos.IniciarOperacaoAsync(connection, tx, estabelecimentoId, ct))
+                    {
+                        depois = await connection.ExecuteScalarAsync<string>(new CommandDefinition("SELECT situacao_comercial FROM estabelecimentos WHERE id = @Id;",
+                            new { Id = estabelecimentoId }, tx, cancellationToken: ct)) ?? SituacoesComerciais.Teste;
+                        break;
+                    }
                     depois = SituacoesComerciais.Teste;
                     await connection.ExecuteAsync(new CommandDefinition(@"
 UPDATE estabelecimentos
@@ -520,6 +543,8 @@ UPDATE estabelecimentos
                 case "prorrogar_teste" when internas == AcoesInternas.Acompanhamento:
                     if (antes != SituacoesComerciais.Teste)
                         throw new SituacaoComercialException(409, "SITUACAO_INVALIDA", "Só o teste pode ser prorrogado.");
+                    if (await APIBack.ComprasZippy.CompraSql.DaLojaAsync(connection, tx, estabelecimentoId, ct) != null)
+                        throw new SituacaoComercialException(409, "TESTE_DA_COMPRA", "O teste desta loja termina no dia combinado na compra e não pode ser prorrogado.");
                     if (dias is not (7 or 15))
                         throw new SituacaoComercialException(422, "DIAS_INVALIDOS", "Prorrogue por 7 ou 15 dias.");
                     depois = SituacoesComerciais.Teste;
@@ -627,6 +652,7 @@ SELECT e.id, e.situacao_comercial AS SituacaoComercial, e.operacao_iniciada_em A
             var row = await connection.QuerySingleOrDefaultAsync<Row>(new CommandDefinition(sql, new { Id = id }, tx, cancellationToken: ct));
             if (row == null) return null;
             var financeiro = await FinanceiroAsync(connection, tx, id, ct);
+            var bloqueada = string.Equals(row.SituacaoComercial, SituacoesComerciais.Bloqueado, StringComparison.Ordinal);
             return new SituacaoComercialDto(
                 row.Id,
                 string.IsNullOrWhiteSpace(row.SituacaoComercial) ? SituacoesComerciais.Ativo : row.SituacaoComercial,
@@ -646,7 +672,8 @@ SELECT e.id, e.situacao_comercial AS SituacaoComercial, e.operacao_iniciada_em A
                 null,
                 string.Equals(row.SituacaoComercial, SituacoesComerciais.Bloqueado, StringComparison.Ordinal)
                     ? new SituacaoBloqueioDto(row.BloqueadoMotivo, row.BloqueadoPorNome, Utc(row.BloqueadoEm))
-                    : null);
+                    : null,
+                bloqueada && tx == null && await APIBack.ComprasZippy.CompraSql.PausadaPelaCompraAsync(connection, id, ct));
         }
 
         /// <summary>
@@ -682,7 +709,7 @@ SELECT CASE WHEN status = 'encerrada' THEN 'encerrada' ELSE financeiro END
 SELECT e.id, e.nome_fantasia, emp.nome_fantasia, e.situacao_comercial, e.operacao_iniciada_em, e.teste_termina_em
   FROM estabelecimentos e
   LEFT JOIN empresas emp ON emp.id = e.id_empresa
- WHERE e.situacao_comercial IN ('implantacao', 'teste')
+ WHERE e.situacao_comercial IN ('implantacao', 'teste')" + await APIBack.ComprasZippy.CompraSql.SemReservasAsync(connection, ct) + @"
  ORDER BY e.teste_termina_em NULLS LAST, e.nome_fantasia
  LIMIT 500;", cancellationToken: ct))).ToList();
             }

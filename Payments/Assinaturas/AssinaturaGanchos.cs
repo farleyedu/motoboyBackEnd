@@ -44,6 +44,12 @@ namespace APIBack.Payments.Assinaturas
                 // Sem efeito automatico no acesso: a Gestao decide (estorno pedido por ela ou chargeback do cartao).
                 await PagamentoAuditoria.RegistrarAsync(cx, tx, intent.IdEstabelecimento, "comercial_cobranca", cobrancaId.ToString(), intent.Status, ator, null,
                     new { intentId = intent.Id, intent.ValorEstornado }, ct);
+                // Só a loja que nasceu da compra no site pausa na contestação.
+                if (intent.Status == StatusIntent.Contestado)
+                {
+                    await ComprasZippy.CompraGanchos.AoContestarAsync(cx, tx, (await AssinaturaSql.CobrancaAsync(cx, tx, cobrancaId, false, ct))?.IdAssinatura, ct);
+                    _cache.Remove(SituacaoComercialService.CacheKey(intent.IdEstabelecimento));
+                }
             }
             return null;
         }
@@ -118,6 +124,13 @@ namespace APIBack.Payments.Assinaturas
             await using var cx = await _db.OpenConnectionAsync(ct);
             await using var tx = await cx.BeginTransactionAsync(ct);
             var a = await AssinaturaSql.PorIdAsync(cx, tx, assinaturaId.Value, true, ct);
+            if (a != null && a.MpPreapprovalId != pre.Id && await ComprasZippy.CompraGanchos.AdotarCartaoAsync(cx, tx, a, pre, ct))
+            {
+                await PagamentoAuditoria.RegistrarAsync(cx, tx, a.IdEstabelecimento, "assinatura", a.Id.ToString(), "preapproval_adotado", ator, null, new { preapproval = pre.Id, pre.Status }, ct);
+                await tx.CommitAsync(ct);
+                _cache.Remove(SituacaoComercialService.CacheKey(a.IdEstabelecimento));
+                return ("processado", "adotado");
+            }
             if (a == null || a.MpPreapprovalId != pre.Id) return ("ignorado", "assinatura_nao_confere");
             if (a.MpPreapprovalStatus == pre.Status) return ("processado", "sem_mudanca");
             await cx.ExecuteAsync(new CommandDefinition(@"
@@ -137,6 +150,7 @@ UPDATE comercial_cobranca SET status = 'aberta', meio = NULL, versao = versao + 
             await PagamentoAuditoria.RegistrarAsync(cx, tx, a.IdEstabelecimento, "assinatura", a.Id.ToString(), "preapproval_status", ator, null,
                 new { de = a.MpPreapprovalStatus, para = pre.Status, preapproval = pre.Id }, ct);
             if (pre.Status == "authorized") await ConversasDeCobranca.AoCadastrarCartaoAsync(cx, tx, a.IdEstabelecimento, ct);
+            await ComprasZippy.CompraGanchos.AoMudarCartaoAsync(cx, tx, a.Id, pre.Status, ct);
             await tx.CommitAsync(ct);
             return ("processado", null);
         }
@@ -157,8 +171,11 @@ UPDATE comercial_cobranca SET status = 'aberta', meio = NULL, versao = versao + 
             {
                 var chave = $"recorrente:{ap.Id}:{ap.Status}:{ap.RetryAttempt ?? 0}";
                 if (ap.Payment?.Status == "rejected" || ap.Status == "recycling")
+                {
                     await AssinaturaSql.AvisarAsync(cx, tx, a.IdEstabelecimento, null, chave, "renovacao_recusada",
                         "O cartão recusou a cobrança. O Mercado Pago vai tentar de novo; se preferir, pague agora com Pix.", ct);
+                    await ComprasZippy.CompraGanchos.AoRecusarAsync(cx, tx, a.Id, ct);
+                }
                 await tx.CommitAsync(ct);
                 return ("processado", "nao_aprovado");
             }

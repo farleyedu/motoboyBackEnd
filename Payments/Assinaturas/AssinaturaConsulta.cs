@@ -69,7 +69,7 @@ SELECT e.id, e.nome_fantasia AS nome, e.situacao_comercial AS situacao, e.teste_
        (to_jsonb(e) ->> 'bloqueado_em')::timestamptz AS bloqueado_em, to_jsonb(e) ->> 'bloqueado_motivo' AS bloqueado_motivo,
        (to_jsonb(e) ->> 'bloqueado_por')::int AS bloqueado_por, u.nome AS bloqueado_por_nome
   FROM estabelecimentos e LEFT JOIN usuario u ON u.id = (to_jsonb(e) ->> 'bloqueado_por')::int
- WHERE @Lojas::uuid[] IS NULL OR e.id = ANY(@Lojas)
+ WHERE (@Lojas::uuid[] IS NULL OR e.id = ANY(@Lojas))" + (lojas == null ? await APIBack.ComprasZippy.CompraSql.SemReservasAsync(cx, ct) : "") + @"
  ORDER BY e.nome_fantasia", new { Lojas = lojas }, cancellationToken: ct))).ToList();
 
             var assinaturas = (await cx.QueryAsync<AssinaturaRow>(new CommandDefinition($@"

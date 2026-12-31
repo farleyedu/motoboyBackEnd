@@ -320,11 +320,13 @@ SELECT  e.id                      AS Id,
   FROM estabelecimentos e
   LEFT JOIN tipo_estabelecimento te ON te.id = e.id_tipo_estabelecimento
  WHERE (@EmpresaId IS NULL OR e.id_empresa = @EmpresaId)
-   AND (@EstabelecimentoId IS NULL OR e.id = @EstabelecimentoId)
+   AND (@EstabelecimentoId IS NULL OR e.id = @EstabelecimentoId) /*reservas*/
  ORDER BY e.nome_fantasia;";
 
             await using var connection = new NpgsqlConnection(_connectionString);
-            var rows = await connection.QueryAsync<GestaoEstabelecimentoRow>(sql, new
+            // Reserva de compra sem cartao aceito nao e loja ainda: fora da lista (quem abre uma loja pelo id continua achando).
+            var semReservas = estabelecimentoId == null ? await APIBack.ComprasZippy.CompraSql.SemReservasAsync(connection) : string.Empty;
+            var rows = await connection.QueryAsync<GestaoEstabelecimentoRow>(sql.Replace("/*reservas*/", semReservas), new
             {
                 EmpresaId = empresaId,
                 EstabelecimentoId = estabelecimentoId

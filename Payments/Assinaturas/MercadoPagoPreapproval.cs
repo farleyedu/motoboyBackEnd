@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -46,6 +47,7 @@ namespace APIBack.Payments.Assinaturas
         [JsonPropertyName("status")] public string? Status { get; set; }
         [JsonPropertyName("external_reference")] public string? ExternalReference { get; set; }
         [JsonPropertyName("collector_id")] public long? CollectorId { get; set; }
+        [JsonPropertyName("date_created")] public DateTimeOffset? DateCreated { get; set; }
         [JsonPropertyName("next_payment_date")] public DateTimeOffset? NextPaymentDate { get; set; }
         [JsonPropertyName("auto_recurring")] public MpPreapprovalRecorrencia? AutoRecurring { get; set; }
         [JsonPropertyName("card_id")] public JsonElement? CardId { get; set; }
@@ -79,6 +81,11 @@ namespace APIBack.Payments.Assinaturas
         [JsonPropertyName("last_four_digits")] public string? LastFourDigits { get; set; }
     }
 
+    internal sealed class MpBuscaPreapproval
+    {
+        [JsonPropertyName("results")] public List<MpPreapproval> Results { get; set; } = new();
+    }
+
     internal sealed class MpBuscaAuthorized
     {
         [JsonPropertyName("results")] public List<MpAuthorizedPayment> Results { get; set; } = new();
@@ -97,6 +104,8 @@ namespace APIBack.Payments.Assinaturas
         Task<MpAuthorizedPayment> ObterCobrancaAsync(CredencialRecebedora zippy, long authorizedPaymentId, CancellationToken ct = default);
         Task<IReadOnlyList<MpAuthorizedPayment>> ListarCobrancasAsync(CredencialRecebedora zippy, string preapprovalId, CancellationToken ct = default);
         Task<MpTokenCartao> ObterTokenCartaoAsync(CredencialRecebedora zippy, string token, CancellationToken ct = default);
+        /// <summary>O que existe no MP com a nossa referência. Serve para achar a assinatura cuja resposta se perdeu.</summary>
+        Task<IReadOnlyList<MpPreapproval>> BuscarPorReferenciaAsync(CredencialRecebedora zippy, string referencia, CancellationToken ct = default);
     }
 
     public sealed class MercadoPagoPreapprovalClient : IMercadoPagoPreapprovalClient
@@ -133,6 +142,12 @@ namespace APIBack.Payments.Assinaturas
 
         public Task<MpTokenCartao> ObterTokenCartaoAsync(CredencialRecebedora z, string token, CancellationToken ct = default) =>
             EnviarAsync<MpTokenCartao>(Zippy(z), HttpMethod.Get, $"v1/card_tokens/{Uri.EscapeDataString(token)}", null, null, "obter_token_cartao", ct);
+
+        public async Task<IReadOnlyList<MpPreapproval>> BuscarPorReferenciaAsync(CredencialRecebedora z, string referencia, CancellationToken ct = default) =>
+            (await EnviarAsync<MpBuscaPreapproval>(Zippy(z), HttpMethod.Get,
+                $"preapproval/search?external_reference={Uri.EscapeDataString(referencia)}&limit=50", null, null, "buscar_preapproval", ct)).Results
+            // Conferido aqui tambem: um filtro ignorado pelo MP nao pode entregar a assinatura de outra loja.
+            .Where(p => p.ExternalReference == referencia).ToList();
 
         private static string Zippy(CredencialRecebedora c)
         {
