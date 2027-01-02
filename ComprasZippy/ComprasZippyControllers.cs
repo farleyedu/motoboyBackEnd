@@ -91,7 +91,7 @@ namespace APIBack.ComprasZippy
     {
         public sealed record ChaveBody(bool? Ligado);
 
-        /// <summary>O liga/desliga das vendas da Zippy: só o dono da plataforma vê e muda.</summary>
+        /// <summary>O liga/desliga das vendas da Zippy: só o dono (super admin) vê e muda. Em qualquer loja dele, porque o produto da Zippy fica na loja do sistema de vendas, não na central.</summary>
         [HttpGet("chave")]
         public Task<IActionResult> Chave() => DoDono(ct => painel.VerAsync(ct));
 
@@ -108,7 +108,7 @@ namespace APIBack.ComprasZippy
         private async Task<IActionResult> DoDono(Func<CancellationToken, Task<ChaveDasVendasDto>> acao)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
-            if (!CurrentIsPlatformAdmin) return ForbiddenResponse();
+            if (!CurrentIsSuperAdmin) return ForbiddenResponse();
             Response.Headers.CacheControl = "no-store";
             try { return Ok(ApiResponse<object>.Ok(await acao(HttpContext.RequestAborted))); }
             catch (PagamentoException ex) { return StatusCode(ex.Http, ApiResponse<object>.Fail(ex.Message)); }

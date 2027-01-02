@@ -94,12 +94,14 @@ public sealed partial class ComprasZippyDatabaseTests
             return new(db.Compras, painel, NullLogger<GestaoComprasZippyController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
         }
 
-        foreach (var quem in new[] { Como(false, PlatformAdministration.EstablishmentId), Como(true, Guid.NewGuid()) })
+        foreach (var quem in new[] { Como(false, PlatformAdministration.EstablishmentId), Como(false, Guid.NewGuid()) })
         {
             Assert.Equal(403, Assert.IsAssignableFrom<ObjectResult>(await quem.MudarChave(new(false))).StatusCode);
             Assert.Equal(403, Assert.IsAssignableFrom<ObjectResult>(await quem.Chave()).StatusCode);
         }
         Assert.Equal(1, await db.Um<int>("SELECT COUNT(*) FROM compra_zippy_chave"));
+        // O dono mexe também estando na loja do sistema de vendas, que é onde o produto da Zippy fica.
+        Assert.IsType<OkObjectResult>(await Como(true, Guid.NewGuid()).Chave());
         var dono = Como(true, PlatformAdministration.EstablishmentId);
         Assert.IsType<OkObjectResult>(await dono.Chave());
         Assert.IsType<OkObjectResult>(await dono.MudarChave(new(false)));
