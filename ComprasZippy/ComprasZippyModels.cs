@@ -146,6 +146,15 @@ namespace APIBack.ComprasZippy
         public string? Demonstracao { get; set; }
     }
 
+    public sealed class LojaDaCompraAntigaRequest
+    {
+        public string? Nome { get; set; }
+        public string? Whatsapp { get; set; }
+        public string? Email { get; set; }
+        public string? Forma { get; set; }
+        public DateOnly? Ate { get; set; }
+    }
+
     public sealed class ContatoCompraRequest { public string? Whatsapp { get; set; } public string? Email { get; set; } }
 
     public sealed class CartaoCompraRequest { public CartaoCheckoutRequest? Cartao { get; set; } public bool AutorizoRenovacao { get; set; } }
@@ -166,7 +175,10 @@ namespace APIBack.ComprasZippy
     // ---------- dentro do backend (parte B) ----------
 
     public sealed record DadosDaCompra(Guid Compra, string Forma, string Nome, string Whatsapp, string Email, bool Gratis, string? CodigoDemonstracao);
-    public sealed record DemonstracaoPedido(string Nome, string Whatsapp, string Email);
+    /// <summary>JaComprou: a compra foi feita antes de o site criar loja. Vale com as vendas desligadas, e a loja não pausa sozinha no fim.</summary>
+    public sealed record DemonstracaoPedido(string Nome, string Whatsapp, string Email, CompraAntiga? JaComprou = null);
+    /// <summary>A compra antiga, como o servidor das vendas a conhece. Ate: dia da próxima cobrança.</summary>
+    public sealed record CompraAntiga(Guid Compra, string Forma, DateOnly? Ate);
     public sealed record DemonstracaoCriada(Guid Compra, Guid LojaId, string LojaNome, string Codigo, string UrlDeEntrada, DateTimeOffset ValidaAte, bool JaExistia);
 
     public interface ICriacaoDeLoja

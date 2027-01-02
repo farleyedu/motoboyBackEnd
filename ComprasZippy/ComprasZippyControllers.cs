@@ -40,7 +40,7 @@ namespace APIBack.ComprasZippy
     [AllowAnonymous]
     [SistemaDasCompras]
     [Route("api/apps/compras-zippy")]
-    public sealed class ComprasZippyController(ICompraZippyService compras, ILogger<ComprasZippyController> logger) : PagamentoControllerBase
+    public sealed class ComprasZippyController(ICompraZippyService compras, ICriacaoDeLoja lojas, ILogger<ComprasZippyController> logger) : PagamentoControllerBase
     {
         private CancellationToken Ct => HttpContext.RequestAborted;
         private Task<IActionResult> Fazer<T>(Func<Task<T>> acao)
@@ -55,6 +55,10 @@ namespace APIBack.ComprasZippy
         [HttpGet("{compra:guid}")] public Task<IActionResult> Situacao(Guid compra) => Fazer(() => compras.SituacaoAsync(compra, Ct));
         [HttpPut("{compra:guid}/contato")] public Task<IActionResult> Contato(Guid compra, [FromBody] ContatoCompraRequest body) => Fazer(() => compras.ContatoAsync(compra, body, Ct));
         [HttpPost("{compra:guid}/entrar")] public Task<IActionResult> Entrar(Guid compra) => Fazer(() => compras.EntrarAsync(compra, Ct));
+        /// <summary>Quem comprou antes de o site criar loja cria a dele agora. Repetir devolve a mesma loja. Não cobra nada.</summary>
+        [HttpPost("{compra:guid}/criar-loja")]
+        public Task<IActionResult> CriarLoja(Guid compra, [FromBody] LojaDaCompraAntigaRequest body) => Fazer(() => lojas.CriarDemonstracaoAsync(
+            new(body.Nome ?? "", body.Whatsapp ?? "", body.Email ?? "", new(compra, (body.Forma ?? "").Trim().ToLowerInvariant(), body.Ate)), Ct));
         [HttpPost("{compra:guid}/cartao")] public Task<IActionResult> Cartao(Guid compra, [FromBody] CartaoCompraRequest body) => Fazer(() => compras.CartaoAsync(compra, body, Ct));
         [HttpPost("{compra:guid}/cancelar")] public Task<IActionResult> Cancelar(Guid compra) => Fazer(() => compras.CancelarAsync(compra, Ct));
         [HttpPost("{compra:guid}/voltar")]

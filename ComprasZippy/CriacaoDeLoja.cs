@@ -86,22 +86,31 @@ SELECT {CompraSql.Colunas} FROM compra_zippy WHERE demonstracao_codigo = @K AND 
             await TravarContatosAsync(cx, tx, Guid.Empty, zap, email, ct);
             var c = await cx.QueryFirstOrDefaultAsync<CompraRowZippy?>(Cmd($"SELECT {CompraSql.Colunas} FROM compra_zippy WHERE origem = 'demonstracao' AND whatsapp = @W", new { W = zap }, tx, ct));
             var jaExistia = c != null;
+            if (p.JaComprou is { } antiga && antiga.Forma is not (FormasCompra.Cartao or FormasCompra.Pix)) throw PagamentoException.Invalida("Forma de pagamento inválida.", "forma");
             if (c == null)
             {
-                if (!ligada) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
+                // Quem já comprou não é uma venda nova: a chave das vendas não segura a loja dele.
+                if (!ligada && p.JaComprou == null) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
                 var agora = DateTimeOffset.UtcNow;
                 var ate = CompraRegras.FimDoTeste(agora, Op.DiasDeDemonstracao);
+                if (p.JaComprou?.Ate is { } dia && FusoComercial.InicioDoDia(dia) is var cobranca && cobranca > agora && cobranca < agora.AddDays(40)) ate = cobranca;
                 var nova = await CriarBaseAsync(cx, tx, nome, zap, email, FusoComercial.Data(ate), esconder: false, ct);
                 nova.Compra = Guid.NewGuid();
                 (nova.Origem, nova.Fase, nova.Nome, nova.Whatsapp, nova.Email, nova.Plano) = ("demonstracao", FaseCompra.Liberada, nome, zap, email, Op.Plano);
+                nova.Forma = p.JaComprou?.Forma; // só a demonstração de quem já comprou tem forma de pagamento
                 nova.CompradaEm = agora;
                 nova.LiberadaEm = agora;
                 nova.DemonstracaoAte = ate;
                 nova.DemonstracaoCodigo = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                 await InserirAsync(cx, tx, nova, ct);
                 if (!nova.UsuarioExistente) await CompraSql.DarAcessoAsync(cx, tx, nova, ct);
-                await PagamentoAuditoria.RegistrarAsync(cx, tx, nova.EstabelecimentoId, "compra_zippy", nova.Compra.ToString(), "demonstracao_criada", "sistema", null, new { ate }, ct);
+                await PagamentoAuditoria.RegistrarAsync(cx, tx, nova.EstabelecimentoId, "compra_zippy", nova.Compra.ToString(), "demonstracao_criada", "sistema", null, new { ate, compraAntiga = p.JaComprou?.Compra }, ct);
                 c = nova;
+            }
+            else if (p.JaComprou != null && c.Forma == null)
+            {
+                // Já tinha a demonstração do WhatsApp: a mesma loja passa a ser a de quem comprou.
+                await CompraSql.MudarAsync(cx, tx, c.Compra, "forma = @F", new { F = p.JaComprou.Forma }, ct);
             }
             await tx.CommitAsync(ct);
             var loja = await cx.ExecuteScalarAsync<string?>(new CommandDefinition("SELECT nome_fantasia FROM estabelecimentos WHERE id = @L", new { L = c.EstabelecimentoId }, cancellationToken: ct));

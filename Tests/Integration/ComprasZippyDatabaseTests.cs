@@ -562,6 +562,38 @@ INSERT INTO usuario_estabelecimentos (id, id_usuario, id_estabelecimento, tipo_a
     }
 
     [DeliveryDatabaseFact]
+    public async Task QuemComprouAntesDoSiteCriarLojaCriaADeleENaoPausaSozinha()
+    {
+        await using var db = await Banco.Criar();
+        await db.Chave(false); // não é venda nova
+        var criar = db.Get<ICriacaoDeLoja>();
+        var pedido = new DemonstracaoPedido("Ana Souza", Zap, Email, new(Guid.NewGuid(), "cartao", Hoje.AddDays(12)));
+        var d = await criar.CriarDemonstracaoAsync(pedido);
+        Assert.StartsWith("https://painel.teste/auth/definir-senha?token=", d.UrlDeEntrada);
+        Assert.Equal(FusoComercial.InicioDoDia(Hoje.AddDays(12)), d.ValidaAte); // termina no dia da primeira cobrança
+        Assert.Equal((d.LojaId, true), ((await criar.CriarDemonstracaoAsync(pedido)) is var x ? (x.LojaId, x.JaExistia) : default));
+        Assert.Equal(1, await db.Um<int>("SELECT COUNT(*) FROM estabelecimentos"));
+        Assert.Equal(0, await db.Um<int>("SELECT COUNT(*) FROM comercial_cobranca"));
+        await Assert.ThrowsAsync<PagamentoException>(() => criar.CriarDemonstracaoAsync(pedido with { JaComprou = pedido.JaComprou! with { Forma = "" } }));
+        await db.ComecarAOperar(d.LojaId);
+        await db.Dias(16);
+        Assert.NotEqual("bloqueado", await db.SituacaoLoja(d.LojaId));
+        Assert.Contains(await db.Compras.AlertasAsync(), a => a.Tipo == "compra_antiga");
+    }
+
+    [DeliveryDatabaseFact]
+    public async Task DemonstracaoDoWhatsappDeQuemJaComprouTambemNaoPausa()
+    {
+        await using var db = await Banco.Criar();
+        var criar = db.Get<ICriacaoDeLoja>();
+        var d = await criar.CriarDemonstracaoAsync(new("Ana Souza", Zap, Email));
+        var mesma = await criar.CriarDemonstracaoAsync(new("Ana Souza", Zap, Email, new(Guid.NewGuid(), "pix", null)));
+        Assert.Equal((d.LojaId, true), (mesma.LojaId, mesma.JaExistia));
+        await db.Dias(16);
+        Assert.NotEqual("bloqueado", await db.SituacaoLoja(d.LojaId));
+    }
+
+    [DeliveryDatabaseFact]
     public async Task ContatoErradoECorrigidoAntesDeEntrar()
     {
         await using var db = await Banco.Criar();

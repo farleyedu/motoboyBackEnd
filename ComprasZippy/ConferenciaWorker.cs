@@ -236,6 +236,12 @@ SELECT GREATEST(@T, (SELECT MAX(ci.fim) FROM assinatura_ciclo ci WHERE ci.id_ass
         {
             await GestaoVoltouAsync(cx, c, ct);
             if (c.DemonstracaoCompra != null || c.PausadaEm != null || c.DemonstracaoAte is not { } fim || fim > agora) return;
+            // Comprou antes de o site criar loja: a cobrança dele corre fora da Gestão. Quem decide é o dono, a loja não pausa sozinha.
+            if (c.Forma != null)
+            {
+                await CompraSql.AlertarAsync(cx, null, c, "compra_antiga", "O teste desta loja acabou, e a cobrança dela é a da compra antiga, fora da Gestão. Confira em Vendas se o pagamento entrou e passe a loja para a assinatura da Gestão.", ct);
+                return;
+            }
             if (await SemPedidosAbertosAsync(cx, c, fim, agora, ct)) await PausarAsync(cx, c, PausaMotivo.DemonstracaoVencida, null, ct);
         }
 
