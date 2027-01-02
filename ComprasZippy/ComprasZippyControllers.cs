@@ -87,25 +87,13 @@ namespace APIBack.ComprasZippy
     [ApiController]
     [Authorize]
     [Route("api/gestao/compras-zippy")]
-    public sealed class GestaoComprasZippyController(ICompraZippyService compras, PainelDaChave painel, ILogger<GestaoComprasZippyController> logger) : GestaoControllerBase
+    public sealed class GestaoComprasZippyController(ICompraZippyService compras, ChaveDasVendas chave, ILogger<GestaoComprasZippyController> logger) : GestaoControllerBase
     {
-        public sealed record ChaveBody(bool? Ligado);
+        /// <summary>Se o pagamento da venda da Zippy está pronto: só o dono (super admin), em qualquer loja dele.</summary>
+        [HttpGet("pagamento")]
+        public Task<IActionResult> Pagamento() => DoDono(ct => chave.PagamentoAsync(ct));
 
-        /// <summary>O liga/desliga das vendas da Zippy: só o dono (super admin) vê e muda. Em qualquer loja dele, porque o produto da Zippy fica na loja do sistema de vendas, não na central.</summary>
-        [HttpGet("chave")]
-        public Task<IActionResult> Chave() => DoDono(ct => painel.VerAsync(ct));
-
-        [HttpPut("chave")]
-        public Task<IActionResult> MudarChave([FromBody] ChaveBody body) => body.Ligado is not { } ligado
-            ? Task.FromResult<IActionResult>(BadRequest(ApiResponse<object>.Fail("Diga se é para ligar ou desligar.")))
-            : DoDono(async ct =>
-            {
-                var estado = await painel.MudarAsync(ligado, CurrentUserId!.Value, ct);
-                logger.LogInformation("[compras] ev=chave ligado={Ligado} usuario={Usuario}", ligado, CurrentUserId);
-                return estado;
-            });
-
-        private async Task<IActionResult> DoDono(Func<CancellationToken, Task<ChaveDasVendasDto>> acao)
+        private async Task<IActionResult> DoDono(Func<CancellationToken, Task<PagamentoDaZippyDto>> acao)
         {
             if (!CurrentUserId.HasValue) return UnauthorizedResponse();
             if (!CurrentIsSuperAdmin) return ForbiddenResponse();

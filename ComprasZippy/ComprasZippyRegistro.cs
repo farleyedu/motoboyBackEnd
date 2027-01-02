@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace APIBack.ComprasZippy
 {
-    /// <summary>Venda da Zippy pelo site. Nasce desligada: a chave no banco, ligada pelo painel, libera compras e ComprasZippy:Mensagens libera o WhatsApp.</summary>
+    /// <summary>Venda da Zippy pelo site. O pagamento pronto libera compras e ComprasZippy:Mensagens libera o WhatsApp.</summary>
     public static class ComprasZippyRegistro
     {
         public static IServiceCollection AddComprasZippy(this IServiceCollection services, IConfiguration configuration)
@@ -13,7 +13,6 @@ namespace APIBack.ComprasZippy
             services.Configure<ComprasZippyOptions>(configuration.GetSection(ComprasZippyOptions.Secao));
             services.AddSingleton<ChaveDasVendas>();
             services.AddSingleton<IChaveDasVendas>(sp => sp.GetRequiredService<ChaveDasVendas>());
-            services.AddScoped<PainelDaChave>();
             services.AddScoped<CompraAcesso>();
             services.AddScoped(sp => ActivatorUtilities.CreateInstance<CriacaoDeLoja>(sp, (CrmRepository)sp.GetRequiredService<ICrmRepository>()));
             services.AddScoped<ICriacaoDeLoja>(sp => sp.GetRequiredService<CriacaoDeLoja>());

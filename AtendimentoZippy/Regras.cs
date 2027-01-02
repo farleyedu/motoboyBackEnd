@@ -41,7 +41,7 @@ namespace APIBack.AtendimentoZippy
     {
         /// <summary>Loja que vende. Nulo = a loja da Zippy; as outras têm configuração própria e nunca falam os textos da Zippy.</summary>
         public Guid? LojaId { get; set; }
-        /// <summary>As vendas pela página estão ligadas (ChaveDasVendas): vale a oferta nova. Desligadas, o robô segue com os textos de antes. Não é gravado.</summary>
+        /// <summary>As vendas pela página estão prontas (ChaveDasVendas): vale a oferta nova. Sem isso, o robô segue com os textos de antes. Não é gravado.</summary>
         public bool VendasNoAr { get; set; }
         /// <summary>O robô pode montar a loja de demonstração e mandar o link da compra. Só a Zippy, no WhatsApp, com as vendas ligadas. Não é gravado.</summary>
         public bool VendaLigada { get; set; }
@@ -151,6 +151,12 @@ namespace APIBack.AtendimentoZippy
     public static class RegrasZippy
     {
         public const string AvisoAssinou = "Diz que assinou: confira a compra";
+        /// <summary>Enquanto está assim, o servidor das vendas ainda vai dizer se há compra neste número (LinkDaCompra.cs).</summary>
+        public const string PediuLink = "Procurando a compra para mandar o link", LinkEnviado = "Já comprou: recebeu o link da compra", SemCompra = "Diz que comprou, mas não há compra neste número";
+        public const string ProcurandoCompra = "Oi, {nome}! Recebi a sua mensagem 🧡 Vou achar a sua compra por este número e já te mando o link.",
+            LinkParaCriar = "Achei a sua compra! Toque no link e crie a sua loja de teste. Criar não cobra nada agora:\n{entrada}\n\nO link vale por 24 horas e é só seu: não repasse para ninguém.",
+            LinkParaVer = "Achei a sua compra! Ela abre por este link:\n{entrada}\n\nO link vale por 24 horas e é só seu: não repasse para ninguém.",
+            CompraNaoAchada = "Não achei compra da Zippy neste número. Se você comprou com outro WhatsApp, mande a mensagem por ele. Se foi com este mesmo, me conta por aqui que uma pessoa te responde.";
         /// <summary>A página onde se compra a Zippy. O código da demonstração faz a compra virar a MESMA loja.</summary>
         public const string PaginaDaCompra = "https://mensagens-do-dia-seven.vercel.app/p/zippy-delivery";
         /// <summary>Conversa de venda sem mensagem do cliente por este tempo se encerra sozinha.</summary>
@@ -187,6 +193,11 @@ namespace APIBack.AtendimentoZippy
             if (inicio.StartsWith("vim do checkout", StringComparison.Ordinal)) return OrigemZippy.Checkout;
             return inicio.StartsWith("acabei de assinar", StringComparison.Ordinal) ? OrigemZippy.Assinou : null;
         }
+
+        /// <summary>As duas mensagens prontas de "Suas compras" (mensagens-do-dia, p/depois.js e p/p.js): a pessoa já comprou e quer abrir a compra.</summary>
+        public static bool PedeLinkDaCompra(ConfigZippy cfg, ConversaZippy c, string? texto) =>
+            cfg.LojaId == null && c.LojaId == null && c.Meio == MeioZippy.Whatsapp && OrigemDoTexto(texto) == OrigemZippy.Assinou
+            && Regex.IsMatch(Simples(texto!), @"\b(criar a minha loja|achar ou abrir a minha compra)\b");
 
         private static bool QuerTestar(string? texto) =>
             OrigemDoTexto(texto) is OrigemZippy.Pagina or OrigemZippy.Checkout && Simples(texto!).Contains("15 dias gratis", StringComparison.Ordinal);
@@ -292,6 +303,8 @@ namespace APIBack.AtendimentoZippy
             var (etapa, negocio) = (c.Etapa, c.Negocio);
             if (PediuSair(texto)) return new Passo(new[] { cfg.Texto(TextosZippy.Sair) }, EtapaZippy.Fim, EstadoZippy.Encerrada, Encerrar: true);
             if (cfg.LojaId != null) return Um(Para(cfg, c, TextosZippy.Saudacao), EtapaZippy.Fim, EstadoZippy.Humano, "Interessado novo");
+            if (PedeLinkDaCompra(cfg, c, texto))
+                return Um(TextosZippy.ComNome(ProcurandoCompra, c.NomePerfil), EtapaZippy.Fim, EstadoZippy.Humano, AvisoAssinou);
             // Quem ja assinou nao ouve oferta de novo. A mensagem nao prova o pagamento: vai para a pagina da compra, que confere.
             if (OrigemDoTexto(texto) == OrigemZippy.Assinou)
                 return Um(Para(cfg, c, TextosZippy.Assinou), EtapaZippy.Fim, EstadoZippy.Humano, AvisoAssinou);

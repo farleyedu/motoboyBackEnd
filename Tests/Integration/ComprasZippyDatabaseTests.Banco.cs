@@ -153,7 +153,6 @@ INSERT INTO usuario (nome, email, senha, is_super_admin) VALUES ('Zippy', 'zippy
             services.AddHttpClient(MercadoPagoClient.NomeHttpClient).ConfigurePrimaryHttpMessageHandler(() => db.Mp);
             db._sp = services.BuildServiceProvider();
 
-            await db.Chave(true);
             var conta = Guid.NewGuid();
             await db.Execute("INSERT INTO mp_conta_zippy (id, ambiente, mp_user_id, mp_user_id_mascarado, access_token_cifrado, public_key) VALUES (@C, 'sandbox', @U, '**7001', @T, 'TEST-pk-zippy')",
                 new { C = conta, U = MpDaCompra.Conta, T = db._sp.GetRequiredService<IPagamentoSegredoProtector>().Proteger("TOKEN-ZIPPY", SegredoContexto.ZippyAccessToken(conta)) });
@@ -161,7 +160,8 @@ INSERT INTO usuario (nome, email, senha, is_super_admin) VALUES ('Zippy', 'zippy
         }
 
         public NpgsqlDataSource Fonte => _source;
-        public Task Chave(bool ligado) => Get<ChaveDasVendas>().MudarAsync(ligado, 1);
+        /// <summary>A venda vale quando o pagamento está pronto: sem Public Key (nem a da aplicação), fica desligada.</summary>
+        public Task Chave(bool ligado) => Execute("UPDATE mp_conta_zippy SET public_key = @Pk", new { Pk = ligado ? "TEST-pk-zippy" : null });
         public async Task Execute(string sql, object? args = null) { await using var cx = await _source.OpenConnectionAsync(); await cx.ExecuteAsync(sql, args); }
         public async Task<T> Um<T>(string sql, object? args = null) { await using var cx = await _source.OpenConnectionAsync(); return (await cx.ExecuteScalarAsync<T>(sql, args))!; }
         public async Task<List<T>> Lista<T>(string sql, object? args = null) { await using var cx = await _source.OpenConnectionAsync(); return (await cx.QueryAsync<T>(sql, args)).ToList(); }

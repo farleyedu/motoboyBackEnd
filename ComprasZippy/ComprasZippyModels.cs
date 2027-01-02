@@ -7,7 +7,7 @@ using Npgsql;
 
 namespace APIBack.ComprasZippy
 {
-    /// <summary>Seção ComprasZippy da configuração. Tudo nasce desligado: só o dono liga. Vender ou não fica no banco (<see cref="ChaveDasVendas"/>), não aqui.</summary>
+    /// <summary>Seção ComprasZippy da configuração. Tudo nasce desligado: só o dono liga. Vender ou não depende do pagamento estar pronto (<see cref="ChaveDasVendas"/>), não daqui.</summary>
     public sealed class ComprasZippyOptions
     {
         public const string Secao = "ComprasZippy";

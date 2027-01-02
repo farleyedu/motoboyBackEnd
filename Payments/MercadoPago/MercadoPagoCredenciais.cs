@@ -158,6 +158,15 @@ SELECT id, client_id, client_secret_cifrado, public_key, webhook_secret_cifrado,
             throw PagamentoException.NaoConfigurado("Aplicação Mercado Pago não configurada para este ambiente.");
         }
 
+        /// <summary>Conta sem Public Key própria: vale a da aplicação quando o token é dela (o número da aplicação vem no token).</summary>
+        private static async Task<string?> ChaveDaAplicacaoAsync(NpgsqlConnection cx, string amb, string token, CancellationToken ct)
+        {
+            var partes = token.Split('-');
+            if (partes.Length < 3) return null;
+            return await cx.ExecuteScalarAsync<string?>(new CommandDefinition(
+                "SELECT public_key FROM mp_aplicacao WHERE ambiente = @Amb AND ativo AND client_id = @Id", new { Amb = amb, Id = partes[1] }, cancellationToken: ct));
+        }
+
         public async Task<CredencialRecebedora> RecebedorZippyAsync(string? ambiente = null, CancellationToken ct = default)
         {
             var amb = ambiente ?? AmbienteAtivo;
@@ -174,7 +183,7 @@ SELECT id, NULL::uuid AS id_estabelecimento, mp_user_id, access_token_cifrado, N
                 return new CredencialRecebedora
                 {
                     Contexto = ContextoCredencial.RecebedorZippy, Ambiente = amb, IdContaZippy = linha.Id, MpUserId = linha.MpUserId,
-                    PublicKey = linha.PublicKey, AccessToken = token
+                    PublicKey = string.IsNullOrWhiteSpace(linha.PublicKey) ? await ChaveDaAplicacaoAsync(cx, amb, token, ct) : linha.PublicKey, AccessToken = token
                 };
             }
 
