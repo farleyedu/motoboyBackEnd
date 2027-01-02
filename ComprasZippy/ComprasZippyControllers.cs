@@ -14,6 +14,9 @@ using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+// O [Authorize] e o da casa (le o token que o JwtAuthenticationMiddleware anexou). O do ASP.NET pede um esquema
+// de autenticacao que este servidor nao registra e responde 500 em toda chamada.
+using AuthorizeAttribute = APIBack.Attributes.AuthorizeAttribute;
 
 namespace APIBack.ComprasZippy
 {

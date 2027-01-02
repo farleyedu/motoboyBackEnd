@@ -157,7 +157,7 @@ namespace APIBack.Controllers
             }
         }
 
-        /// <summary>Sempre responde igual, exista o e-mail ou nao. O pedido aparece no bloco Acesso da loja para a Gestao enviar o link.</summary>
+        /// <summary>Sempre responde igual, exista o e-mail ou nao. O link vai pelo WhatsApp do cadastro; se nao sair, o pedido fica no bloco Acesso da loja, na Gestao.</summary>
         [AllowAnonymous]
         [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting(APIBack.Seguranca.RateLimitAutenticacao.Politica)]
         [HttpPost("api/auth/esqueci-senha")]
@@ -170,6 +170,24 @@ namespace APIBack.Controllers
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Falha ao registrar pedido de redefinicao de senha.");
+            }
+
+            return Ok(ApiResponse<object>.Ok(new { registrado = true }));
+        }
+
+        /// <summary>"Receber um novo" na tela do link vencido. Responde sempre igual, exista o link ou nao; o novo so vai para o WhatsApp do cadastro.</summary>
+        [AllowAnonymous]
+        [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting(APIBack.Seguranca.RateLimitAutenticacao.Politica)]
+        [HttpPost("api/auth/convite/renovar")]
+        public async Task<IActionResult> Renovar([FromBody] TokenRequest request)
+        {
+            try
+            {
+                await _acesso.RenovarAsync(request.Token ?? string.Empty, HttpContext.RequestAborted);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Falha ao registrar pedido de link novo.");
             }
 
             return Ok(ApiResponse<object>.Ok(new { registrado = true }));

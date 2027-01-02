@@ -40,8 +40,10 @@ namespace APIBack.Service
         Task<ConviteInfoDto> ConsultarAsync(string token, CancellationToken ct = default);
         /// <summary>Grava a senha nova, consome o link e encerra as sessoes antigas. Devolve o e-mail para o login automatico.</summary>
         Task<string> DefinirSenhaAsync(string token, string senha, CancellationToken ct = default);
-        /// <summary>"Esqueci minha senha": so registra o pedido para a Gestao ver (nao ha envio de e-mail). Nunca revela se o e-mail existe.</summary>
+        /// <summary>"Esqueci minha senha": registra o pedido na Gestao e pede o envio do link pelo WhatsApp do cadastro. Nunca revela se o e-mail existe.</summary>
         Task SolicitarRedefinicaoAsync(string email, CancellationToken ct = default);
+        /// <summary>"Receber um novo", a partir de um link vencido ou usado: o novo so vai para o WhatsApp do cadastro. Link desconhecido nao faz nada.</summary>
+        Task RenovarAsync(string token, CancellationToken ct = default);
     }
 
     public sealed class AcessoService : IAcessoService
@@ -51,8 +53,13 @@ namespace APIBack.Service
         public const int SenhaMinima = 6;
 
         private readonly NpgsqlDataSource _dataSource;
+        private readonly APIBack.Acesso.IFilaDoLinkDeSenha? _fila;
 
-        public AcessoService(NpgsqlDataSource dataSource) => _dataSource = dataSource;
+        public AcessoService(NpgsqlDataSource dataSource, APIBack.Acesso.IFilaDoLinkDeSenha? fila = null)
+        {
+            _dataSource = dataSource;
+            _fila = fila;
+        }
 
         public static string NovoToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -162,8 +169,22 @@ UPDATE usuario_refresh_tokens SET revoked_at = NOW(), reason_revoked = 'password
             var usuarioId = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
                 "SELECT id FROM usuario WHERE LOWER(email) = LOWER(@Email) AND deleted_at IS NULL LIMIT 1;",
                 new { Email = email.Trim() }, cancellationToken: ct));
-            if (usuarioId is null) return;
+            if (usuarioId is { } id) await RegistrarPedidoAsync(connection, id, ct);
+        }
 
+        public async Task RenovarAsync(string token, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return;
+            await using var connection = await _dataSource.OpenConnectionAsync(ct);
+            var usuarioId = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(@"
+SELECT u.id FROM usuario_convites c JOIN usuario u ON u.id = c.id_usuario AND u.deleted_at IS NULL
+ WHERE c.token_hash = @Hash AND c.tipo IN ('convite', 'redefinicao');", new { Hash = HashToken(token) }, cancellationToken: ct));
+            if (usuarioId is { } id) await RegistrarPedidoAsync(connection, id, ct);
+        }
+
+        /// <summary>O pedido fica na Gestao ate o link sair; sem WhatsApp ou com o envio desligado, e a Gestao que manda.</summary>
+        private async Task RegistrarPedidoAsync(NpgsqlConnection connection, int usuarioId, CancellationToken ct)
+        {
             // Um pedido aberto basta; repetir o clique nao enche a fila da Gestao.
             await connection.ExecuteAsync(new CommandDefinition(@"
 INSERT INTO usuario_convites (id_usuario, tipo, token_hash, expira_em)
@@ -171,13 +192,14 @@ SELECT @Usuario, 'solicitacao', @Hash, NOW() + INTERVAL '30 days'
  WHERE NOT EXISTS (SELECT 1 FROM usuario_convites
                     WHERE id_usuario = @Usuario AND tipo = 'solicitacao' AND usado_em IS NULL);",
                 new { Usuario = usuarioId, Hash = HashToken(NovoToken()) }, cancellationToken: ct));
+            _fila?.Pedir(usuarioId);
         }
 
         private static async Task<ConviteRow> ObterConviteAsync(
             NpgsqlConnection connection, NpgsqlTransaction? tx, string token, bool forUpdate, CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(token))
-                throw new AcessoException(404, "LINK_INVALIDO", "Link inválido. Peça um novo à Zippy.");
+                throw new AcessoException(404, "LINK_INVALIDO", "Este link não é válido.");
             var row = await connection.QuerySingleOrDefaultAsync<ConviteRow>(new CommandDefinition(@"
 SELECT c.id_usuario AS UsuarioId, u.nome AS Nome, u.email AS Email, c.tipo AS Tipo, c.expira_em AS ExpiraEm, c.usado_em AS UsadoEm
   FROM usuario_convites c
@@ -185,11 +207,11 @@ SELECT c.id_usuario AS UsuarioId, u.nome AS Nome, u.email AS Email, c.tipo AS Ti
  WHERE c.token_hash = @Hash AND c.tipo IN ('convite', 'redefinicao')" + (forUpdate ? " FOR UPDATE OF c;" : ";"),
                 new { Hash = HashToken(token) }, tx, cancellationToken: ct));
             if (row is null)
-                throw new AcessoException(404, "LINK_INVALIDO", "Link inválido. Peça um novo à Zippy.");
+                throw new AcessoException(404, "LINK_INVALIDO", "Este link não é válido.");
             if (row.UsadoEm is not null)
-                throw new AcessoException(410, "LINK_USADO", "Este link já foi usado ou substituído por um mais novo. Peça um novo à Zippy.");
+                throw new AcessoException(410, "LINK_USADO", "Este link já foi usado ou trocado por um mais novo.");
             if (Utc(row.ExpiraEm)!.Value <= DateTimeOffset.UtcNow)
-                throw new AcessoException(410, "LINK_EXPIRADO", "Este link expirou. Peça um novo à Zippy.");
+                throw new AcessoException(410, "LINK_EXPIRADO", "Este link venceu.");
             return row;
         }
 
