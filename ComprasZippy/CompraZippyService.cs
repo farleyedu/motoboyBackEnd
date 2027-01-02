@@ -22,6 +22,8 @@ namespace APIBack.ComprasZippy
         Task<SituacaoCompraDto> SituacaoAsync(Guid compra, CancellationToken ct = default);
         Task<IReadOnlyList<SituacaoCompraDto>> MudancasAsync(DateTimeOffset desde, CancellationToken ct = default);
         Task<SituacaoCompraDto> ContatoAsync(Guid compra, ContatoCompraRequest r, CancellationToken ct = default);
+        /// <summary>Loja de quem comprou antes de o site criar loja: troca o e-mail de entrada enquanto ninguém entrou nela.</summary>
+        Task EmailDaCompraAntigaAsync(Guid compra, string email, CancellationToken ct = default);
         Task<EntrarCompraDto> EntrarAsync(Guid compra, CancellationToken ct = default);
         Task<SituacaoCompraDto> CartaoAsync(Guid compra, CartaoCompraRequest r, CancellationToken ct = default);
         Task<SituacaoCompraDto> CancelarAsync(Guid compra, CancellationToken ct = default);
@@ -339,7 +341,12 @@ SELECT {AssinaturaSql.ColunasCobranca} FROM comercial_cobranca WHERE id_estabele
             return url;
         }
 
-        public Task<SituacaoCompraDto> ContatoAsync(Guid compra, ContatoCompraRequest r, CancellationToken ct = default) => SozinhoAsync(compra, async () =>
+        public Task<SituacaoCompraDto> ContatoAsync(Guid compra, ContatoCompraRequest r, CancellationToken ct = default) => SozinhoAsync(compra, () => MudarContatoAsync(compra, r), ct);
+
+        public Task EmailDaCompraAntigaAsync(Guid compra, string email, CancellationToken ct = default) => MudarContatoAsync(compra, new() { Email = email });
+
+        // A linha da compra fica travada até o fim: dois pedidos ao mesmo tempo entram em fila.
+        private async Task MudarContatoAsync(Guid compra, ContatoCompraRequest r)
         {
             await using var cx = await db.OpenConnectionAsync();
             await using var tx = await cx.BeginTransactionAsync();
@@ -383,7 +390,7 @@ UPDATE usuario SET email = @E, telefone_e164 = CASE WHEN EXISTS (SELECT 1 FROM u
             if (c.Fase == FaseCompra.Liberada && !existente) await CompraSql.DarAcessoAsync(cx, tx, c, default);
             await PagamentoAuditoria.RegistrarAsync(cx, tx, c.EstabelecimentoId, "compra_zippy", compra.ToString(), "contato_corrigido", "sistema", null, new { por = "cliente" }, default);
             await tx.CommitAsync();
-        }, ct);
+        }
 
         public async Task<IReadOnlyList<LojaAConfirmarDto>> LojasAConfirmarAsync(int usuarioId, CancellationToken ct = default)
         {

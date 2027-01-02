@@ -153,6 +153,8 @@ namespace APIBack.ComprasZippy
         public string? Email { get; set; }
         public string? Forma { get; set; }
         public DateOnly? Ate { get; set; }
+        /// <summary>O e-mail da compra já tinha conta e a pessoa prefere criar um acesso novo. Só vale antes de a loja ter dono.</summary>
+        public string? NovoEmail { get; set; }
     }
 
     public sealed class ContatoCompraRequest { public string? Whatsapp { get; set; } public string? Email { get; set; } }

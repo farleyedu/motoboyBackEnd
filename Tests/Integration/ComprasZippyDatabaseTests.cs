@@ -582,6 +582,29 @@ INSERT INTO usuario_estabelecimentos (id, id_usuario, id_estabelecimento, tipo_a
     }
 
     [DeliveryDatabaseFact]
+    public async Task CompraAntigaComEmailQueJaTemContaPodeCriarAcessoComOutroEmail()
+    {
+        await using var db = await Banco.Criar();
+        await db.Execute("INSERT INTO usuario (nome, email, senha, is_super_admin) VALUES ('Ana', 'ana@exemplo.com', 'x', FALSE)");
+        var criar = db.Get<ICriacaoDeLoja>();
+        var pedido = new DemonstracaoPedido("Ana Souza", Zap, Email, new(Guid.NewGuid(), "cartao", Hoje.AddDays(12)));
+        var d = await criar.CriarDemonstracaoAsync(pedido);
+        Assert.Contains("/adicionar-loja?compra=", d.UrlDeEntrada);
+        await Assert.ThrowsAsync<PagamentoException>(() => db.Compras.EmailDaCompraAntigaAsync(d.Compra, "sem-arroba"));
+
+        await db.Compras.EmailDaCompraAntigaAsync(d.Compra, "nova@exemplo.com");
+        var nova = await criar.CriarDemonstracaoAsync(pedido);
+        Assert.Equal((d.LojaId, true), (nova.LojaId, nova.JaExistia));
+        Assert.StartsWith("https://painel.teste/auth/definir-senha?token=", nova.UrlDeEntrada);
+        Assert.Equal("nova@exemplo.com", await db.Um<string>("SELECT u.email FROM usuario_estabelecimentos ue JOIN usuario u ON u.id = ue.id_usuario WHERE NOT u.is_super_admin AND ue.ativo AND ue.id_estabelecimento = @L", new { L = d.LojaId }));
+        Assert.Equal("x", await db.Um<string>("SELECT senha FROM usuario WHERE email = 'ana@exemplo.com'")); // a conta antiga não muda
+
+        // Depois que alguém entrou, a loja não troca mais de dono por aqui.
+        await db.Execute("UPDATE usuario SET senha_pendente = FALSE");
+        Assert.Equal(CompraCodigos.JaEntrou, (await Assert.ThrowsAsync<PagamentoException>(() => db.Compras.EmailDaCompraAntigaAsync(d.Compra, "outra@exemplo.com"))).Codigo);
+    }
+
+    [DeliveryDatabaseFact]
     public async Task DemonstracaoDoWhatsappDeQuemJaComprouTambemNaoPausa()
     {
         await using var db = await Banco.Criar();

@@ -57,8 +57,14 @@ namespace APIBack.ComprasZippy
         [HttpPost("{compra:guid}/entrar")] public Task<IActionResult> Entrar(Guid compra) => Fazer(() => compras.EntrarAsync(compra, Ct));
         /// <summary>Quem comprou antes de o site criar loja cria a dele agora. Repetir devolve a mesma loja. Não cobra nada.</summary>
         [HttpPost("{compra:guid}/criar-loja")]
-        public Task<IActionResult> CriarLoja(Guid compra, [FromBody] LojaDaCompraAntigaRequest body) => Fazer(() => lojas.CriarDemonstracaoAsync(
-            new(body.Nome ?? "", body.Whatsapp ?? "", body.Email ?? "", new(compra, (body.Forma ?? "").Trim().ToLowerInvariant(), body.Ate)), Ct));
+        public Task<IActionResult> CriarLoja(Guid compra, [FromBody] LojaDaCompraAntigaRequest body) => Fazer(async () =>
+        {
+            var pedido = new DemonstracaoPedido(body.Nome ?? "", body.Whatsapp ?? "", body.Email ?? "", new(compra, (body.Forma ?? "").Trim().ToLowerInvariant(), body.Ate));
+            var loja = await lojas.CriarDemonstracaoAsync(pedido, Ct);
+            if (string.IsNullOrWhiteSpace(body.NovoEmail)) return loja;
+            await compras.EmailDaCompraAntigaAsync(loja.Compra, body.NovoEmail, Ct);
+            return await lojas.CriarDemonstracaoAsync(pedido, Ct); // a mesma loja, com o endereço de entrada do e-mail novo
+        });
         [HttpPost("{compra:guid}/cartao")] public Task<IActionResult> Cartao(Guid compra, [FromBody] CartaoCompraRequest body) => Fazer(() => compras.CartaoAsync(compra, body, Ct));
         [HttpPost("{compra:guid}/cancelar")] public Task<IActionResult> Cancelar(Guid compra) => Fazer(() => compras.CancelarAsync(compra, Ct));
         [HttpPost("{compra:guid}/voltar")]
