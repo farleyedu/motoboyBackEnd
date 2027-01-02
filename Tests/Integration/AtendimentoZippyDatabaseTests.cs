@@ -232,6 +232,14 @@ CREATE TABLE crm_oportunidade_historico (id_oportunidade uuid, id_usuario int, a
         await cx.ExecuteAsync("UPDATE atendimento_zippy_conversa SET ultima_mensagem_em = NOW() - INTERVAL '8 days' WHERE id = @informada", new { informada });
         Assert.Null(await Voltar("informada"));
 
+        // Pedido do link da compra: aparece dentro da janela, e so uma chamada pega.
+        await repo.AvisarAsync(recente, RegrasZippy.PediuLink);
+        Assert.Equal(recente, Assert.Single(await repo.PediramLinkAsync(agora.AddHours(-24))).Id);
+        Assert.Empty(await repo.PediramLinkAsync(agora.AddHours(-1)));
+        Assert.True(await repo.PegarPedidoDeLinkAsync(recente, RegrasZippy.LinkEnviado));
+        Assert.False(await repo.PegarPedidoDeLinkAsync(recente, RegrasZippy.LinkEnviado));
+        Assert.Equal((RegrasZippy.LinkEnviado, 0), ((await Ler(recente)).Atencao, (await repo.PediramLinkAsync(agora.AddHours(-24))).Count));
+
         await repo.GuardarDemonstracaoAsync(recente, "DEMO1");
         Assert.Equal(("DEMO1", RegrasZippy.DemoCriada), ((await Ler(recente)).DemonstracaoCodigo, (await Ler(recente)).Atencao));
         await repo.GuardarDemonstracaoAsync(recente, null);

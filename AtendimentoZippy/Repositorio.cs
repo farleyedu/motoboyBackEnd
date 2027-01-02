@@ -83,6 +83,10 @@ namespace APIBack.AtendimentoZippy
         /// <summary>Alguem da equipe (nao o robo) ja escreveu para este telefone por este numero desde o inicio da conversa.</summary>
         Task<bool> PessoaRespondeuAsync(Guid canalId, string telefoneChave, DateTime desde, CancellationToken ct = default);
         Task<IReadOnlyList<ConversaZippy>> ListarAsync(Guid? lojaId, CancellationToken ct = default);
+        /// <summary>Quem pediu o link da compra e ainda não teve resposta, dentro das 24 h em que o WhatsApp deixa responder.</summary>
+        Task<IReadOnlyList<ConversaZippy>> PediramLinkAsync(DateTime desde, CancellationToken ct = default);
+        /// <summary>Troca o aviso do pedido pelo resultado. Falso = outra chamada já pegou, ou uma pessoa assumiu.</summary>
+        Task<bool> PegarPedidoDeLinkAsync(Guid id, string resultado, CancellationToken ct = default);
         /// <summary>Loja diferente da Zippy só vê o que foi trocado durante a conversa dela: o número pode ter sido de outra antes.</summary>
         Task<IReadOnlyList<MensagemZippy>> MensagensAsync(ConversaZippy conversa, CancellationToken ct = default);
         Task<IReadOnlyList<NumeroZippy>> NumerosAsync(CancellationToken ct = default);
@@ -246,6 +250,17 @@ ON CONFLICT (id_canal, telefone_chave) WHERE encerrada_em IS NULL DO NOTHING", n
             await using var cx = await _db.OpenConnectionAsync(ct);
             await cx.ExecuteAsync(new CommandDefinition("UPDATE estabelecimentos SET nome_fantasia = @negocio WHERE id = @estabelecimentoId", new { estabelecimentoId, negocio }, cancellationToken: ct));
         }
+
+        public async Task<IReadOnlyList<ConversaZippy>> PediramLinkAsync(DateTime desde, CancellationToken ct = default)
+        {
+            await using var cx = await _db.OpenConnectionAsync(ct);
+            return (await cx.QueryAsync<ConversaZippy>(new CommandDefinition(
+                $"SELECT {Colunas} FROM atendimento_zippy_conversa WHERE encerrada_em IS NULL AND atencao = @pediu AND ultima_do_cliente_em > @desde ORDER BY ultima_do_cliente_em LIMIT 20",
+                new { pediu = RegrasZippy.PediuLink, desde }, cancellationToken: ct))).AsList();
+        }
+
+        public async Task<bool> PegarPedidoDeLinkAsync(Guid id, string resultado, CancellationToken ct = default) =>
+            await MudarAsync("atencao = @resultado WHERE id = @id AND atencao = @pediu AND encerrada_em IS NULL", new { id, resultado, pediu = RegrasZippy.PediuLink }, ct) == 1;
 
         public Task LigarLeadAsync(Guid id, Guid oportunidadeId, CancellationToken ct = default) =>
             MudarAsync("oportunidade_id = @oportunidadeId WHERE id = @id", new { id, oportunidadeId }, ct);

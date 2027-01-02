@@ -114,6 +114,15 @@ namespace APIBack.Tests.Unit
                 Task.FromResult<IReadOnlyList<MensagemZippy>>(Array.Empty<MensagemZippy>());
             public Task<IReadOnlyList<NumeroZippy>> NumerosAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<NumeroZippy>>(Array.Empty<NumeroZippy>());
             public Task<IReadOnlyList<NumeroZippy>> NumerosDaLojaAsync(Guid lojaId, CancellationToken ct = default) => NumerosAsync(ct);
+            public Task<IReadOnlyList<ConversaZippy>> PediramLinkAsync(DateTime desde, CancellationToken ct = default) =>
+                Task.FromResult<IReadOnlyList<ConversaZippy>>(Conversas.Where(c => c.Atencao == RegrasZippy.PediuLink && c.EncerradaEm == null).Select(Copia).ToList());
+            public Task<bool> PegarPedidoDeLinkAsync(Guid id, string resultado, CancellationToken ct = default)
+            {
+                var c = Conversas.Single(x => x.Id == id);
+                if (c.Atencao != RegrasZippy.PediuLink || c.EncerradaEm != null) return Task.FromResult(false);
+                c.Atencao = resultado;
+                return Task.FromResult(true);
+            }
             public Task AtualizarLeadAsync(Guid id, string? negocio, string? bairro, CancellationToken ct = default) { Leads.Add((id, negocio, bairro)); return Task.CompletedTask; }
         }
 
@@ -168,9 +177,10 @@ namespace APIBack.Tests.Unit
             /// <summary>Vendas ligadas: o robo monta a loja de demonstracao. Nulo = desligadas, como esta hoje no ar.</summary>
             public CriacaoFalsa? Lojas { get; set; }
 
+            public ILinkDaCompra Links => Servico();
             private AtendimentoZippyServico Servico() => new(Repo, _store.Object, _meta.Object, Ia.Object, _leads.Object,
                 new Mock<IGestaoMarcos>().Object, TimeProvider.System, NullLogger<AtendimentoZippyServico>.Instance,
-                Lojas, new ChaveFalsa(Lojas != null));
+                Lojas, new ChaveFalsa(Lojas != null), Canais);
 
             public void IaResponde(string? intencao) => Ia.Setup(i => i.ClassificarAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(intencao);
 
@@ -613,6 +623,77 @@ namespace APIBack.Tests.Unit
             Assert.Equal(jaConversava ? "Link do Instagram (#ZIP)" : "Assinou no checkout", c.Conversa.Origem);
             Assert.Empty(await c.Manda("e aí?"));
             c.Ia.Verify(i => i.ClassificarAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        private const string QuerCriar = "Oi! Acabei de assinar o Zippy Delivery e quero criar a minha loja. #ZIP",
+            QuerAchar = "Oi! Acabei de assinar o Zippy Delivery e preciso de ajuda para achar ou abrir a minha compra. #ZIP";
+        private static readonly string Codigo = new('a', 48);
+
+        [Theory]
+        [InlineData(QuerCriar, true, "crie a sua loja de teste")]
+        [InlineData(QuerAchar, false, "Ela abre por este link")]
+        public async Task Ja_comprou_e_pediu_recebe_o_link_uma_vez_so(string texto, bool criar, string diz)
+        {
+            var c = new Cenario();
+
+            Assert.Contains("já te mando o link", Assert.Single(await c.Manda(texto)));
+            var pedido = Assert.Single(await c.Links.PedidosAsync());
+            Assert.Equal((c.Conversa.Id, "+" + Pessoa), (pedido.Conversa, pedido.Telefone));
+            Assert.Empty(await c.Manda("oi?")); // outra mensagem no meio nao apaga o pedido
+            Assert.Single(await c.Links.PedidosAsync());
+
+            Assert.True((await c.Links.ResponderPedidoAsync(pedido.Conversa, new(Codigo, criar))).Enviado);
+            Assert.Contains(diz, c.Enviadas.Last());
+            Assert.Contains("https://mensagens-do-dia-seven.vercel.app/p/zippy-delivery#pedido-" + Codigo, c.Enviadas.Last());
+            Assert.DoesNotContain(c.Gravadas, m => m.Texto.Contains(Codigo)); // no historico fica so o lugar do link
+            Assert.Equal(RegrasZippy.LinkEnviado, c.Conversa.Atencao);
+
+            var antes = c.Enviadas.Count;
+            Assert.False((await c.Links.ResponderPedidoAsync(pedido.Conversa, new(Codigo, criar))).Enviado);
+            Assert.Equal(antes, c.Enviadas.Count);
+            Assert.Empty(await c.Links.PedidosAsync());
+            c.Ia.Verify(i => i.ClassificarAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+            await c.Manda(texto); // pediu de novo: recebe outro
+            Assert.Single(await c.Links.PedidosAsync());
+        }
+
+        [Fact]
+        public async Task Pediu_o_link_sem_compra_no_numero_fica_com_uma_pessoa()
+        {
+            var c = new Cenario();
+            await c.Manda(QuerCriar);
+
+            Assert.True((await c.Links.ResponderPedidoAsync(c.Conversa.Id, new(null, false))).Enviado);
+
+            Assert.StartsWith("Não achei compra", c.Enviadas.Last());
+            Assert.Equal((EstadoZippy.Humano, RegrasZippy.SemCompra), (c.Conversa.Estado, c.Conversa.Atencao));
+        }
+
+        [Fact]
+        public async Task Pediu_o_link_numa_conversa_de_uma_pessoa_tambem_recebe()
+        {
+            var c = new Cenario();
+            await c.Manda("#ZIP");
+            await c.EcoDoApp();
+
+            Assert.Empty(await c.Manda(QuerCriar));
+            Assert.Single(await c.Links.PedidosAsync());
+            await c.EcoDoApp(); // a pessoa respondeu antes: o pedido sai da fila
+            Assert.Empty(await c.Links.PedidosAsync());
+        }
+
+        [Fact]
+        public async Task O_link_so_aceita_codigo_da_compra_e_quem_acabou_de_pagar_segue_com_a_resposta_de_sempre()
+        {
+            var c = new Cenario();
+            await c.Manda(QuerCriar);
+            await Assert.ThrowsAsync<PagamentoException>(() => c.Links.ResponderPedidoAsync(c.Conversa.Id, new("x https://outro.site", true)));
+            Assert.Single(await c.Links.PedidosAsync());
+
+            var d = new Cenario();
+            Assert.Contains("Obrigado por assinar", Assert.Single(await d.Manda(Assinou)));
+            Assert.Empty(await d.Links.PedidosAsync());
         }
 
         [Fact]

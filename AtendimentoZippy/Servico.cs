@@ -27,7 +27,7 @@ namespace APIBack.AtendimentoZippy
         Task PessoaRespondeuPeloAppAsync(Guid canalId, string destino, CancellationToken ct = default);
     }
 
-    public sealed class AtendimentoZippyServico : IAtendimentoZippy
+    public sealed class AtendimentoZippyServico : IAtendimentoZippy, ILinkDaCompra
     {
         private readonly IAtendimentoZippyRepositorio _repo;
         private readonly IGestaoMensagensStore _mensagens;
@@ -39,11 +39,13 @@ namespace APIBack.AtendimentoZippy
         private readonly ILogger<AtendimentoZippyServico> _logger;
         private readonly ICriacaoDeLoja? _lojas;
         private readonly IChaveDasVendas? _vendas;
+        private readonly ICanalRepository? _canais;
 
         public AtendimentoZippyServico(IAtendimentoZippyRepositorio repo, IGestaoMensagensStore mensagens, IGestaoEnviadorMeta meta, IClassificadorZippy ia,
             ILeadStore leads, IGestaoMarcos marcos, TimeProvider relogio, ILogger<AtendimentoZippyServico> logger,
-            ICriacaoDeLoja? lojas = null, IChaveDasVendas? vendas = null)
+            ICriacaoDeLoja? lojas = null, IChaveDasVendas? vendas = null, ICanalRepository? canais = null)
         {
+            _canais = canais;
             _lojas = lojas;
             // A mesma chave que liga as vendas: desligada, o robo segue combinando a demonstracao com uma pessoa.
             _vendas = vendas;
@@ -180,7 +182,9 @@ namespace APIBack.AtendimentoZippy
             if (conversa.Estado != EstadoZippy.Robo || !cfg.Ligado || conversa.LojaId != cfg.LojaId)
             {
                 if (RegrasZippy.PediuSair(texto)) await _repo.EncerrarAsync(conversa.Id, Agora, ct);
-                else await _repo.AvisarAsync(conversa.Id, RegrasZippy.OrigemDoTexto(texto) == OrigemZippy.Assinou ? RegrasZippy.AvisoAssinou : RegrasZippy.SemResposta, ct);
+                // O link sai mesmo com uma pessoa na conversa: foi pedido pelo botao. Outra mensagem no meio nao apaga o pedido.
+                else if (cfg.Ligado && RegrasZippy.PedeLinkDaCompra(cfg, conversa, texto)) await _repo.AvisarAsync(conversa.Id, RegrasZippy.PediuLink, ct);
+                else if (conversa.Atencao != RegrasZippy.PediuLink) await _repo.AvisarAsync(conversa.Id, RegrasZippy.OrigemDoTexto(texto) == OrigemZippy.Assinou ? RegrasZippy.AvisoAssinou : RegrasZippy.SemResposta, ct);
                 return;
             }
 
@@ -199,6 +203,23 @@ namespace APIBack.AtendimentoZippy
                     return;
                 }
             if (passo.CriarDemonstracao) await DemonstracaoAsync(canal, cfg, conversa, ct);
+            // So depois do "vou achar": assim o link nunca chega antes dele.
+            if (RegrasZippy.PedeLinkDaCompra(cfg, conversa, texto)) await _repo.AvisarAsync(conversa.Id, RegrasZippy.PediuLink, ct);
+        }
+
+        public async Task<IReadOnlyList<PedidoDeLinkDto>> PedidosAsync(CancellationToken ct = default) =>
+            (await _repo.PediramLinkAsync(Agora.AddHours(-23), ct)).Select(c => new PedidoDeLinkDto(c.Id, c.TelefoneE164)).ToList();
+
+        public async Task<LinkDaCompraResposta> ResponderPedidoAsync(Guid id, LinkDaCompraRequest pedido, CancellationToken ct = default)
+        {
+            if (pedido.Codigo is { } codigo && !(codigo.Length == 48 && codigo.All(char.IsAsciiHexDigitLower))) throw PagamentoException.Invalida("Código inválido.", "codigo");
+            if (await _repo.ObterAsync(id, ct) is not { } conversa || await _canais!.ObterAsync(conversa.CanalId) is not { } canal) throw PagamentoException.NaoEncontrado("Conversa não encontrada.");
+            if (!await _repo.PegarPedidoDeLinkAsync(id, pedido.Codigo == null ? RegrasZippy.SemCompra : RegrasZippy.LinkEnviado, ct)) return new(false);
+            var texto = pedido.Codigo == null ? RegrasZippy.CompraNaoAchada : pedido.CriarLoja ? RegrasZippy.LinkParaCriar : RegrasZippy.LinkParaVer;
+            var foi = await ResponderAsync(canal, conversa, texto, ct, pedido.Codigo == null ? null : $"{RegrasZippy.PaginaDaCompra}#pedido-{pedido.Codigo}");
+            if (!foi) await _repo.AvisarAsync(id, RegrasZippy.NaoEnviada, ct);
+            _logger.LogInformation("[zippy] ev=link_da_compra conversa={Conversa} achou={Achou} enviado={Enviado}", id, pedido.Codigo != null, foi);
+            return new(foi);
         }
 
         /// <summary>Cria (ou acha) a loja de demonstração e manda a entrada. Qualquer falha vira resposta honesta e aviso: a pessoa nunca fica sem retorno.</summary>
@@ -244,7 +265,7 @@ namespace APIBack.AtendimentoZippy
         /// <summary>O link de entrada abre a loja da pessoa: vai na mensagem, mas no historico fica so o lugar dele.</summary>
         private async Task<bool> ResponderAsync(CanalWhatsapp canal, ConversaZippy conversa, string texto, CancellationToken ct, string? entrada = null)
         {
-            var m = Registro(conversa, DirecaoMensagem.Saida, texto.Replace("{entrada}", "[link de entrada da loja]"), EstadoMensagem.Enviando);
+            var m = Registro(conversa, DirecaoMensagem.Saida, texto.Replace("{entrada}", "[link só desta pessoa]"), EstadoMensagem.Enviando);
             texto = texto.Replace("{entrada}", entrada);
             await _mensagens.InserirAsync(m, ct);
             string? wamid = null;

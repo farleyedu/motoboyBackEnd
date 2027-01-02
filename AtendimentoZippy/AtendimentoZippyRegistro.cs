@@ -10,6 +10,7 @@ namespace APIBack.AtendimentoZippy
         {
             services.AddSingleton<LojaDaZippy>();
             services.AddHostedService<EncerramentoZippyWorker>();
+            services.AddScoped<ILinkDaCompra>(s => ActivatorUtilities.CreateInstance<AtendimentoZippyServico>(s));
             return services;
         }
     }

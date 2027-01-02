@@ -51,6 +51,6 @@ public sealed class ComprasZippyPortaTests
 
     /// <summary>Todas as rotas da compra ficam atrás dessa porta.</summary>
     [Fact]
-    public void ARotaDaCompraUsaAPorta() =>
-        Assert.Single(typeof(ComprasZippyController).GetCustomAttributes(typeof(SistemaDasComprasAttribute), true).Cast<SistemaDasComprasAttribute>());
+    public void ARotaDaCompraUsaAPorta() => Assert.All(new[] { typeof(ComprasZippyController), typeof(APIBack.AtendimentoZippy.LinkDaCompraController) },
+        c => Assert.Single(c.GetCustomAttributes(typeof(SistemaDasComprasAttribute), true).Cast<SistemaDasComprasAttribute>()));
 }
