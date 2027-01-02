@@ -45,6 +45,11 @@ namespace APIBack.Tests.Unit
             public Task<ResumoFila> ResumoAsync() => Task.FromResult(new ResumoFila(0, 0, null));
         }
 
+        private sealed class ChaveFalsa(bool ligada) : IChaveDasVendas
+        {
+            public Task<bool> LigadaAsync(CancellationToken ct = default) => Task.FromResult(ligada);
+        }
+
         private sealed class Repo : IAtendimentoZippyRepositorio
         {
             public ConfigZippy? Config { get; set; }
@@ -165,7 +170,7 @@ namespace APIBack.Tests.Unit
 
             private AtendimentoZippyServico Servico() => new(Repo, _store.Object, _meta.Object, Ia.Object, _leads.Object,
                 new Mock<IGestaoMarcos>().Object, TimeProvider.System, NullLogger<AtendimentoZippyServico>.Instance,
-                Lojas, Microsoft.Extensions.Options.Options.Create(new ComprasZippyOptions { Ligado = Lojas != null }));
+                Lojas, new ChaveFalsa(Lojas != null));
 
             public void IaResponde(string? intencao) => Ia.Setup(i => i.ClassificarAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(intencao);
 

@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
 using APIBack.ComprasZippy;
-using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace APIBack.AtendimentoZippy
@@ -100,9 +99,9 @@ namespace APIBack.AtendimentoZippy
 
         private readonly NpgsqlDataSource _db;
 
-        private readonly bool _vendas;
+        private readonly IChaveDasVendas? _vendas;
 
-        public AtendimentoZippyRepositorio(NpgsqlDataSource db, IOptions<ComprasZippyOptions>? compras = null) => (_db, _vendas) = (db, compras?.Value.Ligado == true);
+        public AtendimentoZippyRepositorio(NpgsqlDataSource db, IChaveDasVendas? vendas = null) => (_db, _vendas) = (db, vendas);
 
         public async Task<ConfigZippy?> ConfigAsync(CancellationToken ct = default)
         {
@@ -113,7 +112,7 @@ namespace APIBack.AtendimentoZippy
                     "SELECT ligado, id_canal, responsavel_usuario_id, oferta_ligada, vagas, textos::text, instagram_ligado FROM atendimento_zippy_config WHERE id = 1", cancellationToken: ct));
                 return l is not { } c ? null : new ConfigZippy
                 {
-                    VendasNoAr = _vendas, Ligado = c.Ligado, InstagramLigado = c.Instagram, CanalId = c.Canal, ResponsavelUsuarioId = c.Responsavel, OfertaLigada = c.Oferta, Vagas = c.Vagas,
+                    VendasNoAr = _vendas != null && await _vendas.LigadaAsync(ct), Ligado = c.Ligado, InstagramLigado = c.Instagram, CanalId = c.Canal, ResponsavelUsuarioId = c.Responsavel, OfertaLigada = c.Oferta, Vagas = c.Vagas,
                     Textos = JsonSerializer.Deserialize<Dictionary<string, string>>(c.Textos) ?? new()
                 };
             }

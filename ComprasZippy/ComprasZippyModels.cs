@@ -7,12 +7,10 @@ using Npgsql;
 
 namespace APIBack.ComprasZippy
 {
-    /// <summary>Seção ComprasZippy da configuração. Tudo nasce desligado: só o dono liga.</summary>
+    /// <summary>Seção ComprasZippy da configuração. Tudo nasce desligado: só o dono liga. Vender ou não fica no banco (<see cref="ChaveDasVendas"/>), não aqui.</summary>
     public sealed class ComprasZippyOptions
     {
         public const string Secao = "ComprasZippy";
-        /// <summary>Vender. Desligado: nada novo é criado; o que já foi comprado continua sendo conferido.</summary>
-        public bool Ligado { get; set; }
         /// <summary>Mandar WhatsApp ao cliente. Só depois de a Meta aprovar os modelos.</summary>
         public bool Mensagens { get; set; }
         public string Plano { get; set; } = "turbo";

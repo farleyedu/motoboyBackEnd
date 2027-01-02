@@ -92,7 +92,7 @@ INSERT INTO usuario (nome, email, senha, is_super_admin) VALUES ('Zippy', 'zippy
         "20261031_01_mercadopago_nucleo.sql", "20261102_60_mercadopago_orders.sql", "20261101_40_assinaturas.sql", "20261104_10_pagamentos_multigateway.sql",
         "20261210_01_assinatura_regras.sql", "20261213_01_modulos_da_gestao.sql", "20261215_01_modulos_do_teste.sql", "20261216_01_fases_e_funcoes.sql",
         "20261028_03_chamados.sql", "20261028_04_chamado_anexos.sql", "20261217_01_liberacoes.sql", "20261217_03_cobranca_no_chat.sql",
-        "20261219_01_plano_teste_padrao.sql", "20261223_01_ficha_da_loja.sql", "20270201_01_compras_zippy.sql"
+        "20261219_01_plano_teste_padrao.sql", "20261223_01_ficha_da_loja.sql", "20270201_01_compras_zippy.sql", "20270204_01_chave_das_vendas.sql"
     };
 
     private static string Sql(params string[] caminho) => File.ReadAllText(Path.Combine(new[] { AppContext.BaseDirectory, "Migrations", "Delivery" }.Concat(caminho).ToArray()));
@@ -100,7 +100,7 @@ INSERT INTO usuario (nome, email, senha, is_super_admin) VALUES ('Zippy', 'zippy
     private sealed class Banco : IAsyncDisposable
     {
         public MpDaCompra Mp { get; } = new();
-        public ComprasZippyOptions Opcoes { get; } = new() { Ligado = true };
+        public ComprasZippyOptions Opcoes { get; } = new();
         public string Conexao { get; private set; } = "";
         private ServiceProvider _sp = null!;
         private NpgsqlDataSource _source = null!;
@@ -153,12 +153,15 @@ INSERT INTO usuario (nome, email, senha, is_super_admin) VALUES ('Zippy', 'zippy
             services.AddHttpClient(MercadoPagoClient.NomeHttpClient).ConfigurePrimaryHttpMessageHandler(() => db.Mp);
             db._sp = services.BuildServiceProvider();
 
+            await db.Chave(true);
             var conta = Guid.NewGuid();
             await db.Execute("INSERT INTO mp_conta_zippy (id, ambiente, mp_user_id, mp_user_id_mascarado, access_token_cifrado, public_key) VALUES (@C, 'sandbox', @U, '**7001', @T, 'TEST-pk-zippy')",
                 new { C = conta, U = MpDaCompra.Conta, T = db._sp.GetRequiredService<IPagamentoSegredoProtector>().Proteger("TOKEN-ZIPPY", SegredoContexto.ZippyAccessToken(conta)) });
             return db;
         }
 
+        public NpgsqlDataSource Fonte => _source;
+        public Task Chave(bool ligado) => Get<ChaveDasVendas>().MudarAsync(ligado, 1);
         public async Task Execute(string sql, object? args = null) { await using var cx = await _source.OpenConnectionAsync(); await cx.ExecuteAsync(sql, args); }
         public async Task<T> Um<T>(string sql, object? args = null) { await using var cx = await _source.OpenConnectionAsync(); return (await cx.ExecuteScalarAsync<T>(sql, args))!; }
         public async Task<List<T>> Lista<T>(string sql, object? args = null) { await using var cx = await _source.OpenConnectionAsync(); return (await cx.QueryAsync<T>(sql, args)).ToList(); }

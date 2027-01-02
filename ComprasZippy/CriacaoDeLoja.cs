@@ -18,7 +18,8 @@ using Npgsql;
 namespace APIBack.ComprasZippy
 {
     /// <summary>Cria ficha, empresa, loja, dono e assinatura numa transação só. Ou nasce tudo, ou não nasce nada.</summary>
-    public sealed class CriacaoDeLoja(NpgsqlDataSource db, CrmRepository crm, CompraAcesso acesso, IOptions<ComprasZippyOptions> opcoes) : ICriacaoDeLoja
+    public sealed class CriacaoDeLoja(NpgsqlDataSource db, CrmRepository crm, CompraAcesso acesso, IOptions<ComprasZippyOptions> opcoes,
+        IChaveDasVendas chave) : ICriacaoDeLoja
     {
         public const string OrigemDaFicha = "Compra no site";
         private ComprasZippyOptions Op => opcoes.Value;
@@ -31,12 +32,13 @@ namespace APIBack.ComprasZippy
             var zap = CompraRegras.Whatsapp(d.Whatsapp);
             var email = CompraRegras.Email(d.Email);
             var gratis = d.Gratis && d.Forma == FormasCompra.Cartao;
+            var ligada = await chave.LigadaAsync(ct);
 
             await using var cx = await db.OpenConnectionAsync(ct);
             await using var tx = await cx.BeginTransactionAsync(ct);
             await TravarContatosAsync(cx, tx, d.Compra, zap, email, ct);
             if (await CompraSql.LerAsync(cx, tx, d.Compra, ct) is { } existente) { await tx.CommitAsync(ct); return existente; }
-            if (!Op.Ligado) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
+            if (!ligada) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
 
             await ExigirPodeComprarAsync(cx, tx, d.Compra, zap, email, gratis, ct);
             var agora = DateTimeOffset.UtcNow;
@@ -78,6 +80,7 @@ SELECT {CompraSql.Colunas} FROM compra_zippy WHERE demonstracao_codigo = @K AND 
             var nome = CompraRegras.Nome(p.Nome);
             var zap = CompraRegras.Whatsapp(p.Whatsapp);
             var email = CompraRegras.Email(p.Email);
+            var ligada = await chave.LigadaAsync(ct);
             await using var cx = await db.OpenConnectionAsync(ct);
             await using var tx = await cx.BeginTransactionAsync(ct);
             await TravarContatosAsync(cx, tx, Guid.Empty, zap, email, ct);
@@ -85,7 +88,7 @@ SELECT {CompraSql.Colunas} FROM compra_zippy WHERE demonstracao_codigo = @K AND 
             var jaExistia = c != null;
             if (c == null)
             {
-                if (!Op.Ligado) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
+                if (!ligada) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
                 var agora = DateTimeOffset.UtcNow;
                 var ate = CompraRegras.FimDoTeste(agora, Op.DiasDeDemonstracao);
                 var nova = await CriarBaseAsync(cx, tx, nome, zap, email, FusoComercial.Data(ate), esconder: false, ct);

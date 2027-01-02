@@ -5,17 +5,15 @@ using APIBack.ComprasZippy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace APIBack.AtendimentoZippy
 {
     /// <summary>A cada 10 minutos: encerra a conversa de venda parada há 24 h e avisa a que ainda espera uma pessoa. Não manda mensagem a ninguém.</summary>
-    public sealed class EncerramentoZippyWorker(IServiceScopeFactory escopos, TimeProvider relogio, IOptions<ComprasZippyOptions> compras, ILogger<EncerramentoZippyWorker> log) : BackgroundService
+    public sealed class EncerramentoZippyWorker(IServiceScopeFactory escopos, TimeProvider relogio, IChaveDasVendas vendas, ILogger<EncerramentoZippyWorker> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken ct)
         {
-            if (!compras.Value.Ligado) return; // nasce desligado, junto com as vendas
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(90), ct);
@@ -23,6 +21,8 @@ namespace APIBack.AtendimentoZippy
                 {
                     try
                     {
+                        // Lida a cada volta: ligar ou desligar no painel vale sem reiniciar.
+                        if (!await vendas.LigadaAsync(ct)) { await Task.Delay(TimeSpan.FromMinutes(10), ct); continue; }
                         using var escopo = escopos.CreateScope();
                         var agora = relogio.GetUtcNow().UtcDateTime;
                         var (encerradas, avisadas) = await escopo.ServiceProvider.GetRequiredService<IAtendimentoZippyRepositorio>()

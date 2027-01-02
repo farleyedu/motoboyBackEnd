@@ -41,7 +41,7 @@ namespace APIBack.AtendimentoZippy
     {
         /// <summary>Loja que vende. Nulo = a loja da Zippy; as outras têm configuração própria e nunca falam os textos da Zippy.</summary>
         public Guid? LojaId { get; set; }
-        /// <summary>As vendas pela página estão ligadas (ComprasZippy:Ligado): vale a oferta nova. Desligadas, o robô segue com os textos de antes. Não é gravado.</summary>
+        /// <summary>As vendas pela página estão ligadas (ChaveDasVendas): vale a oferta nova. Desligadas, o robô segue com os textos de antes. Não é gravado.</summary>
         public bool VendasNoAr { get; set; }
         /// <summary>O robô pode montar a loja de demonstração e mandar o link da compra. Só a Zippy, no WhatsApp, com as vendas ligadas. Não é gravado.</summary>
         public bool VendaLigada { get; set; }

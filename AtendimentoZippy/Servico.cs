@@ -12,7 +12,6 @@ using APIBack.GestaoMensagens;
 using APIBack.Payments.Assinaturas;
 using APIBack.Payments.MercadoPago;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using R = APIBack.Acompanhamento.Relacionamento.RelacionamentoRegras;
 using Telefone = APIBack.GestaoMensagens.GestaoMensagensRegras;
 
@@ -39,15 +38,15 @@ namespace APIBack.AtendimentoZippy
         private readonly TimeProvider _relogio;
         private readonly ILogger<AtendimentoZippyServico> _logger;
         private readonly ICriacaoDeLoja? _lojas;
-        private readonly bool _vendas;
+        private readonly IChaveDasVendas? _vendas;
 
         public AtendimentoZippyServico(IAtendimentoZippyRepositorio repo, IGestaoMensagensStore mensagens, IGestaoEnviadorMeta meta, IClassificadorZippy ia,
             ILeadStore leads, IGestaoMarcos marcos, TimeProvider relogio, ILogger<AtendimentoZippyServico> logger,
-            ICriacaoDeLoja? lojas = null, IOptions<ComprasZippyOptions>? compras = null)
+            ICriacaoDeLoja? lojas = null, IChaveDasVendas? vendas = null)
         {
             _lojas = lojas;
             // A mesma chave que liga as vendas: desligada, o robo segue combinando a demonstracao com uma pessoa.
-            _vendas = lojas != null && compras?.Value.Ligado == true;
+            _vendas = vendas;
             _repo = repo;
             _mensagens = mensagens;
             _meta = meta;
@@ -74,7 +73,7 @@ namespace APIBack.AtendimentoZippy
         private async Task<ConfigZippy?> ConfigDoCanalAsync(Guid canalId, CancellationToken ct)
         {
             var cfg = await _repo.ConfigDoCanalAsync(canalId, ct);
-            if (cfg != null) cfg.VendaLigada = _vendas && cfg.LojaId == null;
+            if (cfg != null) cfg.VendaLigada = cfg.LojaId == null && _lojas != null && _vendas != null && await _vendas.LigadaAsync(ct);
             return cfg;
         }
 

@@ -582,7 +582,7 @@ INSERT INTO usuario_estabelecimentos (id, id_usuario, id_estabelecimento, tipo_a
     {
         await using var db = await Banco.Criar();
         var (compra, _) = await Operando(db);
-        db.Opcoes.Ligado = false;
+        await db.Chave(false);
         Assert.False((await db.Compras.ConfigAsync()).Ligado);
         Assert.Equal(CompraCodigos.Desligado, (await Assert.ThrowsAsync<PagamentoException>(() => db.Compras.IniciarAsync(NoCartao(Guid.NewGuid(), zap: "34999990009", email: "x@exemplo.com")))).Codigo);
         Assert.Equal((1, 1, 1, 1, 1), await Contar(db));

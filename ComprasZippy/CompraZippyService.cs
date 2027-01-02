@@ -34,7 +34,7 @@ namespace APIBack.ComprasZippy
 
     public sealed class CompraZippyService(NpgsqlDataSource db, CriacaoDeLoja criacao, IAssinaturaService assinaturas, IMercadoPagoCredencialResolver credenciais,
         IMercadoPagoClient mp, IPagamentoEstornoService estornos, CompraAcesso acesso, IMemoryCache cache, IOptions<ComprasZippyOptions> opcoes,
-        ILogger<CompraZippyService> log) : ICompraZippyService
+        IChaveDasVendas chave, ILogger<CompraZippyService> log) : ICompraZippyService
     {
         private ComprasZippyOptions Op => opcoes.Value;
         private static CommandDefinition Cmd(string sql, object? p = null, NpgsqlTransaction? tx = null, CancellationToken ct = default) => new(sql, p, tx, cancellationToken: ct);
@@ -44,7 +44,7 @@ namespace APIBack.ComprasZippy
         {
             CredencialRecebedora? cred = null;
             try { cred = await credenciais.RecebedorZippyAsync(null, ct); } catch (PagamentoException) { }
-            var pronta = Op.Ligado && !string.IsNullOrWhiteSpace(cred?.PublicKey);
+            var pronta = await chave.LigadaAsync(ct) && !string.IsNullOrWhiteSpace(cred?.PublicKey);
             return new(pronta, cred?.PublicKey, cred?.Ambiente ?? Ambientes.Sandbox, Op.Preco, Op.DiasDeTeste, Op.MesesDePromocao, pronta, pronta);
         }
 
@@ -84,13 +84,14 @@ namespace APIBack.ComprasZippy
         /// <summary>Nova tentativa na mesma loja: as datas contam de hoje e, se a reserva tinha vencido, ela reabre.</summary>
         private async Task PrepararTentativaAsync(Guid compra, string forma, bool gratis)
         {
+            var ligada = await chave.LigadaAsync();
             await using var cx = await db.OpenConnectionAsync();
             await using var tx = await cx.BeginTransactionAsync();
             // Duas compras diferentes do mesmo contato, ao mesmo tempo: a segunda espera e vê a tentativa da primeira.
             if (await CompraSql.LerAsync(cx, tx, compra, default) is { } antes) await CriacaoDeLoja.TravarContatosAsync(cx, tx, compra, antes.Whatsapp, antes.Email.ToLowerInvariant(), default);
             var c = await CompraSql.TravarAsync(cx, tx, compra, default) ?? throw NaoAchou();
             if (c.Fase is not (FaseCompra.Reservada or FaseCompra.Desistida)) throw PagamentoException.Estado("Esta compra já foi concluída.");
-            if (!Op.Ligado) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
+            if (!ligada) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
             gratis = gratis && forma == FormasCompra.Cartao;
             await CriacaoDeLoja.ExigirPodeComprarAsync(cx, tx, compra, c.Whatsapp, c.Email.ToLowerInvariant(), gratis, default);
             var agora = DateTimeOffset.UtcNow;
@@ -219,7 +220,7 @@ namespace APIBack.ComprasZippy
             if (comCartao) ExigirCartao(r!.Cartao, r.AutorizoRenovacao);
             return SozinhoAsync(compra, async () =>
             {
-                if (!Op.Ligado) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
+                if (!await chave.LigadaAsync()) throw new PagamentoException(CompraCodigos.Desligado, 503, "As vendas estão desligadas no momento.");
                 Guid assinatura;
                 await using (var cx = await db.OpenConnectionAsync())
                 {
